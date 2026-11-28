@@ -20,6 +20,8 @@ An orchestrator coordinates work through a CLI or MCP client. A worker is a node
 
 Every party dials out to the gateway; work travels peer to peer over the thick green edges. If WebRTC cannot connect, the same pinned TLS stream travels over the existing gateway WebSockets through the relay, so the gateway forwards ciphertext it cannot read. The client reaches `second` the same way it reaches `first`.
 
+Gateway signaling and peer traffic can follow different network routes. The [split-tunnel browser proxy example](tunnels.md#use-case-proxy-a-browser-through-a-worker-behind-a-split-tunnel-vpn) shows where STUN discovery belongs when only gateway traffic uses the VPN.
+
 The client connects to the gateway and worker without enrolling its own machine or running a local node. Nodes use the same peer transport for orchestrator-delegated work and direct artifact exchange. An explicitly selected local API provides local execution and peer discovery, not independent peer execution.
 
 ## Components

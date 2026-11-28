@@ -123,3 +123,27 @@ curl --proxy-http2 --proxytunnel --proxy https://127.0.0.1:8443 \
 ```
 
 HTTPS uses the same 256 default and 1–384 configurable destination limit as SOCKS. A busy listener briefly queues up to 32 requests before returning HTTP 503 and counting capacity rejections. Closing the forward closes its local listener and all active streams. Older workers can serve this mode with their existing `tcp.open` support, within their peer stream limit.
+
+### Use case: proxy a browser through a worker behind a split-tunnel VPN
+
+A laptop needs to browse a site as seen from a branch office. The branch router sends traffic for the Control gateway through WireGuard, but sends ordinary internet traffic through its ISP. Chrome runs on the laptop. The Control client on that laptop provides the loopback HTTPS proxy; the branch worker resolves the site's name and opens the destination connection.
+
+```mermaid
+flowchart LR
+    chrome[Chrome on laptop] -->|HTTP/2 CONNECT on loopback| client[Control client]
+    client -. Signaling .-> gateway[Control gateway]
+    worker[Branch worker] -. Signaling via router and WireGuard .-> gateway
+    worker -. Address discovery via ordinary WAN .-> stun[STUN server]
+    client <-->|Direct WebRTC over UDP via ordinary WAN| worker
+    worker -->|TCP from branch network| site[Destination site]
+```
+
+**Choose STUN for the route the peer packets will actually take.** STUN reports the public address and port it observes. If the worker reaches STUN through the VPN, it can advertise the VPN exit's address while sending connectivity checks to the laptop through its ISP. The laptop then probes the VPN exit, where there may be no matching NAT mapping for that peer. Gateway registration can stay healthy while the browser tunnel falls back to relay.
+
+To keep gateway signaling on the VPN and allow a direct browser tunnel:
+
+1. Keep `relayOnly` false or unset. In the worker's `iceServers`, select a trusted STUN endpoint whose **resolved address** uses the same WAN as the peer. Another hostname on the same VPN-routed address won't change the result. Hybrid User and System contexts have separate profiles; the browser proxy uses User.
+2. After reloading the changed worker, open a fresh connection. `control doctor WORKER` tests a control session. For the browser traffic itself, inspect `control_session` in the MCP process that owns the proxy: look for `route.kind: direct` on the worker's `interactive` lane. An IP-check page shows the worker's egress to that site, but cannot distinguish a direct peer session from a relayed one.
+3. If direct setup still fails, compare the advertised ICE candidate with the router's translated source for UDP checks to the peer. Matching egress fixes the split-route mismatch; NAT or firewall policy can still prevent a direct connection. Encrypted gateway relay remains available.
+
+See [ICE configuration](protocol.md#node-configuration) and [connection diagnostics](connections.md#diagnose-a-connection).
