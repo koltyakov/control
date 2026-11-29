@@ -9,7 +9,7 @@ import (
 // Like Connections, it counts each usable peer once and prefers WebRTC over
 // gateway relay sessions, including relays draining after a direct re-probe.
 func (p *Peer) ConnectionRoutes() model.ConnectionRouteCounts {
-	return connectionRouteCounts(p.SessionStats())
+	return connectionRouteCounts(p.sessionStats(false))
 }
 
 func connectionRouteCounts(sessions []model.PeerSession) model.ConnectionRouteCounts {

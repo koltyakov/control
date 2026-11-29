@@ -389,10 +389,11 @@ func run(ctx context.Context, args []string) error {
 		}
 		return callPrint(ctx, c, args[1], args[2], params)
 	case "diagnostics":
-		if len(args) != 2 {
-			return errors.New("usage: control diagnostics NODE")
+		params, err := diagnosticsParams(args)
+		if err != nil {
+			return err
 		}
-		return callPrint(ctx, c, args[1], "diagnostics.get", map[string]any{})
+		return callPrint(ctx, c, args[1], "diagnostics.get", params)
 	case "exec":
 		return execCLI(ctx, c, args[1:])
 	case "shell":
@@ -774,7 +775,7 @@ Environment: CONTROL_API, CONTROL_TOKEN
   task logs NODE ID [--follow | --tail] [--offset BYTES]
   task list NODE [--limit N --cursor ID] [--tag TAG]  Page through task summaries, optionally by tag
   task reconcile NODE ID               Inspect a workflow and its stable child IDs
-  diagnostics NODE                     Read bounded operational counters
+  diagnostics NODE [--peer NAME|ID]    Read bounded operational counters; --peer adds direct-setup detail
   artifact list NODE [--limit N --cursor C | --all]  Newest-first summaries, or every full reference
   artifact export NODE PATH
   artifact deliver NODE ID DEST_NODE   Peer-to-peer transfer

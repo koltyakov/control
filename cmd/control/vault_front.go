@@ -61,7 +61,7 @@ const vaultFrontUsage = `control vault frontend: requests go through the approve
   machines [--compact] [--node NAME_OR_ID]
   session
   system NODE [--refresh]
-  diagnostics NODE
+  diagnostics NODE [--peer NAME|ID]
   call NODE METHOD [JSON|@file]
   exec NODE [--detach] [--id ID] [--timeout DURATION] [--] COMMAND [ARG...]
   task start NODE JSON|@file [--wait] [--spec] [--check]
@@ -193,10 +193,11 @@ func runVaultFrontend(ctx context.Context, args []string, peer vaultPeer, stdout
 		}
 		return cli.callPrint(ctx, args[1], "system.info", map[string]any{"refresh": *refresh})
 	case "diagnostics":
-		if len(args) != 2 {
-			return errors.New("usage: control diagnostics NODE")
+		params, err := diagnosticsParams(args)
+		if err != nil {
+			return err
 		}
-		return cli.callPrint(ctx, args[1], "diagnostics.get", map[string]any{})
+		return cli.callPrint(ctx, args[1], "diagnostics.get", params)
 	case "call":
 		if len(args) < 3 || len(args) > 4 {
 			return errors.New("usage: control call NODE METHOD [JSON|@file]")

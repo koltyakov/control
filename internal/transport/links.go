@@ -15,7 +15,7 @@ import (
 	"github.com/pion/webrtc/v4"
 )
 
-func (p *Peer) newLink(ctx context.Context, id, remote, mode string, shared ...*rtcCarrier) (*link, error) {
+func (p *Peer) newLink(ctx context.Context, id, remote, mode string, attempt *directAttempt, shared ...*rtcCarrier) (*link, error) {
 	l := &link{id: id, remote: remote, mode: mode, answer: make(chan webrtc.SessionDescription, 1), ready: make(chan struct{})}
 	l.conn = newConn(p.ctx, func(ctx context.Context, b []byte) error {
 		return p.send(ctx, &protocol.Packet{Kind: "data", To: remote, Session: id, Data: b})
@@ -33,7 +33,14 @@ func (p *Peer) newLink(ctx context.Context, id, remote, mode string, shared ...*
 		notify := l.generation == p.networkGeneration
 		p.mu.Unlock()
 		if closePC {
-			p.closeAsync(func() { _ = l.pc.Close() })
+			p.closeAsync(func() {
+				// Keep an attempt's evidence before teardown. A capture already
+				// running in finishAttempt completes first.
+				if a := l.attempt; a != nil && !a.recorded.Load() {
+					p.captureAttempt(a, l.pc)
+				}
+				_ = l.pc.Close()
+			})
 		}
 		if notify {
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
@@ -44,6 +51,9 @@ func (p *Peer) newLink(ctx context.Context, id, remote, mode string, shared ...*
 	if mode == "webrtc" {
 		if len(shared) != 0 {
 			l.carrier, l.pc = shared[0], shared[0].pc
+			if attempt != nil {
+				attempt.channel = true
+			}
 		} else {
 			p.mu.Lock()
 			servers := p.iceServers
@@ -63,8 +73,14 @@ func (p *Peer) newLink(ctx context.Context, id, remote, mode string, shared ...*
 			if trickle {
 				l.ice = newLinkICE()
 			}
+			l.attempt = attempt
+			if attempt != nil {
+				attempt.trickle = trickle
+				pc.OnICEConnectionStateChange(attempt.iceState)
+			}
 			pc.OnDataChannel(func(dc *webrtc.DataChannel) { p.receiveChannel(l, dc) })
 			pc.OnConnectionStateChange(func(state webrtc.PeerConnectionState) {
+				l.attempt.peerState(state)
 				p.carrierStateChanged(l.carrier, state)
 			})
 		}
@@ -202,10 +218,15 @@ func (p *Peer) bindReliableChannel(l *link, dc *webrtc.DataChannel) {
 	})
 }
 
+// errRemoteClosedSetup reports that the offerer or the gateway closed an
+// incoming setup, typically when the offerer's direct deadline expired.
+var errRemoteClosedSetup = errors.New("remote closed incoming setup")
+
 func (p *Peer) accept(ctx context.Context, msg *protocol.Packet) {
 	// Check the scoped directory before processing an SDP offer or accepting
 	// relay bytes. TLS then proves possession of this enrolled identity.
-	if _, err := p.Resolve(ctx, msg.From); err != nil {
+	node, err := p.Resolve(ctx, msg.From)
+	if err != nil {
 		return
 	}
 	if ctx.Err() != nil {
@@ -219,55 +240,90 @@ func (p *Peer) accept(ctx context.Context, msg *protocol.Packet) {
 		_ = p.send(p.ctx, &protocol.Packet{Kind: "close", To: msg.From, Session: msg.Session})
 		return
 	}
-	l, err := p.newLink(ctx, msg.Session, msg.From, mode)
+	var att *directAttempt
+	if mode == "webrtc" {
+		p.mu.Lock()
+		stunConfigured := len(p.iceServers) != 0
+		p.mu.Unlock()
+		att = p.attempts.begin(msg.From, node.Name, roleAnswerer, triggerIncoming, IncomingLane, stunConfigured)
+	}
+	l, err := p.newLink(ctx, msg.Session, msg.From, mode, att)
 	if err != nil {
+		att.fail(failureLimit)
+		p.finishAttempt(att, nil, nil, err)
 		return
 	}
 	handedOver := false
+	var failed error
 	defer func() {
-		if !handedOver {
+		if handedOver {
+			return
+		}
+		if failed == nil {
+			failed = ctx.Err()
+		}
+		if failed == nil {
+			failed = errors.New("incoming setup stopped")
+		}
+		if att == nil || !p.worker(func() { p.finishAttempt(att, l, nil, failed); _ = l.conn.Close() }) {
+			p.finishAttempt(att, nil, nil, failed)
 			_ = l.conn.Close()
 		}
 	}()
+	fail := func(class string, err error) {
+		att.fail(class)
+		failed = err
+	}
 	if mode == "webrtc" {
 		var offer webrtc.SessionDescription
-		if json.Unmarshal(msg.Data, &offer) != nil {
+		if err = json.Unmarshal(msg.Data, &offer); err != nil {
+			fail(failureSDP, err)
 			return
 		}
 		if err = l.pc.SetRemoteDescription(offer); err != nil {
+			fail(failureSDP, err)
 			return
 		}
+		att.mark("offer")
 		if l.ice != nil {
 			close(l.ice.remoteReady)
 		}
 		answer, e := l.pc.CreateAnswer(nil)
 		if e != nil {
+			fail(failureSDP, e)
 			return
 		}
 		gather := webrtc.GatheringCompletePromise(l.pc)
 		if err = l.pc.SetLocalDescription(answer); err != nil {
+			fail(failureSDP, err)
 			return
 		}
 		if l.ice == nil {
 			select {
 			case <-gather:
+				att.mark("gathered")
 			case <-ctx.Done():
 				return
 			case <-l.conn.ctx.Done():
+				fail(failureRemoteClosed, errRemoteClosedSetup)
 				return
 			}
 		}
 		if err = p.send(ctx, &protocol.Packet{Kind: "answer", To: msg.From, Session: msg.Session, Data: model.JSON(l.pc.LocalDescription())}); err != nil {
+			fail(failureSignaling, err)
 			return
 		}
+		att.mark("signaled")
 		if l.ice != nil {
 			close(l.ice.localReady)
 		}
 		select {
 		case <-l.ready:
+			att.mark("channel-open")
 		case <-ctx.Done():
 			return
 		case <-l.conn.ctx.Done():
+			fail(failureRemoteClosed, errRemoteClosedSetup)
 			return
 		}
 	} else {
@@ -277,15 +333,28 @@ func (p *Peer) accept(ctx context.Context, msg *protocol.Packet) {
 	}
 	s, err := p.secureSession(ctx, l, msg.Session, msg.From, mode, IncomingLane)
 	if err != nil {
+		if ctx.Err() == nil {
+			fail(failureTLS, err)
+		}
 		return
 	}
-	if p.registerSession(s) != nil {
+	att.mark("tls")
+	if err = p.registerSession(s); err != nil {
 		_ = s.mux.Close()
+		failed = err
 		return
 	}
 	handedOver = p.worker(func() { p.serve(s); _ = l.conn.Close() })
 	if !handedOver {
 		_ = s.mux.Close()
+		return
+	}
+	if att != nil {
+		att.mark("established")
+		route := s.route()
+		if !p.worker(func() { p.finishAttempt(att, l, route, nil) }) {
+			p.finishAttempt(att, nil, route, nil)
+		}
 	}
 }
 
@@ -308,8 +377,15 @@ func muxConfig(lane Lane) *yamux.Config {
 	return cfg
 }
 
-func (p *Peer) dial(ctx context.Context, remote, mode string, lane Lane) (_ *peerSession, err error) {
+// dial opens a session. A WebRTC attempt, when given, is finished here on
+// failure, before the link closes, so its snapshot sees the ICE agent.
+func (p *Peer) dial(ctx context.Context, remote, mode string, lane Lane, attempt ...*directAttempt) (_ *peerSession, err error) {
+	var att *directAttempt
+	if len(attempt) != 0 && mode == "webrtc" {
+		att = attempt[0]
+	}
 	if err := ctx.Err(); err != nil {
+		p.finishAttempt(att, nil, nil, err)
 		return nil, err
 	}
 	if mode == "relay" {
@@ -328,18 +404,33 @@ func (p *Peer) dial(ctx context.Context, remote, mode string, lane Lane) (_ *pee
 		}
 		p.mu.Unlock()
 		if carrier != nil {
-			return p.dialChannel(ctx, carrier, lane)
+			if att != nil {
+				att.channel = true
+			}
+			s, err := p.dialChannel(ctx, carrier, lane)
+			if err != nil {
+				p.finishAttempt(att, nil, nil, err)
+			}
+			return s, err
 		}
 	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	id := identity.NewID()
-	l, err := p.newLink(ctx, id, remote, mode)
+	l, err := p.newLink(ctx, id, remote, mode, att)
 	if err != nil {
+		att.fail(failureLimit)
+		p.finishAttempt(att, nil, nil, err)
 		return nil, err
 	}
 	defer func() {
-		if err != nil {
+		if err == nil {
+			return
+		}
+		if att == nil || !p.worker(func() { p.finishAttempt(att, l, nil, err); _ = l.conn.Close() }) {
+			// The snapshot runs before the link closes, without delaying the
+			// caller's relay fallback.
+			p.finishAttempt(att, nil, nil, err)
 			_ = l.conn.Close()
 		}
 	}()
@@ -347,31 +438,39 @@ func (p *Peer) dial(ctx context.Context, remote, mode string, lane Lane) (_ *pee
 	if mode == "webrtc" {
 		dc, e := l.pc.CreateDataChannel("control-v1", nil)
 		if e != nil {
+			att.fail(failureLocal)
 			return nil, e
 		}
 		p.bindDataChannel(l, dc)
 		sdp, e := l.pc.CreateOffer(nil)
 		if e != nil {
+			att.fail(failureSDP)
 			return nil, e
 		}
 		gather := webrtc.GatheringCompletePromise(l.pc)
 		if e = l.pc.SetLocalDescription(sdp); e != nil {
+			att.fail(failureSDP)
 			return nil, e
 		}
+		att.mark("offer")
 		if l.ice == nil {
 			select {
 			case <-gather:
+				att.mark("gathered")
 			case <-ctx.Done():
 				return nil, ctx.Err()
 			case <-l.conn.ctx.Done():
+				att.fail(failureGathering)
 				return nil, errors.New("peer closed during candidate gathering")
 			}
 		}
 		offer = model.JSON(l.pc.LocalDescription())
 	}
 	if err = p.send(ctx, &protocol.Packet{Kind: "open", To: remote, Session: id, Data: offer}); err != nil {
+		att.fail(failureSignaling)
 		return nil, err
 	}
+	att.mark("signaled")
 	if l.ice != nil {
 		close(l.ice.localReady)
 	}
@@ -379,27 +478,40 @@ func (p *Peer) dial(ctx context.Context, remote, mode string, lane Lane) (_ *pee
 		select {
 		case answer := <-l.answer:
 			if err = l.pc.SetRemoteDescription(answer); err != nil {
+				att.fail(failureSDP)
 				return nil, err
 			}
+			att.mark("answered")
 			if l.ice != nil {
 				close(l.ice.remoteReady)
 			}
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		case <-l.conn.ctx.Done():
+			att.fail(failureRemoteClosed)
 			return nil, errors.New("peer rejected direct session")
 		}
 	}
 	select {
 	case <-l.ready:
+		att.mark("channel-open")
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	case <-l.conn.ctx.Done():
 		// The remote side or the gateway closed this setup (peer offline,
 		// relay limit or maintenance). The request was never sent.
+		att.fail(failureRemoteClosed)
 		return nil, transientSetup("peer closed session")
 	}
-	return p.secureSession(ctx, l, id, remote, mode, lane)
+	s, err := p.secureSession(ctx, l, id, remote, mode, lane)
+	if err != nil {
+		if ctx.Err() == nil {
+			att.fail(failureTLS)
+		}
+		return nil, err
+	}
+	att.mark("tls")
+	return s, nil
 }
 
 func (p *Peer) sessionTLSConfig(remote string, lane Lane) *tls.Config {

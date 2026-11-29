@@ -122,11 +122,14 @@ type Lease struct {
 type PeerSession struct {
 	ID       string     `json:"id"`
 	Peer     string     `json:"peer"`
+	PeerName string     `json:"peerName,omitempty"`
 	Lane     string     `json:"lane"`
 	Mode     string     `json:"mode"`
 	Outgoing int        `json:"outgoingStreams"`
 	Incoming int        `json:"incomingStreams"`
 	Route    *PeerRoute `json:"route,omitempty"`
+	// LastDirect summarizes the latest direct attempt for relay sessions.
+	LastDirect *DirectAttemptBrief `json:"lastDirect,omitempty"`
 }
 
 // PeerRoute describes the selected path without exposing addresses or ICE credentials.
@@ -152,6 +155,15 @@ type TransportStats struct {
 	// UDPReceiveBufferBytes is the smallest effective WebRTC UDP receive
 	// buffer the operating system granted; zero means none was opened yet.
 	UDPReceiveBufferBytes int64 `json:"udpReceiveBufferBytes,omitempty"`
+	// Direct-attempt counters. Older nodes omit them; absence means unknown.
+	DirectAttempts          int64 `json:"directAttempts,omitempty"`
+	DirectFailures          int64 `json:"directFailures,omitempty"`
+	DirectSkipped           int64 `json:"directSkipped,omitempty"`
+	AttemptStatsUnavailable int64 `json:"attemptStatsUnavailable,omitempty"`
+	// WebRTC UDP socket telemetry from Control's network layer.
+	STUNSocketsOpen      int64 `json:"stunSocketsOpen,omitempty"`
+	STUNSocketsUntracked int64 `json:"stunSocketsUntracked,omitempty"`
+	SocketWriteErrors    int64 `json:"socketWriteErrors,omitempty"`
 }
 
 type TaskLogChunk struct {

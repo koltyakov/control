@@ -369,17 +369,43 @@ func (p *Peer) establish(ctx context.Context, target string, key sessionKey, d *
 	if tryDirect {
 		p.directRetry[node.ID] = time.Now().Add(directRetryInterval)
 	}
+	stunConfigured := len(p.iceServers) != 0
 	p.mu.Unlock()
+	if !tryDirect && !p.cfg.RelayOnly {
+		p.attempts.skip(node.ID, node.Name)
+	}
+	var attempt *directAttempt
 	if tryDirect {
+		trigger := triggerInitial
+		if d.refresh != nil {
+			trigger = triggerRefresh
+		}
+		attempt = p.attempts.begin(node.ID, node.Name, roleOfferer, trigger, key.lane, stunConfigured)
 		started := time.Now()
 		directCtx, cancel := context.WithTimeout(ctx, p.cfg.DirectTimeout)
-		s, err = p.dial(directCtx, node.ID, "webrtc", key.lane)
+		// dial records its own failures, with a snapshot taken before the
+		// link closes.
+		s, err = p.dial(directCtx, node.ID, "webrtc", key.lane, attempt)
 		cancel()
 		if err != nil {
+			attempt = nil
 			p.stats.relayFallbacks.Add(1)
 			p.log.Debug("WebRTC setup failed; retaining relay fallback", "peer", node.Name, "lane", key.lane, "elapsed", time.Since(started), "error", err)
 		}
 	}
+	defer func() {
+		// A direct session that was discarded after setup did not establish.
+		if attempt == nil || attempt.finished.Load() || err == nil {
+			return
+		}
+		p.mu.Lock()
+		changed := networkGeneration != p.networkGeneration
+		p.mu.Unlock()
+		if changed {
+			attempt.fail(failureNetwork)
+		}
+		p.finishAttempt(attempt, nil, nil, err)
+	}()
 	if d.refresh != nil && (s == nil || err != nil) {
 		// A failed probe does not tear down or recreate the working relay.
 		p.mu.Lock()
@@ -444,6 +470,14 @@ func (p *Peer) establish(ctx context.Context, target string, key sessionKey, d *
 	p.mu.Unlock()
 	route := s.route()
 	p.log.Debug("peer session established", "peer", node.Name, "lane", key.lane, "transport", s.mode, "route", route.Kind, "localCandidate", route.LocalCandidate, "remoteCandidate", route.RemoteCandidate)
+	if attempt != nil && s.mode == "webrtc" {
+		attempt.mark("established")
+		// The snapshot waits for the ICE agent; never delay the new session.
+		established, link := attempt, s.link
+		if !p.worker(func() { p.finishAttempt(established, link, route, nil) }) {
+			p.finishAttempt(established, nil, route, nil)
+		}
+	}
 	if replaced != nil {
 		p.worker(func() { p.drainSession(replaced) })
 	}
@@ -536,7 +570,11 @@ func (p *Peer) drainSession(s *peerSession) {
 	}
 }
 
-func (p *Peer) SessionStats() []model.PeerSession {
+// SessionStats lists usable sessions with peer names and, on relay sessions,
+// the latest direct attempt.
+func (p *Peer) SessionStats() []model.PeerSession { return p.sessionStats(true) }
+
+func (p *Peer) sessionStats(enrich bool) []model.PeerSession {
 	p.mu.Lock()
 	var sessions []*peerSession
 	for _, s := range p.allSessions {
@@ -544,10 +582,36 @@ func (p *Peer) SessionStats() []model.PeerSession {
 			sessions = append(sessions, s)
 		}
 	}
+	names := map[string]string{}
+	retry := map[string]time.Time{}
+	if enrich {
+		for _, entry := range p.lookups {
+			names[entry.node.ID] = entry.node.Name
+		}
+		for _, s := range sessions {
+			if until, ok := p.directRetry[s.remote]; ok && s.mode == "relay" {
+				retry[s.remote] = until
+			}
+		}
+	}
 	p.mu.Unlock()
 	result := []model.PeerSession{}
 	for _, s := range sessions {
-		result = append(result, model.PeerSession{ID: s.id, Peer: s.remote, Lane: string(s.lane), Mode: s.mode, Outgoing: len(s.outgoing), Incoming: len(s.incoming), Route: s.route()})
+		session := model.PeerSession{ID: s.id, Peer: s.remote, PeerName: names[s.remote], Lane: string(s.lane), Mode: s.mode, Outgoing: len(s.outgoing), Incoming: len(s.incoming), Route: s.route()}
+		if enrich && p.attempts != nil {
+			brief, name := p.attempts.brief(s.remote)
+			if session.PeerName == "" {
+				session.PeerName = name
+			}
+			if brief != nil && s.mode == "relay" {
+				if until, ok := retry[s.remote]; ok && until.After(time.Now()) {
+					t := until.UTC()
+					brief.RetryAfter = &t
+				}
+				session.LastDirect = brief
+			}
+		}
+		result = append(result, session)
 	}
 	sort.Slice(result, func(i, j int) bool { return result[i].ID < result[j].ID })
 	return result

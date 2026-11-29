@@ -133,7 +133,7 @@ func TestTaskDiskGuardRefusesBelowReserve(t *testing.T) {
 				t.Fatal(err)
 			}
 			mustFileOp(t, n, "files.remove", map[string]any{"path": "b.txt"})
-			diagnostics := n.diagnostics(ctx)["taskDisk"].(map[string]any)
+			diagnostics := n.diagnostics(ctx, "")["taskDisk"].(map[string]any)
 			if diagnostics["state"] != "low" || diagnostics["refusing"] != true || diagnostics["reserveBytes"] != int64(1<<20) {
 				t.Fatal("diagnostics do not report the refusal", diagnostics)
 			}
@@ -152,7 +152,7 @@ func TestTaskDiskGuardAcceptsAboveReserveAndWhenDisabled(t *testing.T) {
 	if done, err := n.waitTask(ctx, "owner", task.ID, 20*time.Second); err != nil || done.State != "succeeded" {
 		t.Fatal("task did not succeed", done, err)
 	}
-	if state := n.diagnostics(ctx)["taskDisk"].(map[string]any); state["state"] != "ok" || state["refusing"] != false {
+	if state := n.diagnostics(ctx, "")["taskDisk"].(map[string]any); state["state"] != "ok" || state["refusing"] != false {
 		t.Fatal("diagnostics", state)
 	}
 	disabled := localNode(t, func(cfg *Config) { cfg.TaskReserveBytes = -1 })
@@ -167,7 +167,7 @@ func TestTaskDiskGuardAcceptsAboveReserveAndWhenDisabled(t *testing.T) {
 	if f.probes() != 0 {
 		t.Fatal("disabled guard probed the disk")
 	}
-	if state := disabled.diagnostics(ctx)["taskDisk"].(map[string]any); state["state"] != "disabled" || state["refusing"] != false {
+	if state := disabled.diagnostics(ctx, "")["taskDisk"].(map[string]any); state["state"] != "disabled" || state["refusing"] != false {
 		t.Fatal("diagnostics", state)
 	}
 }
@@ -186,7 +186,7 @@ func TestTaskDiskGuardUnknownProbeAllowsWork(t *testing.T) {
 	if _, err = n.waitTask(ctx, "owner", task.ID, 20*time.Second); err != nil {
 		t.Fatal(err)
 	}
-	report := n.diagnostics(ctx)["taskDisk"].(map[string]any)
+	report := n.diagnostics(ctx, "")["taskDisk"].(map[string]any)
 	work, _ := report["work"].(map[string]any)
 	data, _ := report["data"].(map[string]any)
 	if report["state"] != "unknown" || report["refusing"] != false || work == nil || data == nil {

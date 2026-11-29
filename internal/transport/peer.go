@@ -49,6 +49,7 @@ type NameHints interface {
 
 type link struct {
 	ice        *linkICE
+	attempt    *directAttempt // Fresh WebRTC carriers only.
 	generation uint64
 	id         string
 	remote     string
@@ -79,6 +80,8 @@ type Peer struct {
 	api              *webrtc.API
 	trickleAPI       *webrtc.API
 	stats            transportStats
+	telemetry        *netTelemetry
+	attempts         *attemptLog
 	cfg              Config
 	ctx              context.Context
 	cancel           context.CancelFunc
@@ -183,8 +186,10 @@ func New(cfg Config, handler func(string, net.Conn), options ...Options) *Peer {
 			ControlLane: make(chan struct{}, 256), BulkLane: make(chan struct{}, 64), InteractiveLane: make(chan struct{}, outgoingInteractive),
 		},
 	}
-	p.api = newWebRTCAPI(cfg.DirectTimeout, false, &p.stats.udpBuffers, options...)
-	p.trickleAPI = newWebRTCAPI(cfg.DirectTimeout, true, &p.stats.udpBuffers, options...)
+	p.telemetry = &netTelemetry{buffers: &p.stats.udpBuffers, sockets: newSocketRegistry()}
+	p.attempts = newAttemptLog()
+	p.api = newWebRTCAPI(cfg.DirectTimeout, false, p.telemetry, options...)
+	p.trickleAPI = newWebRTCAPI(cfg.DirectTimeout, true, p.telemetry, options...)
 	return p
 }
 

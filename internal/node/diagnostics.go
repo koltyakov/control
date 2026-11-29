@@ -4,7 +4,9 @@ import "context"
 
 // diagnostics reports bounded operational counts, never owner records, task
 // arguments, credentials, logs or local paths. It uses cached resource data.
-func (n *Node) diagnostics(ctx context.Context) map[string]any {
+// Direct-attempt and socket evidence omit addresses, SDP and ICE credentials;
+// a peer filter returns that peer's retained attempts in detail.
+func (n *Node) diagnostics(ctx context.Context, peer string) map[string]any {
 	// A stale reading is refreshed within diskGuardProbeWait, outside n.mu.
 	taskDisk := n.taskDiskDiagnostics(ctx)
 	n.mu.Lock()
@@ -28,6 +30,7 @@ func (n *Node) diagnostics(ctx context.Context) map[string]any {
 		"mcp":       map[string]int{"sessions": sessions, "starting": starting},
 		"taskDisk":  taskDisk,
 		"transport": n.Peer.Stats(), "sessions": n.Peer.SessionStats(), "system": n.healthSnapshot().System,
+		"directAttempts": n.Peer.DirectAttempts(peer), "stunSockets": n.Peer.STUNSockets(),
 	}
 	if proxy, ok := n.managedProxy.capacity(); ok {
 		result["gatewayProxyCapacity"] = proxy

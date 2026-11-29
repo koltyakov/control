@@ -7,7 +7,7 @@ import (
 
 func TestBufferedNetTunesUDPSocketsAndRecordsSmallestBuffer(t *testing.T) {
 	stats := &udpBufferStats{}
-	network, err := newBufferedNet(stats)
+	network, err := newBufferedNet(&netTelemetry{buffers: stats})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -71,7 +71,7 @@ type transportStats struct {
 
 // Stats reports cumulative transport counters for local diagnostics.
 func (p *Peer) Stats() model.TransportStats {
-	return model.TransportStats{
+	stats := model.TransportStats{
 		GatewayReconnects:      p.stats.gatewayReconnects.Load(),
 		GatewayConnectFailures: p.stats.gatewayConnectFailure.Load(),
 		DirectSessions:         p.stats.directSessions.Load(),
@@ -83,14 +83,53 @@ func (p *Peer) Stats() model.TransportStats {
 		GatewayIdleCloses:      p.stats.gatewayIdleCloses.Load(),
 		UDPReceiveBufferBytes:  p.stats.udpBuffers.value(),
 	}
+	if p.attempts != nil {
+		stats.DirectAttempts = p.attempts.attempts.Load()
+		stats.DirectFailures = p.attempts.failures.Load()
+		stats.DirectSkipped = p.attempts.skipped.Load()
+		stats.AttemptStatsUnavailable = p.attempts.statsUnavailable.Load()
+	}
+	if sockets := p.sockets(); sockets != nil {
+		stats.STUNSocketsOpen = int64(sockets.openCount())
+		stats.STUNSocketsUntracked = sockets.untracked.Load()
+		stats.SocketWriteErrors = sockets.writeErrors.Load()
+	}
+	return stats
 }
+
+func (p *Peer) sockets() *socketRegistry {
+	if p.telemetry == nil {
+		return nil
+	}
+	return p.telemetry.sockets
+}
+
+// DirectAttempts reports recent direct setups. An empty filter returns the
+// latest attempt per peer; a peer ID, unique ID prefix or name returns the
+// retained attempts with candidate, pair, socket and check detail.
+func (p *Peer) DirectAttempts(filter string) model.DirectAttemptReport {
+	p.mu.Lock()
+	retry := make(map[string]time.Time, len(p.directRetry))
+	for id, until := range p.directRetry {
+		retry[id] = until
+	}
+	p.mu.Unlock()
+	if p.attempts == nil {
+		return model.DirectAttemptReport{Peers: []model.DirectAttemptPeer{}}
+	}
+	return p.attempts.report(filter, retry)
+}
+
+// STUNSockets reports WebRTC socket telemetry and STUN server reachability
+// by local path.
+func (p *Peer) STUNSockets() model.STUNSocketSummary { return p.sockets().summary() }
 
 // newWebRTCAPI keeps candidate gathering well inside the direct-connection
 // budget, so one unreachable STUN server cannot force every session onto the
 // relay. A larger SCTP window raises the per-carrier throughput ceiling on
 // high-latency paths, where it limits all lanes sharing the carrier.
-func newWebRTCAPI(direct time.Duration, trickle bool, buffers *udpBufferStats, options ...Options) *webrtc.API {
-	settings := webRTCSettings(direct, trickle, buffers)
+func newWebRTCAPI(direct time.Duration, trickle bool, telemetry *netTelemetry, options ...Options) *webrtc.API {
+	settings := webRTCSettings(direct, trickle, telemetry)
 	for _, option := range options {
 		if option.ConfigureWebRTC != nil {
 			option.ConfigureWebRTC(&settings)
@@ -107,12 +146,12 @@ func dataChannelAPI(settings webrtc.SettingEngine) *webrtc.API {
 	return webrtc.NewAPI(webrtc.WithSettingEngine(settings), webrtc.WithMediaEngine(&webrtc.MediaEngine{}), webrtc.WithInterceptorRegistry(&interceptor.Registry{}))
 }
 
-func webRTCSettings(direct time.Duration, trickle bool, buffers *udpBufferStats) webrtc.SettingEngine {
+func webRTCSettings(direct time.Duration, trickle bool, telemetry *netTelemetry) webrtc.SettingEngine {
 	var settings webrtc.SettingEngine
 	settings.DetachDataChannels()
 	// Without this, pion uses operating-system UDP buffer defaults. Options may
 	// still replace the network, for example with a virtual test network.
-	if network, err := newBufferedNet(buffers); err == nil {
+	if network, err := newBufferedNet(telemetry); err == nil {
 		settings.SetNet(network)
 	}
 	gather := max(minSTUNGather, min(maxSTUNGather, direct*2/5))

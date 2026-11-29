@@ -101,3 +101,62 @@ Instruction-only destinations, such as Hybrid System companions, need an exact g
 A common key runs what that role can: the gateway, version, clock and fleet checks, and peer discovery. `diagnostics.get` needs execution authority, so its refusal is reported as `skipped: not permitted`, not as a failure. A redeemed installation key cannot open client sessions, so the peer-session check fails with that reason. Without a credential, only the local checks run and every gateway and machine check is skipped. Hints follow [role-scoped help](updates.md#common-keys-and-hidden-administration-help): fleet-management commands appear only for account keys and rollout administration only for the superuser.
 
 Doctor composes existing reads, so its limits are theirs. `diagnostics.get` reports how many MCP sessions are starting, not why a server failed to start. Transport counters are cumulative since the worker started, not a recent window. Owner health such as leases is visible to account keys only. There is no MCP tool; agents run the CLI.
+
+## Explain a relay fallback
+
+Each node keeps in-memory evidence of its recent direct WebRTC setups, as offerer and answerer. Read it from the machine whose sessions use the relay, then from its peer:
+
+```sh
+control diagnostics mac2020                   # latest attempt per peer
+control diagnostics mac2020 --peer mac2018    # retained attempts with candidates, pairs, sockets and checks
+control diagnostics mac2018 --peer mac2020    # the other side of the same setups
+```
+
+MCP `control_diagnostics` accepts the same `peer`. The peer may be a name, an ID or an ID prefix of at least 8 characters. Sessions in `node.describe` `view: "full"` and `diagnostics.get` add `peerName` and, on relay sessions, a compact `lastDirect`.
+
+An attempt reports its `role`, `trigger` (`initial`, `refresh` for the background re-probe of a relay session, or `incoming`), the furthest `stage` it reached, and a `failure` class:
+
+| Stage | Reached when |
+| --- | --- |
+| `offer` | The offer was created (offerer) or the remote offer applied (answerer) |
+| `gathered` | Complete-SDP gathering finished. Trickle setups skip it |
+| `signaled` | The offer or answer was sent through the gateway |
+| `answered` | The offerer applied the answer |
+| `checking`, `ice-connected` | ICE connectivity checks started, and a pair succeeded |
+| `connected` | DTLS completed |
+| `channel-open`, `tls`, `established` | The data channel opened, pinned TLS completed, and the session was registered |
+
+Failure classes are `direct-timeout` (the offerer's five-second direct setup deadline), `setup-deadline` (the answerer's 20-second bound), `remote-closed` (the other side or the gateway closed the setup, usually because the offerer gave up), `ice-failed`, `sdp`, `signaling`, `gathering-aborted`, `tls`, `canceled`, `network-changed`, `limit` and `local`.
+
+`pairs` totals Pion's candidate-pair counters: checks sent, replies received, checks received and replies sent. Pion counts a received check only after it passes the username, integrity and role checks. `sockets` lists the matched local UDP sockets with open and close times, packet counters by kind (peer checks, STUN server bindings, TURN, DTLS and other), write errors, and the first DTLS packet in each direction. `checks` pairs each peer check with its reply on the same socket by transaction fingerprint, the first four bytes of SHA-256 over the STUN transaction ID in hex. Verdicts are `answered`, `unanswered`, `no-response`, `role-conflict`, `error-response`, `reply-write-failed` and `write-failed`.
+
+`signals` are deterministic observations, not a diagnosis:
+
+| Signal | Observation |
+| --- | --- |
+| `inbound-checks-absent` | The setup failed, no peer check reached any reported socket, and Pion counted none. Compare the peer's `outbound-checks-unanswered`: checks were sent but did not arrive, such as a firewall, tunnel or NAT dropping inbound UDP |
+| `inbound-checks-unanswered` | Checks were read but not answered |
+| `inbound-rejected-before-selection` | As above, and Pion counted no received check. It discarded them before pair selection, for a wrong username, broken integrity, a decode failure or a closed agent. The exact reason needs an ICE hook; see [D208](decisions.md#d208-payload-free-direct-setup-evidence-without-forking-pion) |
+| `outbound-checks-unanswered` | This side sent checks and received no replies |
+| `check-write-failed`, `socket-write-errors` | A check or reply was not sent. Pion hides these errors; the socket layer sees them |
+| `on-link-sends-refused` | The setup failed and the operating system refused the sends to the peer's on-link candidates: every pair whose remote candidate is inside a local subnet and that sent checks received no reply, and all but at most one of its checks failed locally. Replies to arriving checks are not counted: on macOS they get through, and so does one check per pair at times. Pairs whose destination is beyond the per-socket failure bound never count as refused. The signal records the refusal, not why it happened |
+| `role-conflict` | A 487 error response was exchanged |
+| `dtls-not-started`, `dtls-unanswered` | A pair succeeded but DTLS never started, or got no answer |
+| `local-reflexive-missing`, `remote-reflexive-missing` | STUN servers are configured, but this side or the peer gathered no server-reflexive or relay candidate |
+| `mapped-address-varies` | Local server-reflexive candidates of one family have more than one public address: split routing or several NAT exits |
+| `tunnel-interface-candidates`, `tunnel-only-candidates` | Some, or all, routable host candidates are on tunnel interfaces. Link-local-only tunnels, such as the `utun` interfaces macOS always creates, are ignored |
+| `no-local-candidates`, `no-remote-candidates`, `no-candidate-pairs`, `stats-unavailable` | Missing candidate evidence, or no snapshot within 250 ms |
+
+`hints` name possible causes that fit the signals on this platform. Control cannot confirm them. `macos-local-network-permission-unconfirmed` accompanies `on-link-sends-refused` on macOS: macOS 15 and later refuse local-network sends from processes without Local Network permission, often with `host-unreachable`, and the system log may not record it. Confirm it in System Settings → Privacy & Security → Local Network before acting on it. Failure log lines carry hints as `unconfirmedHints`. Pairs add `remoteOnLink`.
+
+Interface kinds are `loopback`, `tunnel`, `virtual`, `standard` and `any`. `tunnel` covers point-to-point interfaces and common VPN and overlay names, including WireGuard, Wintun, TAP, OpenVPN, Tailscale and ZeroTier adapters, which Windows reports as ordinary adapters. Address classes such as `private`, `cgnat`, `ula`, `link-local` and `global` replace addresses.
+
+Pion reports a failed send of an ICE check, reply or data packet as successful and keeps checking, so socket telemetry is the only record of these failures. A failed STUN server binding instead ends that gathering attempt, leaving no server-reflexive candidate from that socket. Each socket lists up to 8 failing destinations under `writeFailures`, most frequent first, and counts the rest in `writeFailuresOmitted`. A destination is reported only by family, address class and port. `onLink` says whether it was inside a local interface's subnet when the send failed, and `onLinkInterface` names that interface when exactly one matches. Unzoned IPv6 link-local destinations usually match every interface. Point-to-point tunnel addresses define no subnet. `kind` is `peer`, `server`, `turn`, `dtls` or `other`. Each entry in `pairList` adds `writeErrors` and `lastWriteError` for sends from its local socket to its remote candidate. `stunSockets.writeFailurePaths` aggregates failures node-wide by local socket path, destination class, `onLink`, kind and error, for at most 32 paths plus `writeFailurePathsOmitted`. The error class comes from the operating system. Neither field establishes the network cause: `host-unreachable` can come from a missing route, an unresolved on-link neighbour, a firewall or a scope mismatch, among others.
+
+Gathering skips candidates that cannot reach a Control peer. IPv6 link-local addresses are withheld, because Pion pairs them with peers' global and ULA addresses, where every send fails, and Control signals no zones that would make link-local pairs usable. Apple AWDL and LLW peer-to-peer Wi-Fi interfaces are withheld entirely. IPv4 link-local addresses stay, for direct cables. Without a global IPv6 address on an up, non-loopback, non-AWDL interface, IPv6 STUN and TURN lookups are refused, so no IPv6 server binding is sent. Global IPv6 on a tunnel counts. This filtering lives in Control's network layer, not Pion's interface and IP filters. Pion's filters would switch server-reflexive gathering from one wildcard socket per family to address-bound sockets, which on some hosts cannot reach the router's public address. `stunSockets.candidateFilter` reports `excludedInterfaces`, `excludedLinkLocalIPv6` and `globalIPv6` from the latest interface snapshot, and the cumulative `ipv6GatheringSkipped`.
+
+`stunSockets.gathering` reports, node-wide, how many sockets sent STUN server bindings from each local path (family, address class, interface and kind), and whether a server answered. `writeFailed` counts sockets whose bindings never left the socket. Split-tunnel VPNs show up here: answered bindings on `en0` and unanswered ones on `utun4` mean the tunnel drops UDP to the STUN server, so candidates from that path cannot be server-reflexive. `stunSockets` also counts open, retained and untracked sockets and write-error classes.
+
+Read both sides before capturing packets. For example, if the offerer's checks get no replies and the answerer shows `inbound-checks-absent`, the checks never reached the answerer's socket. If the answerer shows `inbound-rejected-before-selection`, they arrived and Pion discarded them. If it shows `check-write-failed`, the reply could not be sent. A header-only capture can confirm the wire path by matching the same fingerprints.
+
+Records are bounded and in memory only. A node keeps 8 attempts for each of 128 peers, with socket detail on the latest 2, at most 6 sockets (those that carried the most peer traffic) and 32 checks each, and 16 transactions per socket recorded during its first 30 seconds. The default view lists up to 64 peers. Opening a lane on an existing carrier is not recorded, and relay sessions reused during the 30-second backoff count as `skipped`. A failed setup logs one Info line per peer per 10 minutes, at most 6 a minute in total, with a `suppressed` count. Records contain no addresses, SDP, ICE credentials, STUN attribute values, error text or payloads.

@@ -56,23 +56,40 @@ func (s *udpBufferStats) value() int64 {
 	return s.minimum.Load()
 }
 
-// bufferedNet is pion's standard network with larger UDP socket buffers.
-// Socket creation and resolution stay in the embedded standard implementation.
-type bufferedNet struct {
-	*stdnet.Net
-	stats *udpBufferStats
-
-	mu         sync.Mutex
-	interfaces *stdnet.Net
-	sampled    time.Time
+// netTelemetry is one peer's socket statistics, shared by its legacy and
+// trickle APIs. Either field may be nil.
+type netTelemetry struct {
+	buffers *udpBufferStats
+	sockets *socketRegistry
 }
 
-func newBufferedNet(stats *udpBufferStats) (*bufferedNet, error) {
+// bufferedNet is pion's standard network with larger UDP socket buffers.
+// Socket creation and resolution stay in the embedded standard implementation.
+// With a socket registry, UDP sockets are wrapped for payload-free telemetry.
+// Gathering interfaces and IPv6 STUN resolution are always narrowed; see
+// candidatefilter.go.
+type bufferedNet struct {
+	*stdnet.Net
+	stats   *udpBufferStats
+	sockets *socketRegistry
+
+	mu           sync.Mutex
+	interfaces   *stdnet.Net
+	sampled      time.Time
+	filtered     candidateSnapshot
+	filteredFrom *stdnet.Net
+}
+
+func newBufferedNet(telemetry *netTelemetry) (*bufferedNet, error) {
 	base, err := stdnet.NewNet()
 	if err != nil {
 		return nil, err
 	}
-	return &bufferedNet{Net: base, stats: stats, interfaces: base, sampled: time.Now()}, nil
+	n := &bufferedNet{Net: base, interfaces: base, sampled: time.Now()}
+	if telemetry != nil {
+		n.stats, n.sockets = telemetry.buffers, telemetry.sockets
+	}
+	return n, nil
 }
 
 // current returns an immutable interface snapshot no older than
@@ -89,41 +106,43 @@ func (n *bufferedNet) current() *stdnet.Net {
 	return n.interfaces
 }
 
-func (n *bufferedNet) Interfaces() ([]*transport.Interface, error) {
-	return n.current().Interfaces()
-}
-
-func (n *bufferedNet) InterfaceByIndex(index int) (*transport.Interface, error) {
-	return n.current().InterfaceByIndex(index)
-}
-
-func (n *bufferedNet) InterfaceByName(name string) (*transport.Interface, error) {
-	return n.current().InterfaceByName(name)
-}
-
 func (n *bufferedNet) ListenUDP(network string, address *net.UDPAddr) (transport.UDPConn, error) {
 	conn, err := n.Net.ListenUDP(network, address)
-	if err == nil {
-		n.tune(conn)
+	if err != nil {
+		return conn, err
 	}
-	return conn, err
+	n.tune(conn)
+	return n.trace(conn), nil
 }
 
 // ListenPacket serves server-reflexive and TURN relay candidates.
 func (n *bufferedNet) ListenPacket(network, address string) (net.PacketConn, error) {
 	conn, err := n.Net.ListenPacket(network, address)
-	if err == nil {
-		n.tune(conn)
+	if err != nil {
+		return conn, err
 	}
-	return conn, err
+	n.tune(conn)
+	if n.sockets == nil {
+		return conn, nil
+	}
+	return n.sockets.wrapPacket(conn), nil
 }
 
 func (n *bufferedNet) DialUDP(network string, local, remote *net.UDPAddr) (transport.UDPConn, error) {
 	conn, err := n.Net.DialUDP(network, local, remote)
-	if err == nil {
-		n.tune(conn)
+	if err != nil {
+		return conn, err
 	}
-	return conn, err
+	n.tune(conn)
+	return n.trace(conn), nil
+}
+
+// trace wraps after tuning, which needs the raw socket.
+func (n *bufferedNet) trace(conn transport.UDPConn) transport.UDPConn {
+	if udp, ok := conn.(*net.UDPConn); ok && n.sockets != nil {
+		return n.sockets.wrapUDP(udp)
+	}
+	return conn
 }
 
 // tune is best effort: a socket keeps working with the operating-system size.

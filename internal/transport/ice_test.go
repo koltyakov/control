@@ -137,7 +137,7 @@ func TestEarlyICECandidatesBoundToSenderAndSession(t *testing.T) {
 		t.Fatal("early candidate queue was not bounded")
 	}
 	p.cfg.Node.TrickleICE, p.trickle["peer"] = true, true
-	l, err := p.newLink(p.ctx, "session", "peer", "webrtc")
+	l, err := p.newLink(p.ctx, "session", "peer", "webrtc", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

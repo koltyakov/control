@@ -688,7 +688,18 @@ func (n *Node) dispatch(ctx context.Context, caller, method string, args json.Ra
 	case "activities.pool":
 		return n.poolActivities(ctx, caller, args)
 	case "diagnostics.get":
-		return n.diagnostics(ctx), nil
+		var q struct {
+			Peer string `json:"peer"`
+		}
+		if len(args) != 0 && string(args) != "null" {
+			if err := json.Unmarshal(args, &q); err != nil {
+				return nil, errors.New("invalid diagnostics request")
+			}
+		}
+		if len(q.Peer) > 256 {
+			return nil, errors.New("invalid diagnostics peer")
+		}
+		return n.diagnostics(ctx, q.Peer), nil
 	case "nodes.list":
 		return n.Peer.Nodes(ctx)
 	case "nodes.select":
