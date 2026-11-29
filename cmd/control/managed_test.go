@@ -10,6 +10,7 @@ import (
 	"github.com/gofrs/flock"
 	"github.com/koltyakov/control/internal/buildinfo"
 	"github.com/koltyakov/control/internal/store"
+	"github.com/koltyakov/control/internal/testutil"
 )
 
 type testManagedHandoff struct {
@@ -171,6 +172,84 @@ func TestManagedRejectsCorruptSavedRuntimeBeforeOpeningService(t *testing.T) {
 	if err == nil {
 		t.Fatal("corrupt saved selection was accepted")
 	}
+}
+
+func TestSameExecutableRecognizesEquivalentSpellings(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "runtime")
+	launch := filepath.Join(dir, "control")
+	writeFile := func(path string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeFile(launch)
+	sep := string(filepath.Separator)
+	other := filepath.Join(root, "other")
+	writeFile(filepath.Join(other, "placeholder"))
+	sameName := filepath.Join(root, "linked", "control")
+	if err := os.MkdirAll(filepath.Dir(sameName), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, link := range []string{filepath.Join(dir, "control_test_amd64"), sameName} {
+		if err := os.Link(launch, link); err != nil {
+			t.Fatal(err)
+		}
+	}
+	unrelated := filepath.Join(other, "control")
+	writeFile(unrelated)
+	for _, tc := range []struct {
+		name, running string
+		want          bool
+	}{
+		{"identical", launch, true},
+		{"current directory element", dir + sep + "." + sep + "control", true},
+		{"parent directory element", dir + sep + ".." + sep + "runtime" + sep + "control", true},
+		{"repeated separator", dir + sep + sep + "control", true},
+		{"hard link with release name", filepath.Join(dir, "control_test_amd64"), false},
+		{"hard link in another directory", sameName, false},
+		{"different file", unrelated, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got, err := sameExecutable(tc.running, launch); err != nil || got != tc.want {
+				t.Fatalf("sameExecutable(%q) = %v, %v; want %v", tc.running, got, err, tc.want)
+			}
+		})
+	}
+	t.Run("missing launch copy", func(t *testing.T) {
+		if got, err := sameExecutable(launch, filepath.Join(other, "missing", "control")); err != nil || got {
+			t.Fatalf("missing launch copy = %v, %v; want relocation", got, err)
+		}
+	})
+	t.Run("missing running executable", func(t *testing.T) {
+		// Comparison errors stop startup instead of choosing a relocation that
+		// might repeat after exec.
+		if got, err := sameExecutable(filepath.Join(other, "gone", "control"), launch); err == nil || got {
+			t.Fatalf("missing running executable = %v, %v; want error", got, err)
+		}
+	})
+	t.Run("symlinked parent directory", func(t *testing.T) {
+		link := filepath.Join(root, "alias")
+		testutil.Symlink(t, dir, link)
+		if got, err := sameExecutable(filepath.Join(link, "control"), launch); err != nil || !got {
+			t.Fatalf("symlinked spelling = %v, %v; want same", got, err)
+		}
+	})
+	t.Run("symlink at launch path", func(t *testing.T) {
+		// Publication replaces a symlink with a regular verified copy.
+		link := filepath.Join(other, "symlinked", "control")
+		if err := os.MkdirAll(filepath.Dir(link), 0700); err != nil {
+			t.Fatal(err)
+		}
+		testutil.Symlink(t, launch, link)
+		if got, err := sameExecutable(launch, link); err != nil || got {
+			t.Fatalf("symlinked launch entry = %v, %v; want relocation", got, err)
+		}
+	})
 }
 
 func TestManagedReadinessRequiresMatchingSoftware(t *testing.T) {

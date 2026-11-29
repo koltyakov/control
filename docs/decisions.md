@@ -462,6 +462,8 @@ Negotiate support and refuse older targets rather than silently using their old 
 
 Supervisor-owned runtime publication is superseded by [D132](#d132-single-process-services-and-temporary-update-handoffs). The stable firewall path remains unchanged.
 
+The decision to keep using versioned Unix execution paths is superseded by [D207](#d207-use-a-stable-executable-for-unix-managed-updates).
+
 Retention of obsolete node source binaries and rollback records is superseded by [D065](#d065-remove-obsolete-node-binaries-after-successful-startup). The stable execution path and current versioned source remain unchanged.
 
 Generated Windows worker installers request scoped firewall setup explicitly through `enroll --firewall`. Elevate only the firewall operation with UAC when necessary, passing the installed executable and exact profile by absolute path. Keep enrollment and user-login execution under the installing user's account. Failed or declined configuration is an installation error with pending enrollment retained. Direct CLI installations can opt in; `service firewall` repairs an existing profile without restarting it.
@@ -1777,3 +1779,7 @@ The User profile must be fresh. Extension never adopts an existing or retired Us
 The regular stdio server and local skill installer share one embedded bundle so hosts can verify and read the same references through either route. Use the Go SDK's Skills extension for discovery and exact resource registrations for file reads. Local installation remains available for hosts without extension support. Runbooks retain their source-qualified access checks; Vault retains its separate catalog. See the [MCP contract](protocol.md#ai-cli-and-mcp-configuration).
 
 The Go SDK is deliberately pinned to an untagged commit after `v1.9.0-pre.1`, because no tagged release yet contains the Skills extension. Move the pin to the first tagged SDK release that includes `extensions/skills` with a compatible API, preferably before a Control release ships with it. Rerun the stdio skill test when moving it.
+
+## D207: Use a stable executable for Unix managed updates
+
+Executing the release asset directly made the service appear as `control_darwin_arm64` or `control_linux_amd64` under a different directory on each update. Keep the verified sources for update selection and recovery, and publish a private launch copy at `<dataDir>/runtime/control`. This costs one extra executable per updated profile. A shared system binary would couple independent User and System updates and could let a privileged service run user-writable code. See [the Unix update handoff](updates.md#single-process-runtime-and-update-handoff).

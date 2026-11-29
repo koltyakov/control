@@ -31,6 +31,10 @@ type windowsManagedMode struct {
 	Legacy, Bootstrap bool
 }
 
+// SCM and login tasks already launch the stable Windows runtime. Standalone
+// Windows restarts keep their existing temporary handoff and launch behavior.
+func managedLaunchPath(_, executable string) (string, error) { return executable, nil }
+
 func withManagedNodeProfile(ctx context.Context, config string) context.Context {
 	mode, _ := ctx.Value(windowsManagedKey{}).(windowsManagedMode)
 	if mode.Config == "" {

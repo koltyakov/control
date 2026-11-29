@@ -82,9 +82,14 @@ func managedWithHandoff(ctx context.Context, dir string, args []string, service 
 		if err = update.ValidateExecutable(ctx, current.Path, current.Version, current.Asset); err != nil {
 			return fmt.Errorf("saved runtime: %w", err)
 		}
+		relocate, err := managedRelocation(dir, executable)
+		if err != nil {
+			return err
+		}
 		software := buildinfo.Current()
-		if software.Version != current.Version || !update.Matches(software, current.Asset) {
-			// A service-manager restart may invoke the original installed CLI.
+		if relocate || software.Version != current.Version || !update.Matches(software, current.Asset) {
+			// Startup may enter through the installed CLI or an older updater's
+			// versioned path, even when it already has the selected bytes.
 			// Select the persisted runtime without leaving a resident launcher.
 			if err = store.Write(request, current); err != nil {
 				return err
@@ -168,6 +173,63 @@ func legacyManaged(ctx context.Context, request string, service func(context.Con
 		cancel()
 		return nil
 	})
+}
+
+// managedRelocation reports whether startup must hand off to the stable launch
+// path before serving. The handoff execs that path, so the replacement must
+// recognize itself there; otherwise it would re-exec without ever serving.
+func managedRelocation(dir, executable string) (bool, error) {
+	launch, err := managedLaunchPath(dir, executable)
+	if err != nil {
+		return false, err
+	}
+	same, err := sameExecutable(executable, launch)
+	if err != nil {
+		return false, fmt.Errorf("compare running executable with %s: %w", launch, err)
+	}
+	return !same, nil
+}
+
+// sameExecutable reports whether running is the launch file under its stable
+// name and directory. os.Executable can spell the exec path differently, for
+// example through a symlinked parent or /var versus /private/var, so files and
+// directories are compared by identity rather than by string. A hard link with
+// another name or directory is not equivalent. A missing or non-regular launch
+// entry is not equivalent either; publication creates or replaces it. Other
+// errors are returned so startup fails visibly instead of re-executing.
+func sameExecutable(running, launch string) (bool, error) {
+	if running == launch {
+		return true, nil
+	}
+	if filepath.Base(running) != filepath.Base(launch) {
+		return false, nil
+	}
+	target, err := os.Lstat(launch)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !target.Mode().IsRegular() {
+		return false, nil
+	}
+	self, err := os.Stat(running)
+	if err != nil {
+		return false, err
+	}
+	if !os.SameFile(self, target) {
+		return false, nil
+	}
+	runningDir, err := os.Stat(filepath.Dir(running))
+	if err != nil {
+		return false, err
+	}
+	launchDir, err := os.Stat(filepath.Dir(launch))
+	if err != nil {
+		return false, err
+	}
+	return os.SameFile(runningDir, launchDir), nil
 }
 
 func inspectBinary(ctx context.Context, path string) (runtimeBinary, error) {

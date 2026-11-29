@@ -25,11 +25,16 @@ func managedExecFixture() error {
 		if err != nil {
 			return err
 		}
+		executable, err := os.Executable()
+		if err != nil {
+			return err
+		}
 		result := struct {
 			PID              int
 			CWD, Environment string
 			Args             []string
-		}{os.Getpid(), cwd, os.Getenv("CONTROL_TEST_EXEC_ENV"), os.Args[1:]}
+			Executable       string
+		}{os.Getpid(), cwd, os.Getenv("CONTROL_TEST_EXEC_ENV"), os.Args[1:], executable}
 		if err = store.Write(filepath.Join(dir, "result.json"), result); err != nil {
 			return err
 		}
