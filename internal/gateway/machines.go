@@ -174,8 +174,9 @@ func (g *Gateway) renameMachine(w http.ResponseWriter, r *http.Request, n model.
 	targets := []model.Node{n}
 	names := map[string]string{n.ID: name}
 	// Pairing is gateway-owned enrollment metadata, never a name suffix.
-	// Renaming System directly remains a context-only operation.
-	if n.HybridID != "" && n.HybridRole == "user" {
+	// Renaming System directly remains a context-only operation. An extended
+	// System keeps its original name so explicit targets remain valid.
+	if n.HybridID != "" && n.HybridRole == "user" && !g.extendedHybrid(n.UserID, n.HybridID) {
 		for _, other := range g.nodes {
 			if other.ID == n.ID || other.UserID != n.UserID || other.HybridID != n.HybridID {
 				continue

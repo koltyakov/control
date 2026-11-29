@@ -21,15 +21,16 @@ import (
 var ErrPendingInvitation = errors.New("name has an existing invitation")
 
 type Request struct {
-	Name        string `json:"name"`
-	AutoName    bool   `json:"autoName,omitempty"`
-	OS          string `json:"os"`
-	Arch        string `json:"arch,omitempty"`
-	TTLSeconds  int    `json:"ttlSeconds,omitempty"`
-	Gateway     string `json:"gateway"`
-	ServiceMode string `json:"serviceMode,omitempty"`
-	Linger      bool   `json:"linger,omitempty"` // Linux Hybrid only: keep the User manager running without a login.
-	Force       bool   `json:"force,omitempty"`
+	Name         string `json:"name"`
+	AutoName     bool   `json:"autoName,omitempty"`
+	OS           string `json:"os"`
+	Arch         string `json:"arch,omitempty"`
+	TTLSeconds   int    `json:"ttlSeconds,omitempty"`
+	Gateway      string `json:"gateway"`
+	ServiceMode  string `json:"serviceMode,omitempty"`
+	ExtendSystem string `json:"extendSystem,omitempty"` // Stable ID of an existing System worker to keep as the companion.
+	Linger       bool   `json:"linger,omitempty"`       // Linux Hybrid only: keep the User manager running without a login.
+	Force        bool   `json:"force,omitempty"`
 	// ProxyWorker is the stable ID of a ready same-fleet worker whose advertised
 	// endpoint the child uses to reach the gateway. ProxyURL selects one of its
 	// advertised endpoints and is required when it advertises several.
@@ -38,13 +39,14 @@ type Request struct {
 }
 
 type Invitation struct {
-	UserID      string `json:"userId,omitempty"`
-	ID          string `json:"id"`
-	Name        string `json:"name"`
-	AutoName    bool   `json:"autoName,omitempty"` // Hostname selected and signed by the target installer.
-	Gateway     string `json:"gateway"`
-	ServiceMode string `json:"serviceMode,omitempty"`
-	Linger      bool   `json:"linger,omitempty"`
+	UserID       string `json:"userId,omitempty"`
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	AutoName     bool   `json:"autoName,omitempty"` // Hostname selected and signed by the target installer.
+	Gateway      string `json:"gateway"`
+	ServiceMode  string `json:"serviceMode,omitempty"`
+	ExtendSystem string `json:"extendSystem,omitempty"`
+	Linger       bool   `json:"linger,omitempty"`
 	// HybridID links independently enrolled User and System contexts. The
 	// companion uses a separate ticket, credential, identity, and profile.
 	HybridID   string         `json:"hybridId,omitempty"`
@@ -150,7 +152,7 @@ func (i Invitation) ResolveName(hostname string) (string, error) {
 	if !machineName.MatchString(name) {
 		return "", fmt.Errorf("machine name %q must be 1..63 letters, digits, dots, underscores, or hyphens and start with a letter or digit; use an explicit invitation name if the hostname is invalid", name)
 	}
-	if i.HybridRole == "user" && len(SystemName(name)) > 63 {
+	if i.HybridRole == "user" && i.ExtendSystem == "" && len(SystemName(name)) > 63 {
 		return "", errors.New("hybrid machine names must be at most 56 characters to leave room for -system")
 	}
 	return name, nil

@@ -41,6 +41,7 @@ func curlProxy(proxy string) string {
 // InstallerFeatures is printed by the hidden installer-features command. The
 // generated script checks it after checksum verification, before any change.
 type InstallerFeatures struct {
+	ExtendSystem bool `json:"extendSystem,omitempty"`
 	GatewayProxy bool `json:"gatewayProxy"`
 }
 
@@ -81,6 +82,7 @@ echo 'Reaching the gateway through proxy '{{q .Proxy}} >&2
 {{else}}service_mode="${CONTROL_SERVICE_MODE:-}"
 {{end}}{{if eq .ServiceMode "hybrid"}}
 if [ "$(id -u)" = 0 ]; then echo 'Hybrid installation must run as the intended user, not root. Only its System installer uses sudo.' >&2; exit 1; fi
+{{if not .ExtendSystem}}
 if [ "$os" = linux ]; then
   system_home='/var/lib/control/hybrid/{{.HybridID}}'
   system_bin='/usr/local/lib/control/{{.HybridID}}/control'
@@ -90,6 +92,7 @@ else
 fi
 system_installed=false
 if sudo /bin/test -x "$system_bin" && sudo /bin/test -f "$system_home/node.json"; then system_installed=true; fi
+{{end}}
 service_mode=user
 {{end}}set --
 if [ -n "$service_mode" ]; then set -- --service "$service_mode"; fi
@@ -115,7 +118,7 @@ try_local_binary() {
   [ "$actual" = "$checksum" ]
 }
 reused=false
-{{if eq .ServiceMode "hybrid"}}# Copy out of the protected installation; never share a writable runtime.
+{{if and (eq .ServiceMode "hybrid") (not .ExtendSystem)}}# Copy out of the protected installation; never share a writable runtime.
 if [ "$system_installed" = true ] && sudo cat "$system_bin" > "$tmp/control"; then
   if command -v sha256sum >/dev/null; then actual="$(sha256sum "$tmp/control" | awk '{print $1}')"; else actual="$(shasum -a 256 "$tmp/control" | awk '{print $1}')"; fi
   if [ "$actual" = "$checksum" ]; then reused=true; fi
@@ -134,7 +137,23 @@ chmod 700 "$tmp/control"
 {{if .Proxy}}# Use the declared capability, not a version guess, before any change or redemption.
 if ! "$tmp/control" __installer-features 2>/dev/null | grep -q '"gatewayProxy":true'; then echo 'The pinned installer does not support gateway proxies; publish a compatible release, then create a new invitation' >&2; exit 1; fi
 {{end}}{{if eq .ServiceMode "hybrid"}}# Find User problems before any privileged change or consumed ticket.
+{{if .ExtendSystem}}if ! "$tmp/control" __installer-features | grep -q '"extendSystem":true'; then echo 'Publish an installer supporting System extension first.' >&2; exit 1; fi
+{{end}}
 "$tmp/control" enroll --url {{q .Link}}{{.EnrollProxy}}{{if .AutoName}} --auto-name{{end}} --preflight "$@"
+{{if .ExtendSystem}}# Verify the copy in root-owned staging before executing it with privilege.
+if [ "$os" = linux ]; then staging=/root; config=/var/lib/control/node.json; else staging=/private/var/root; config='/Library/Application Support/control/node.json'; fi
+sudo /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME="$staging" /bin/bash -c '
+  set -euo pipefail
+  umask 077
+  tmp=$(mktemp -d "$HOME/control-extend.XXXXXXXX")
+  trap "rm -rf \"\$tmp\"" EXIT
+  cat > "$tmp/control"
+  if command -v sha256sum >/dev/null; then digest=$(sha256sum "$tmp/control"); else digest=$(shasum -a 256 "$tmp/control"); fi
+  test "${digest%% *}" = "$1"
+  chmod 700 "$tmp/control"
+  "$tmp/control" __extend-system "$2" "$3"
+' -- "$checksum" "${CONTROL_SYSTEM_CONFIG:-$config}" {{q .ExtendSystem}} < "$tmp/control"
+{{else}}
 if [ "$system_installed" = true ]; then
   if sudo /bin/test -f "$system_home/pending-enrollment.json"; then
     sudo env CONTROL_HOME="$system_home" CONTROL_INSTALL_DIR="$(dirname "$system_bin")" "$system_bin" --config "$system_home/node.json" enroll --url {{q .SystemLink}}{{.EnrollProxy}} --service system --hybrid-system
@@ -145,6 +164,7 @@ else
   # The System installer verifies ./control against the same pinned checksum.
   (cd "$tmp" && curl -fsSL{{.CurlProxy}} {{q .SystemLink}} | sudo bash)
 fi
+{{end}}
 {{if .Linger}}if [ "$os" = linux ] && ! sudo loginctl enable-linger "$(id -un)"; then echo 'Warning: could not enable linger; the User context stops at logout.' >&2; fi
 {{end}}{{end}}"$tmp/control" enroll --url {{q .Link}}{{.EnrollProxy}}{{if .AutoName}} --auto-name{{end}}{{if eq .HybridRole "system"}} --hybrid-system{{end}} "$@"
 `

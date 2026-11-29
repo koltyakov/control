@@ -1678,6 +1678,7 @@ async function assertStartupCommands(page, snapshot) {
     return route.fulfill({ json: {
       id: "startup-invitation",
       hybridId: body.serviceMode === "hybrid" ? "startup-invitation" : undefined,
+      extendSystem: body.extendSystem,
       serviceMode: body.serviceMode,
       expiresAt: new Date(Date.now() + 900000).toISOString(),
       command: body.os === "windows"
@@ -1827,7 +1828,22 @@ async function assertStartupCommands(page, snapshot) {
 
   await page.getByRole("button", { name: "startup-worker", exact: true }).click();
   await page.getByRole("button", { name: "More actions for startup-worker", exact: true }).click();
-  assert.deepEqual(await page.locator("#machine-menu").getByRole("menuitem").allTextContents(), ["Gateway proxy", "Unregister"]);
+  assert.deepEqual(await page.locator("#machine-menu").getByRole("menuitem").allTextContents(), ["Startup context", "Gateway proxy", "Unregister"]);
+  await page.getByRole("menuitem", { name: "Startup context", exact: true }).click();
+  await page.getByLabel("New User routing name").fill("new-user");
+  const guidance = await page.locator("#dialog").textContent();
+  assert.match(guidance || "", /fresh profile[\s\S]*CONTROL_CONFIG/, "Extension must explain the fresh User profile workaround");
+  assert.match(guidance || "", /revoking this invitation also revokes/, "Extension must explain paired revocation");
+  const before = attempts.length;
+  await page.getByRole("button", { name: "Create Hybrid invitation" }).click();
+  await page.locator("#secret-value").waitFor();
+  assert.match(await page.locator("#dialog").textContent() || "", /CONTROL_CONFIG[\s\S]*revokes the original System credential/);
+  assert.equal(requests.at(-1).extendSystem, original.id);
+  assert.equal(requests.at(-1).name, "new-user");
+  assert.equal(attempts.length, before, "Generating an extension must not change the running System service");
+  await page.getByRole("button", { name: "Done", exact: true }).click();
+  await page.getByRole("button", { name: "startup-worker", exact: true }).click();
+  await page.getByRole("button", { name: "More actions for startup-worker", exact: true }).click();
   await page.keyboard.press("End");
   await page.keyboard.press("Enter");
   await page.getByLabel("Type startup-worker to confirm").waitFor();
@@ -2931,7 +2947,7 @@ try {
     "View details",
     "Rename",
     "Secrets",
-    ...(registered.runAs === "user" ? ["Startup context"] : []),
+    ...(registered.runAs === "user" || (registered.runAs === "system" && !registered.hybridId && ["linux", "darwin"].includes(registered.os)) ? ["Startup context"] : []),
     "Gateway proxy",
     "Disable",
     "Unregister",

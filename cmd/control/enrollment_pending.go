@@ -90,6 +90,11 @@ func inspectInvitation(ctx context.Context, config, link string, requireAutoName
 	if err = checkHybridUserInvitation(pending.Invitation); err != nil {
 		return pending, err
 	}
+	if pending.Invitation.ExtendSystem != "" {
+		if err = checkFreshExtensionProfile(config, previous); err != nil {
+			return pending, err
+		}
+	}
 	if requireAutoName && !pending.Invitation.AutoName {
 		return pending, errors.New("this installation command requires an automatic-name invitation")
 	}
@@ -179,10 +184,29 @@ func preflightRoutedEnrollment(ctx context.Context, config, link, mode string, r
 	if err != nil {
 		return err
 	}
-	if err = installation.CheckLocalAPI(ctx, cfg, id); err != nil {
-		return err
+	// Extension moves the System API off the default User port. Enrollment
+	// checks the port again after that move, before redeeming the User ticket.
+	if pending.Invitation.ExtendSystem == "" {
+		if err = installation.CheckLocalAPI(ctx, cfg, id); err != nil {
+			return err
+		}
 	}
 	return checkRedemption(ctx, link, pending, id)
+}
+
+// A System extension enrolls a new User identity. It never adopts or replaces
+// an existing User profile, including a retired one.
+func checkFreshExtensionProfile(config string, previous pendingEnrollment) error {
+	const workaround = `Rerun the same command with CONTROL_CONFIG set to an unused absolute path, for example export CONTROL_CONFIG="$HOME/control-user/node.json". Each login has one User startup registration, so first unregister any User worker still installed for this login`
+	if _, err := os.Lstat(config); err == nil {
+		return fmt.Errorf("extending a System worker needs a fresh User profile, but %s already exists. %s", config, workaround)
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	if previous.URL != "" {
+		return fmt.Errorf("extending a System worker needs a fresh User profile, but %s has a pending installation from another invitation. %s", filepath.Dir(config), workaround)
+	}
+	return nil
 }
 
 func checkHybridUserInvitation(invitation enrollment.Invitation) error {

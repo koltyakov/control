@@ -294,11 +294,47 @@ Clear history hides revoked incomplete Hybrid invitations immediately, but retai
 
 Later invitations never reuse a companion's pair-specific paths, so a retired companion also removes its managed binaries (`updates`, `runtime`, the uninstall helper, and its now-empty launcher directory) instead of keeping several copies of the executable. On Windows the running helper is deleted at the next restart. The web console's Unregister dialog names the paired context left running and offers to remove both.
 
-Completed installation links retain the normal single-use behavior. Revoking the Hybrid User invitation also revokes its companion; force-replacing pending Hybrid invitations retracts both pending tickets. Renaming the User node automatically renames its registered System companion to `NEW_NAME-system` in the same transaction, through any client. This also repairs previously mismatched names. Both destination names must be available; a conflict or failed write leaves both unchanged. Pairing uses fleet-owned `hybridId`, never a name suffix. Renaming System directly remains independent, as do disable, unregister, update, and stop. A companion name already enrolled is not replaced automatically. Use the System profile's explicit path and elevation for its service commands.
+Completed installation links retain the normal single-use behavior. Revoking the Hybrid User invitation also revokes its companion, including an extended System worker's original credential; force-replacing pending Hybrid invitations retracts both pending tickets. Renaming the User node automatically renames its registered System companion to `NEW_NAME-system` in the same transaction, through any client. An [extended System worker](#extend-an-installed-system-worker) is the exception: it keeps its own name. This also repairs previously mismatched names. Both destination names must be available; a conflict or failed write leaves both unchanged. Pairing uses fleet-owned `hybridId`, never a name suffix. Renaming System directly remains independent, as do disable, unregister, update, and stop. A companion name already enrolled is not replaced automatically. Use the System profile's explicit path and elevation for its service commands.
 
 Hybrid is a composite invitation installation, not a single-profile `service --mode` value. Use `machines add --service hybrid`, not `setup --service hybrid` or a startup-mode migration. Upgrade the gateway and publish matching new installers first. The System script passes `--hybrid-system`, which older binaries reject before consuming its invitation; the gateway also rejects a companion registration without instruction-only System execution.
 
 The [web console's Startup context action](console.md#change-an-installed-user-nodes-startup-context) first requests a fixed, idle-only startup change through the gateway. An installed Windows User node that already runs elevated can prepare a verified detached helper, acknowledge admission, shut down, and migrate to LocalService startup with its existing identity. Normal limited User nodes cannot elevate themselves and return a local command instead. The helper's errors are written to `startup-change.log` in the original data directory. Hybrid and Unix System require local installation, so they return that fallback without changing the running node. Hybrid creates a same-name User replacement plus a new protected companion. Unix System asks for an unused routing name and prepares a command to uninstall User startup before installing a separate root profile. It does not migrate User data or unregister the original identity. Installation generation alone does not interrupt the node, and an uncertain migration is never automatically replayed.
+
+#### Extend an installed System worker
+
+Linux and macOS only. A standalone System worker can become the System context of a new Hybrid pair without re-enrolling. In the console choose **Startup context** on that worker, or request an invitation from the CLI:
+
+```sh
+control machines add workstation-user --platform macos --service hybrid --extend-system workstation
+```
+
+`workstation` keeps its routing name, identity, credential, configuration, workspace and task history. The gateway issues only the new User ticket. The User name must be unused and may use all 63 characters, because no `-system` name is created. The existing worker must be enabled, not already paired, and enrolled with an installation invitation. For a managed gateway proxy, select it with `--via`. Creating the invitation makes no service changes.
+
+Run the printed command in the intended user's login session with sudo available, not with `sudo bash`. For a nondefault System profile, export `CONTROL_SYSTEM_CONFIG` with its absolute path first. The installer runs the unprivileged User preflight, copies the verified binary into root-owned staging, and checks its checksum again before running the System preparation as root. Preparation requires the following:
+
+- The profile, identity key and executable directory are root-owned and not writable by group or others.
+- The profile has installed System startup and no pending enrollment.
+- Its identity matches the invitation.
+- The running worker is idle. Preparation reads its local activity and refuses to stop it while tasks, sessions, transfers, tunnels or a lease are active. It also refuses when a running worker's activity cannot be read.
+
+The idle check is not a reservation, so run the command while the worker is idle. Preparation then installs a private executable in the profile's `hybrid-bin` directory and restarts System in instruction-only mode on loopback port 7332. Finally the installer enrolls a separate User worker.
+
+**The User profile must be fresh.** Extension never adopts or replaces an existing User profile, including a retired one. It also rejects a profile directory holding a pending installation from another invitation. If the login already has a Control User profile, export `CONTROL_CONFIG` with an unused absolute path before running the command:
+
+```sh
+export CONTROL_CONFIG="$HOME/control-user/node.json"
+```
+
+Each login has one User startup registration. Unregister any User worker still installed for the login first. Its retirement removes that registration and keeps its files.
+
+The gateway pairs the workers when User registers while System is online in instruction-only mode. The System binding is committed only together with completion of the User invitation, in one SQLite transaction. If the command is interrupted, inspect the workers, then rerun the same command before it expires. A prepared System profile restarts without another stop or idle check, and a pending User enrollment resumes. Expiry of an incomplete extension retires only the new User enrollment. The System worker keeps its credential and tightened settings and remains explicitly targetable.
+
+After pairing, the contexts follow the Hybrid lifecycle above, with two differences:
+
+- Renaming the User worker never renames the extended System worker. The web console renames each context separately.
+- **Revoking the paired extension invitation also revokes the original System credential** and disconnects both workers, as for any Hybrid User invitation. To retire only the new context, unregister the User worker instead.
+
+Windows ordinary System uses LocalService and can use a user-writable profile. This in-place Unix procedure does not promote that profile to LocalSystem; use a new Hybrid installation on Windows.
 
 ## Single use and recovery
 
@@ -440,6 +476,8 @@ Gateway commands and default account-client routing select their URL from `CONTR
 | Windows, `user` | Login scheduled task, `ControlUser-<profile hash>`, running as the installing user |
 
 Linux has one managed User systemd unit per login. Control refuses to replace or remove that unit for another `--config` profile or if the unit file was edited. Use a separate OS user or `--mode process` to run an additional profile without taking over the unit. Before rebooting a worker after startup maintenance, check both `systemctl --user is-active control-node.service` and `systemctl --user is-enabled control-node.service` as the installing user. A running node can remain connected even after its startup registration is removed. If the unit is missing but the original profile and identity are intact, run `control --config PATH service start --mode user` with the installed CLI after the old process has stopped. No new invitation is needed. Check managed Linux logs with `journalctl --user -u control-node.service`; there may be no `node.log`.
+
+macOS likewise has one managed User LaunchAgent per login, `~/Library/LaunchAgents/com.koltyakov.control.plist`. Control refuses to replace or remove it for another `--config` profile, or if the plist differs from the definition Control generates, and leaves the existing agent and its running node untouched. Explicit `--service user` installation checks this before redeeming an invitation, so Hybrid and System-extension preflights stop before sudo or a spent ticket. With `auto`, the conflict is reported and the profile falls back to a background process, as for other unavailable User startup. The error names the profile that owns the agent. To replace it, run `control --config OWNER_PATH service uninstall` or unregister that machine first. If the owning profile no longer exists, the error gives the `launchctl bootout` and file removal commands to run after you confirm nothing still uses the agent. Use a separate macOS user or process startup to run an additional profile.
 
 Standard legacy macOS LaunchAgents/LaunchDaemons and Linux User/System systemd units migrate to single-process startup during a managed upgrade. Before admitting work, the new child verifies the installed identity, selected bytes, exact job definition and running supervisor. With existing file authority it refreshes the bound startup executable atomically, retaining original bytes, permissions and extended attributes, including SELinux labels. The old supervisor then exits with a deliberate failure so the unchanged restart-on-failure policy starts the direct runtime. Custom jobs and insufficient permissions remain explicit blockers; the migration does not request sudo, change accounts or replace profile state. See [legacy migration](updates.md#migrate-an-existing-supervisor).
 

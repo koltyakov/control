@@ -48,6 +48,9 @@ func resolveServiceMode(config, mode string) (string, error) {
 func finishServiceStop(_ context.Context, _, _ string) error { return nil }
 
 func checkServiceProfile(config, mode string) error {
+	if err := checkUserStartupRegistration(config, mode); err != nil {
+		return err
+	}
 	var profile unixStartupProfile
 	if err := store.Read(config+".startup.json", &profile); err != nil {
 		if os.IsNotExist(err) {

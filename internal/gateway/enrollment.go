@@ -159,7 +159,11 @@ func (g *Gateway) createInstallation(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "linger requires a Linux Hybrid invitation", http.StatusBadRequest)
 		return
 	}
-	if q.ServiceMode == "hybrid" && !q.AutoName && len(enrollment.SystemName(q.Name)) > 63 {
+	if q.ExtendSystem != "" && (q.ServiceMode != "hybrid" || q.AutoName || q.OS == "windows" || !update.ValidDigest(q.ExtendSystem)) {
+		http.Error(w, "extendSystem requires a named Linux or macOS Hybrid invitation and a stable System ID", http.StatusBadRequest)
+		return
+	}
+	if q.ServiceMode == "hybrid" && q.ExtendSystem == "" && !q.AutoName && len(enrollment.SystemName(q.Name)) > 63 {
 		http.Error(w, "hybrid names must be at most 56 characters to leave room for -system", http.StatusBadRequest)
 		return
 	}
@@ -244,6 +248,35 @@ func (g *Gateway) createInstallation(w http.ResponseWriter, r *http.Request) {
 	defer g.mu.Unlock()
 	var proxy *model.GatewayProxy
 	proxyState := ""
+	if q.ExtendSystem != "" {
+		if !managesFleet(p.Role) {
+			http.Error(w, "extending an installed machine requires fleet management", http.StatusForbidden)
+			return
+		}
+		n, ok := g.nodes[q.ExtendSystem]
+		if !ok || n.UserID != p.UserID {
+			http.Error(w, "unknown System worker", http.StatusNotFound)
+			return
+		}
+		if g.vaultBearerDeniedLocked(r, p, n.ID) {
+			http.Error(w, fleetVaultBearerDenied, http.StatusForbidden)
+			return
+		}
+		if n.OS != q.OS || n.RunAs != "system" || n.HybridID != "" || n.Disabled || g.machinePending(n.ID) || g.systemEnrollment(n) == "" {
+			http.Error(w, "extension requires an enabled standalone System worker enrolled by invitation", http.StatusConflict)
+			return
+		}
+		for _, other := range g.installations {
+			if other.ExtendSystem == n.ID && other.pendingHybrid() && !other.Revoked && time.Now().Before(other.ExpiresAt) {
+				http.Error(w, "a System extension is already pending", http.StatusConflict)
+				return
+			}
+		}
+		if _, ok := g.proxyDependencies[n.ID]; ok && q.ProxyWorker == "" {
+			http.Error(w, "select the existing System worker's gateway proxy with --via for the User installation", http.StatusConflict)
+			return
+		}
+	}
 	if q.ProxyWorker != "" {
 		var status int
 		if proxy, proxyState, status = g.proxySelectionLocked(p.UserID, q.ProxyWorker, q.ProxyURL, time.Now()); proxy == nil {
@@ -262,6 +295,9 @@ func (g *Gateway) createInstallation(w http.ResponseWriter, r *http.Request) {
 	companionHash := ""
 	if q.ServiceMode == "hybrid" {
 		i.HybridID, i.HybridRole = i.ID, "user"
+		i.ExtendSystem = q.ExtendSystem
+	}
+	if q.ServiceMode == "hybrid" && q.ExtendSystem == "" {
 		companion = i
 		companion.ID, companion.ServiceMode, companion.HybridRole = identity.NewID(), "system", "system"
 		if !q.AutoName {
@@ -315,6 +351,10 @@ func (g *Gateway) createInstallation(w http.ResponseWriter, r *http.Request) {
 			i.ReplaceID = old.RedeemedID
 		}
 		count++
+	}
+	if i.ExtendSystem != "" && i.ReplaceID != "" {
+		http.Error(w, "choose an unused routing name for the new User worker; System keeps its name", http.StatusConflict)
+		return
 	}
 	// Replacing a pending Hybrid invitation also retracts its pending companion.
 	for _, previous := range retracted {
@@ -537,6 +577,9 @@ func (g *Gateway) redemptionConflict(i installation, id string, q enrollment.Red
 		}
 		if owner := g.owners[id]; owner != "" && owner != i.UserID {
 			return "identity cannot be enrolled", http.StatusConflict
+		}
+		if i.ExtendSystem != "" && g.owners[id] != "" {
+			return "the extension needs a separate, new User profile", http.StatusConflict
 		}
 		if g.clientOwners[id] || g.clientTransports[id] != "" || g.machineStates[id].Unregistered {
 			return "invitation requires an eligible local identity", http.StatusConflict

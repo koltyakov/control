@@ -22,6 +22,8 @@ type observation struct {
 	health       *model.NodeHealth
 	healthAt     time.Time
 	status       update.Status
+	// extended marks a Hybrid pair whose System was an installed worker.
+	extended bool
 }
 
 type observedFleet struct {
@@ -69,8 +71,8 @@ func (g *Gateway) publishObservations(ids ...string) {
 		n.ControlPending = g.machinePending(id)
 		// Hash the serialized directory record, not health or rollout status.
 		// This also detects edits to nested maps/slices shared by model values.
-		next := observation{node: n, nodeHash: sha256.Sum256(model.JSON(n)), status: g.updateStatus[id]}
-		if !had || previous.nodeHash != next.nodeHash {
+		next := observation{node: n, nodeHash: sha256.Sum256(model.JSON(n)), status: g.updateStatus[id], extended: g.extendedHybrid(n.UserID, n.HybridID)}
+		if !had || previous.nodeHash != next.nodeHash || previous.extended != next.extended {
 			fleet.etag = `"` + identity.NewID() + `"`
 		}
 		publishLANObservation(fleet, previous, &next)

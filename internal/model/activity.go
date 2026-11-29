@@ -51,6 +51,9 @@ type NodeActivitySnapshot struct {
 	RunAs          string            `json:"runAs,omitempty"`
 	HybridID       string            `json:"hybridId,omitempty"`
 	HybridRole     string            `json:"hybridRole,omitempty"`
+	// HybridExtended marks a pair created by extending an installed System
+	// worker. Its contexts keep independent routing names.
+	HybridExtended bool `json:"hybridExtended,omitempty"`
 	// WakeVia names the online sender the console would use to wake this
 	// offline machine; empty when none has a verified LAN relationship.
 	WakeVia string `json:"wakeVia,omitempty"`

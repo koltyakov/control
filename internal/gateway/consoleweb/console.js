@@ -47,6 +47,7 @@
  * @property {string} [runAs]
  * @property {string} [hybridId]
  * @property {string} [hybridRole]
+ * @property {boolean} [hybridExtended] The pair extended an installed System worker; contexts keep separate names.
  * @property {string} [wakeVia]
  * @property {ProxyEndpointStatus[]} [proxyEndpoints] Owner-visible advertised gateway proxies.
  * @property {GatewayProxy} [gatewayProxy] Configured gateway route, independent of connectivity.
@@ -80,7 +81,7 @@
  * @typedef {{interface: string, address: string, port: number, sources: string[]}} ProxySettings
  * @typedef {{supported: boolean, enabled: boolean, interfaces: ProxyInterface[], settings?: ProxySettings, dependents: ProxyDependents}} ProxySetup
  * @typedef {{enabled: boolean, interface?: string, address?: string, port?: number, sources?: string[]}} ProxySetupRequest
- * @typedef {{id: string, name: string, autoName?: boolean, expiresAt: string, revoked?: boolean, redeemedId?: string, serviceMode?: string, hybridId?: string, hybridRole?: string, asset?: {os: string}, gatewayProxy?: GatewayProxy}} Invitation
+ * @typedef {{id: string, name: string, autoName?: boolean, expiresAt: string, revoked?: boolean, redeemedId?: string, serviceMode?: string, hybridId?: string, hybridRole?: string, extendSystem?: string, asset?: {os: string}, gatewayProxy?: GatewayProxy}} Invitation
  * @typedef {Invitation & {command: string, proxyActivation?: string}} InstallationLink
  * @typedef {'discover' | 'enroll' | 'run'} WorkerPermission
  * @typedef {WorkerPermission | 'manage-fleet' | 'manage-gateway'} KeyPermission
@@ -121,7 +122,7 @@
  * @typedef {{enabled?: boolean, pausedUntil?: string}} LockSetting
  * @typedef {{known: boolean, active: boolean, paused: boolean, label: string, tone: string, detail?: string}} LockStatus
  * @typedef {{check: () => void, run: <T>(request: () => Promise<T>) => Promise<T>}} MutationGuard
- * @typedef {{name: string, autoName?: boolean, os: string, serviceMode: string, ttlSeconds: number, gateway: string, force: boolean, proxyWorker?: string, proxyUrl?: string}} InstallationRequest
+ * @typedef {{name: string, autoName?: boolean, os: string, serviceMode: string, ttlSeconds: number, gateway: string, force: boolean, extendSystem?: string, proxyWorker?: string, proxyUrl?: string}} InstallationRequest
  * @typedef {{login: {username: string, password: string}, logout: never, 'fleet/installations': InstallationRequest, 'fleet/keys/issue': KeyRequest, 'fleet/account-key': never, 'admin/users': {name: string}, 'admin/updates/check': never, 'fleet/vault/allowances': AllowanceRequest} & Record<`fleet/nodes/${string}/startup`, {mode: string}> & Record<`fleet/nodes/${string}/wake` | `fleet/keys/${string}/reactivate`, never>} PostBody
  * @typedef {{'console/password': {username?: string, currentPassword?: string, password: string}, 'fleet/vault': LockRequest, 'admin/vault': LockRequest} & Record<`fleet/nodes/${string}/secrets/${string}`, SecretEnvelope> & Record<`fleet/nodes/${string}/proxy`, ProxySetupRequest>} PutBody
  * @typedef {Record<`fleet/nodes/${string}/proxy`, ProxySetup>} PutAPI
@@ -1709,7 +1710,7 @@ function groupInvitations(items) {
       ...primary,
       serviceMode: "hybrid",
       revoked: contexts.some((i) => i.revoked),
-      redeemedId: contexts.length === 2 && contexts.every((i) => i.redeemedId)
+      redeemedId: primary.extendSystem || (contexts.length === 2 && contexts.every((i) => i.redeemedId))
         ? primary.redeemedId : undefined,
     } : primary);
   }
@@ -3161,7 +3162,8 @@ function confirmAction(title, message, handler, label = "Confirm", className = "
 /** @param {Machine} node @returns {boolean} */
 function canChangeStartup(node) {
   return (
-    node.runAs === "user" && ["linux", "darwin", "windows"].includes(node.os)
+    (node.runAs === "user" && ["linux", "darwin", "windows"].includes(node.os)) ||
+    (node.runAs === "system" && !node.hybridId && !node.disabled && !node.controlPending && ["linux", "darwin"].includes(node.os))
   );
 }
 /** @param {string} value @param {boolean} windows @returns {string} */
@@ -3172,6 +3174,27 @@ function commandQuote(value, windows) {
 function changeStartup(node) {
   state.invitation = null;
   state.startupChange = null;
+  if (node.runAs === "system") {
+    formDialog(
+      "Extend " + node.name + " to Hybrid",
+      `<p>Keep ${esc(node.name)} as the System worker and add a separate User worker. Run the installer while the machine is idle; it refuses to stop System while work or a lease is active. It restarts System in instruction-only mode on port 7332. ${esc(node.name)} keeps its name, including when the User worker is renamed later.</p><p class="field-help">The User worker needs a fresh profile. If this login already has a Control User profile, unregister any User worker still installed for the login, then export CONTROL_CONFIG with an unused absolute path before running the command. Once paired, revoking this invitation also revokes ${esc(node.name)}'s original credential.</p><label>New User routing name<input name="name" required maxlength="63" pattern="[a-zA-Z0-9]([a-zA-Z0-9._]|-){0,62}" value="${esc(node.name.slice(0, 58) + "-user")}"></label>`,
+      async (fields, currentDialog) => {
+        const current = state.snapshot?.nodes.find((n) => n.id === node.id);
+        if (!current || current.runAs !== "system" || !canChangeStartup(current) || current.name !== node.name)
+          throw new Error("The machine changed. Close this dialog and inspect its current state.");
+        const link = await api("fleet/installations", "POST", {
+          name: fields.name.trim(), os: node.os, serviceMode: "hybrid", extendSystem: node.id,
+          ttlSeconds: 900, gateway: location.origin, force: false,
+          proxyWorker: node.gatewayProxy?.worker, proxyUrl: node.gatewayProxy?.worker ? node.gatewayProxy.url : undefined,
+        });
+        if (!currentDialog()) return false;
+        if (link.extendSystem !== node.id) throw new Error("System extension was not confirmed. Inspect Invitations before retrying.");
+        showInstallationCommand(link, link.command, `Run from the intended user's login session on ${node.name}, with sudo available. Use CONTROL_SYSTEM_CONFIG for a nondefault System profile. If this login already has a Control User profile, export CONTROL_CONFIG with an unused absolute path first. The original System identity, credential, workspace and settings are retained. Once paired, revoking this invitation also revokes the original System credential. Treat this command as a temporary credential.`);
+        return false;
+      }, "Create Hybrid invitation",
+    );
+    return;
+  }
   const windows = node.os === "windows";
   /** @type {Map<string, StartupResult>} */
   const attempts = new Map();
@@ -3183,6 +3206,7 @@ function changeStartup(node) {
       if (
         !current ||
         !canChangeStartup(current) ||
+        current.runAs !== node.runAs ||
         current.name !== node.name ||
         current.os !== node.os
       )
@@ -3548,7 +3572,7 @@ async function updateInvitation() {
           (i) => i.hybridId === link.hybridId && i.hybridRole === "system",
         ),
         system = current.nodes.find(
-          (n) => n.id === companion?.redeemedId && n.online && n.runAs === "system",
+          (n) => n.id === (link.extendSystem || companion?.redeemedId) && (!link.extendSystem || n.hybridId === link.hybridId) && n.online && n.runAs === "system",
         );
       note.textContent = node?.runAs === "user" && system
         ? node.name + " and " + system.name + " are online in User and System contexts. You can close this dialog."
@@ -3903,7 +3927,8 @@ document.addEventListener("click", async (event) => {
         : [];
       const user = contexts.find((n) => n.hybridRole === "user"),
         system = contexts.find((n) => n.hybridRole === "system"),
-        renameHost = contexts.length === 2 && !!user && !!system,
+        // An extended System keeps its original name, so rename each context alone.
+        renameHost = contexts.length === 2 && !!user && !!system && !node.hybridExtended,
         initialName = renameHost && user ? user.name : node.name;
       formDialog(
         "Rename " + initialName,

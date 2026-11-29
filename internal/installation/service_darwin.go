@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -44,6 +45,10 @@ func UserStartupWarning() string { return "" }
 func installService(ctx context.Context, binary, config string) error {
 	path, err := servicePath()
 	if err != nil {
+		return err
+	}
+	// The login has one agent label. Never take it over from another profile.
+	if _, err = checkUserLaunchAgent(path, config); err != nil {
 		return err
 	}
 	domain := fmt.Sprintf("gui/%d", os.Getuid())
@@ -100,14 +105,98 @@ func uninstallService(ctx context.Context, config string) error {
 	if err != nil {
 		return err
 	}
-	if _, err = os.Stat(path); os.IsNotExist(err) {
-		return nil
+	if owned, err := checkUserLaunchAgent(path, config); err != nil || !owned {
+		return err
 	}
 	// Remove the login entry first; the local API stops the process gracefully.
 	if err = os.Remove(path); err != nil {
 		return err
 	}
 	return nil
+}
+
+// checkUserStartupRegistration refuses an explicit User installation before
+// credentials are issued or an invitation is redeemed, when this login's agent
+// belongs to another profile. Automatic startup keeps its process fallback.
+func checkUserStartupRegistration(config, mode string) error {
+	if mode != "user" {
+		return nil
+	}
+	path, err := servicePath()
+	if err != nil {
+		return err
+	}
+	_, err = checkUserLaunchAgent(path, config)
+	return err
+}
+
+// checkUserLaunchAgent reports whether the login's managed agent starts config.
+// Like the Linux user unit, it rejects an agent for another profile or one that
+// differs from the generated definition, leaving that file untouched.
+func checkUserLaunchAgent(path, config string) (bool, error) {
+	content, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !hasManagedMarker(content) {
+		return false, fmt.Errorf("existing User LaunchAgent is not managed by control and was left unchanged: %s. Remove or rename it yourself only if nothing else needs it", path)
+	}
+	args, err := launchAgentArguments(content)
+	if err != nil || len(args) != 4 || args[1] != "node" || args[2] != "--config" || !filepath.IsAbs(args[0]) || !filepath.IsAbs(args[3]) || string(content) != userLaunchPlist(args[0], args[3]) {
+		return false, fmt.Errorf("the User LaunchAgent %s differs from the definition Control generates and was left unchanged. Check what it starts; if nothing needs it, remove it with: launchctl bootout gui/%d/com.koltyakov.control; rm %s. Then rerun this command", path, os.Getuid(), posixQuote(path))
+	}
+	if filepath.Clean(args[3]) != filepath.Clean(config) {
+		return false, foreignLaunchAgentError(path, args[3])
+	}
+	return true, nil
+}
+
+func foreignLaunchAgentError(path, other string) error {
+	if _, err := os.Stat(other); err != nil {
+		return fmt.Errorf("this login's Control User LaunchAgent %s starts profile %s, which no longer exists. The agent was left unchanged. If nothing still uses it, remove it with: launchctl bootout gui/%d/com.koltyakov.control; rm %s. Then rerun this command", path, other, os.Getuid(), posixQuote(path))
+	}
+	return fmt.Errorf("this login's Control User LaunchAgent %s already starts profile %s. macOS allows one per login, and it was left unchanged. Keep using that profile, or remove its startup first with: control --config %s service uninstall (unregistering that machine also removes it). To run another profile, use a separate macOS user or process startup", path, other, posixQuote(other))
+}
+
+func posixQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'"'"'`) + "'" }
+
+// launchAgentArguments returns the ProgramArguments strings of a plist.
+func launchAgentArguments(content []byte) ([]string, error) {
+	decoder := xml.NewDecoder(bytes.NewReader(content))
+	pending := ""
+	for {
+		token, err := decoder.Token()
+		if err != nil {
+			return nil, err
+		}
+		start, ok := token.(xml.StartElement)
+		if !ok {
+			continue
+		}
+		if start.Name.Local == "key" {
+			if err = decoder.DecodeElement(&pending, &start); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		if pending != "ProgramArguments" {
+			pending = ""
+			continue
+		}
+		if start.Name.Local != "array" {
+			return nil, errors.New("ProgramArguments is not an array")
+		}
+		var array struct {
+			Strings []string `xml:"string"`
+		}
+		if err = decoder.DecodeElement(&array, &start); err != nil {
+			return nil, err
+		}
+		return array.Strings, nil
+	}
 }
 
 func systemLaunchPlist(binary, config string) string {

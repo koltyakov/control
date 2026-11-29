@@ -148,6 +148,81 @@ func TestHybridIncompleteTimeout(t *testing.T) {
 	}
 }
 
+func TestExtendInstalledSystem(t *testing.T) {
+	for _, outcome := range []string{"expired", "registered", "failed commit"} {
+		t.Run(outcome, func(t *testing.T) {
+			g, server := installationFixture(t)
+			admin := testAdmin{URL: server.URL, Key: superKey}
+			q := enrollment.Request{Name: "existing", OS: "linux", Arch: "amd64", Gateway: server.URL, ServiceMode: "system"}
+			var original, extension enrollment.Link
+			invite := func(req enrollment.Request, link *enrollment.Link) error {
+				return admin.JSON(t.Context(), "POST", "/v1/fleet/installations", req, link)
+			}
+			if err := invite(q, &original); err != nil {
+				t.Fatal(err)
+			}
+			id, credential, _ := hybridRedeem(t, original)
+			// Report prepared System execution without an existing gateway pair.
+			original.HybridRole = "system"
+			hybridConnect(t, server, original, id, credential, true)
+			q.ServiceMode, q.ExtendSystem = "hybrid", id.ID
+			if err := invite(q, &extension); err == nil {
+				t.Fatal("allowed the User ticket to replace the System identity")
+			}
+			q.Name = "existing-user"
+			if err := invite(q, &extension); err != nil {
+				t.Fatal(err)
+			}
+			if err := invite(q, nil); err == nil {
+				t.Fatal("second outstanding extension issued")
+			}
+			user, token, _ := hybridRedeem(t, extension)
+			if outcome != "expired" {
+				g.mu.Lock()
+				n := g.nodes[id.ID]
+				n.InstructionOnly = false
+				g.nodes[id.ID] = n
+				g.mu.Unlock()
+				hybridConnect(t, server, extension, user, token, false)
+				g.mu.Lock()
+				n.InstructionOnly = true
+				g.nodes[id.ID] = n
+				g.mu.Unlock()
+				if outcome == "failed commit" {
+					if _, err := g.db.Exec(`CREATE TRIGGER fail_extension BEFORE UPDATE ON invitations BEGIN SELECT RAISE(ABORT, 'fixture'); END`); err != nil {
+						t.Fatal(err)
+					}
+				}
+				hybridConnect(t, server, extension, user, token, outcome == "registered")
+				if outcome == "failed commit" {
+					if _, err := g.db.Exec(`DROP TRIGGER fail_extension`); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if err := g.cleanupHybridInstallations(extension.ExpiresAt); err != nil {
+				t.Fatal(err)
+			}
+			if g.authenticate(credential).Role == "" {
+				t.Fatal("original System credential was lost")
+			}
+			g.mu.Lock()
+			defer g.mu.Unlock()
+			system := g.nodes[id.ID]
+			if system.Name != "existing" || g.machineStates[id.ID].Unregistered {
+				t.Fatal("original System worker was renamed or retired")
+			}
+			if outcome == "registered" {
+				if system.HybridID != extension.ID || system.HybridRole != "system" || g.nodes[user.ID].HybridID != extension.ID {
+					t.Fatal("expected an enrolled pair after expiry")
+				}
+			} else if system.HybridID != "" || !g.machineStates[user.ID].Unregistered {
+				t.Fatal("partial installation changed the original System worker")
+			}
+		})
+	}
+}
+
 func TestHybridCleanupRollbackAndRetry(t *testing.T) {
 	g, server := installationFixture(t)
 	links := hybridInvite(t, g, server)

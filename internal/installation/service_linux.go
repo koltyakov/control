@@ -39,6 +39,9 @@ func checkUserStartup(ctx context.Context) error {
 	return nil
 }
 func UserStartupWarning() string { return "" }
+
+// The Linux user unit is checked when it is written; see installService.
+func checkUserStartupRegistration(_, _ string) error { return nil }
 func installService(ctx context.Context, binary, config string) error {
 	path, err := servicePath()
 	if err != nil {

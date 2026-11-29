@@ -78,7 +78,7 @@ func TestCompletionParsesHelpCommands(t *testing.T) {
 		"tunnel":       {"--reverse", "--listen"},
 		"tunnel start": {"--listen", "--reverse", "--id", "--ttl"},
 		"runbooks":     {"--node", "--local", "--source", "--file"},
-		"machines add": {"--platform", "--service", "--linger", "--force", "--via", "--proxy-url"},
+		"machines add": {"--platform", "--service", "--extend-system", "--linger", "--force", "--via", "--proxy-url"},
 		"machines":     {"--compact", "--node"},
 		"update":       {"--version"},
 		"upgrade":      {"--version"},

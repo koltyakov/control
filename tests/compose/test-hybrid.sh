@@ -131,4 +131,19 @@ host 'test -f /var/lib/control/hybrid/*/state/identity.key' || fail "retirement 
 host 'test -z "$(ls -d /var/lib/control/hybrid/*/state/updates /var/lib/control/hybrid/*/state/uninstall-* 2>/dev/null)"' || fail "retirement kept companion binaries"
 online workstation || fail "User context stopped with its companion"
 
+echo "== A standalone System installation can gain a User context without re-enrolling System"
+control machines unregister workstation
+wait_for "User service retirement" as_user '! systemctl --user is-active --quiet control-node.service'
+system_command=$(control machines add existing-system --platform "linux/$arch" --service system)
+as_user "$system_command"
+wait_for "original System worker" online existing-system
+original=$(control machines --node existing-system | compose exec -T hybrid-host jq -er '.[0].id')
+host 'touch /var/lib/control/work/keep-through-extension'
+extension_command=$(control machines add existing --platform "linux/$arch" --service hybrid --extend-system existing-system)
+as_user "export CONTROL_CONFIG=\"\$HOME/extended/node.json\"; $extension_command"
+wait_for "extended User worker" online existing
+machine_query existing-system " and .id == \"$original\" and .hybridRole == \"system\" and .instructionOnly" || fail "original System identity not retained as companion"
+machine_query existing ' and .hybridRole == "user"' || fail "User worker not paired"
+host 'test -f /var/lib/control/work/keep-through-extension' || fail "System workspace lost"
+
 echo "PASS: Hybrid installation under systemd"

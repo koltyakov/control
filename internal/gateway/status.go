@@ -66,7 +66,7 @@ func (g *Gateway) status(w http.ResponseWriter, r *http.Request) {
 			OwnerLabels: n.OwnerLabels, RemovedLabels: n.RemovedLabels, NodeLabels: n.NodeLabels,
 			LastSeen: n.LastSeen, Status: state, System: n.System,
 			Software: n.Software, Disabled: n.Disabled, ControlPending: n.ControlPending, RunAs: n.RunAs,
-			HybridID: n.HybridID, HybridRole: n.HybridRole,
+			HybridID: n.HybridID, HybridRole: n.HybridRole, HybridExtended: entry.extended,
 			Active: []model.Activity{}, Recent: []model.Activity{},
 		}
 		if sender, ok := wakeSenderSorted(fleet, n); ok {

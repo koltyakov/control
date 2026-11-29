@@ -116,6 +116,7 @@ Your fleet:
   console password [USER] [--password-stdin] Account key required; operators may select a user
   machines add [NAME|auto] --platform macos|windows|linux  Create install command; default uses target hostname
     --service user|system|hybrid         Choose User, System, or paired contexts
+    --extend-system NAME_OR_ID           Keep an installed Linux or macOS System worker and add a named Hybrid User
     --linger                             Linux Hybrid: keep User running without a login
     --force                              Retract a pending invitation for that name
   machines add ... --via WORKER [--proxy-url URL]  Install a machine that reaches the gateway through a worker's proxy
@@ -378,6 +379,7 @@ func machineCLI(ctx context.Context, c client.Admin, args []string) error {
 	f := flag.NewFlagSet("machines add", flag.ContinueOnError)
 	platform := f.String("platform", "", "macos, windows, or linux; architecture is detected by the installer")
 	service := f.String("service", "", "user (login session), system (boot-time service), or hybrid (isolated User and System profiles)")
+	extend := f.String("extend-system", "", "extend this existing Linux or macOS System worker with a new named Hybrid User profile")
 	linger := f.Bool("linger", false, "Linux Hybrid only: keep the User context running without a login")
 	ttl := f.Duration("ttl", 15*time.Minute, "installation link lifetime")
 	asJSON := f.Bool("json", false, "print installation JSON")
@@ -417,6 +419,16 @@ func machineCLI(ctx context.Context, c client.Admin, args []string) error {
 		arch = parts[1]
 	}
 	request := enrollment.Request{Name: name, OS: parts[0], Arch: arch, ServiceMode: *service, Linger: *linger, TTLSeconds: int(ttl.Seconds()), Force: *force}
+	if *extend != "" {
+		if *service != "hybrid" || name == "auto" || parts[0] == "windows" {
+			return errors.New("--extend-system requires a new User name, --service hybrid, and --platform linux or macos")
+		}
+		n, err := c.ResolveMachine(ctx, *extend)
+		if err != nil {
+			return err
+		}
+		request.ExtendSystem = n.ID
+	}
 	var proxyName string
 	if *via != "" {
 		supported, err := c.SupportsGatewayProxy(ctx)

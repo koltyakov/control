@@ -11,6 +11,31 @@ import (
 
 const hybridCleanupInterval = 30 * time.Second
 
+// systemEnrollment finds the standalone credential to retain when pairing.
+// Called under g.mu.
+func (g *Gateway) systemEnrollment(n model.Node) string {
+	for hash, i := range g.installations {
+		if i.UserID == n.UserID && i.RedeemedID == n.ID && !i.Revoked && i.HybridID == "" {
+			return hash
+		}
+	}
+	return ""
+}
+
+// extendedHybrid reports whether hybridID pairs a new User with an existing
+// System worker. That System keeps its own routing name. Called under g.mu.
+func (g *Gateway) extendedHybrid(userID, hybridID string) bool {
+	if hybridID == "" {
+		return false
+	}
+	for _, i := range g.installations {
+		if i.UserID == userID && i.HybridID == hybridID && i.HybridRole == "user" && i.ExtendSystem != "" {
+			return true
+		}
+	}
+	return false
+}
+
 func (i installation) pendingHybrid() bool {
 	return i.HybridID != "" && !i.HybridComplete
 }

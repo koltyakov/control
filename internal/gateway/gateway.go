@@ -588,6 +588,27 @@ func (g *Gateway) connectPeer(w http.ResponseWriter, r *http.Request, client boo
 	n.Online = true
 	n.LastSeen = time.Now().UTC()
 	previous, existed := g.nodes[n.ID]
+	var system model.Node
+	var systemHash string
+	var beforeSystem installation
+	if i := g.installations[p.Installation]; !client && i.ExtendSystem != "" && !i.HybridComplete {
+		system = g.nodes[i.ExtendSystem]
+		systemHash = g.systemEnrollment(system)
+		if n.HybridID == "" || n.HybridID != i.HybridID || n.RunAs != "user" || n.InstructionOnly || system.ID == "" || system.UserID != n.UserID || system.OS != n.OS ||
+			system.RunAs != "system" || !system.InstructionOnly || !system.Online || system.Disabled ||
+			g.machinePending(system.ID) || system.HybridID != "" || systemHash == "" {
+			g.mu.Unlock()
+			_ = ws.Close(websocket.StatusPolicyViolation, "existing System worker must be online and prepared for Hybrid")
+			return
+		}
+		beforeSystem = g.installations[systemHash]
+		bound := beforeSystem
+		bound.HybridID, bound.HybridRole = n.HybridID, "system"
+		g.installations[systemHash] = bound
+		paired := system
+		paired.HybridID, paired.HybridRole = n.HybridID, "system"
+		g.nodes[system.ID] = paired
+	}
 	n.UpdateUntil = previous.UpdateUntil // Never trust enrollment's display grace.
 	n.ProxyManagementPending = previous.ProxyManagementPending
 	n.LANPeers = retainedLANPeers(previous.LANPeers, n.WakeInterfaces)
@@ -616,6 +637,18 @@ func (g *Gateway) connectPeer(w http.ResponseWriter, r *http.Request, client boo
 		persisted.nodes = []string{n.ID}
 	}
 	completed := g.completeHybrid(n.UserID, n.HybridID)
+	rejected := ""
+	if systemHash != "" {
+		// Commit the retained System only together with this User's completed
+		// pair. A bound but incomplete System record would otherwise expire as
+		// part of an abandoned pair and retire the original worker.
+		if _, ok := completed[p.Installation]; !ok {
+			rejected = "the System extension could not complete; inspect the invitation and both workers"
+			err = errors.New(rejected)
+		}
+		completed[systemHash] = beforeSystem
+		persisted.nodes = append(persisted.nodes, system.ID)
+	}
 	for hash := range completed {
 		persisted.invitations = append(persisted.invitations, hash)
 	}
@@ -628,10 +661,13 @@ func (g *Gateway) connectPeer(w http.ResponseWriter, r *http.Request, client boo
 	} else {
 		durable = durable || !existed || !sameEnrollment(previous, n)
 	}
-	if durable {
+	if durable && err == nil {
 		err = g.commit(persisted)
 	}
 	if err != nil {
+		if systemHash != "" {
+			g.nodes[system.ID] = system
+		}
 		for hash, invitation := range completed {
 			g.installations[hash] = invitation
 		}
@@ -653,6 +689,9 @@ func (g *Gateway) connectPeer(w http.ResponseWriter, r *http.Request, client boo
 			delete(g.clientTransports, n.ID)
 		}
 		g.mu.Unlock()
+		if rejected != "" {
+			_ = ws.Close(websocket.StatusPolicyViolation, rejected)
+		}
 		return
 	}
 	if client {
@@ -666,6 +705,9 @@ func (g *Gateway) connectPeer(w http.ResponseWriter, r *http.Request, client boo
 	delete(g.updateStatus, n.ID)
 	if !client {
 		g.publishObservations(n.ID)
+		if systemHash != "" {
+			g.publishObservations(system.ID)
+		}
 		// A new connection is unacknowledged until the node's next query.
 		g.notifyMachineState(n.ID)
 	}

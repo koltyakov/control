@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -36,7 +37,7 @@ func main() {
 	// Installers check declared capabilities, never version strings, after
 	// verifying the pinned binary and before changing the machine.
 	if len(args) == 1 && args[0] == "__installer-features" {
-		_ = json.NewEncoder(os.Stdout).Encode(enrollment.InstallerFeatures{GatewayProxy: true})
+		_ = json.NewEncoder(os.Stdout).Encode(enrollment.InstallerFeatures{GatewayProxy: true, ExtendSystem: runtime.GOOS != "windows"})
 		return
 	}
 	if len(args) != 0 && strings.HasPrefix(args[0], "__") {
@@ -57,6 +58,13 @@ func main() {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
+	if len(args) == 3 && args[0] == "__extend-system" {
+		if err := prepareSystemCompanion(ctx, args[1], args[2]); err != nil {
+			fmt.Fprintln(os.Stderr, "control:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(args) == 4 && args[0] == "__startup-system" {
 		log, err := os.OpenFile(filepath.Join(args[2], "startup-change.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
 		if err != nil {
