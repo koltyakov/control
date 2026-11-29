@@ -101,6 +101,7 @@ services:
       CONTROL_GATEWAY: http://gateway:7330
       CONTROL_SUPERUSER_KEY: control-compose-superuser-only-test-key-0001
       CONTROL_TEST_SUITE: "${CONTROL_TEST_SUITE:-all}"
+      CONTROL_TEST_RUN: "${CONTROL_TEST_RUN:-}"
     depends_on:
       source:
         condition: service_healthy

@@ -22,6 +22,10 @@ import (
 func TestManagedUpdateIndependentlyRestartsIdleNodesAndDrainsGateway(t *testing.T) {
 	ctx, c := environment(t)
 	before := nodes(t, ctx, c)
+	started := map[string]managedProcess{}
+	for _, name := range composeNodes {
+		started[name] = probeManagedProcess(t, ctx, c, name)
+	}
 	dir := t.TempDir()
 	version := "compose-update-" + time.Now().UTC().Format("150405")
 	cmd := exec.CommandContext(ctx, "go", "run", "./cmd/control-bundle", "--out", dir, "--version", version, "--repository", "compose/fixture", "--platforms", runtime.GOOS+"/"+runtime.GOARCH)
@@ -208,7 +212,140 @@ func TestManagedUpdateIndependentlyRestartsIdleNodesAndDrainsGateway(t *testing.
 	if status.Gateway.ReleaseRepo != "compose/fixture" {
 		t.Fatalf("embedded repository missing: %q", status.Gateway.ReleaseRepo)
 	}
-	t.Log("idle nodes updated independently; active relay protected gateway restart; busy worker stayed pending; fresh client recovered task state")
+	// Each updated node replaced its image in place: the same PID now runs the
+	// stable launch copy, while the selection still names the release asset.
+	for _, name := range composeNodes {
+		p := probeManagedProcess(t, ctx, resumed, name)
+		assertStableManagedProcess(t, name, p, version)
+		if p.PID != started[name].PID {
+			t.Fatalf("%s update changed PID %d to %d; the handoff must exec in place", name, started[name].PID, p.PID)
+		}
+	}
+	t.Log("idle nodes updated independently; active relay protected gateway restart; busy worker stayed pending; fresh client recovered task state; updated nodes run /state/runtime/control in their original processes")
+}
+
+// tests/compose/test.sh runs this after stopping and starting the containers
+// that TestManagedUpdateIndependentlyRestartsIdleNodesAndDrainsGateway updated.
+// Each restart enters through /usr/local/bin/control, as a service manager
+// would, and must settle on the stable launch copy without another handoff.
+func TestManagedUpdateRestartKeepsStableExecutable(t *testing.T) {
+	if os.Getenv("CONTROL_TEST_RESTART") != "1" {
+		t.Skip("tests/compose/test.sh runs this after restarting updated containers")
+	}
+	ctx, c := environment(t)
+	admin := client.Admin{URL: os.Getenv("CONTROL_GATEWAY"), Key: os.Getenv("CONTROL_SUPERUSER_KEY")}
+	var status struct {
+		Deployment *update.Deployment `json:"deployment"`
+		Gateway    buildinfo.Info     `json:"gateway"`
+	}
+	// The restarted gateway may still be opening its listener.
+	waitUpdate(t, ctx, func() bool { return admin.JSON(ctx, "GET", "/v1/admin/updates", nil, &status) == nil })
+	if status.Deployment == nil {
+		t.Skip("no managed update was deployed before the restart")
+	}
+	version := status.Deployment.Manifest.Version
+	if status.Gateway.Version != version {
+		t.Fatalf("restarted gateway runs %q, want %q", status.Gateway.Version, version)
+	}
+	// A service caught in a relocation loop never opens its listener or
+	// registers, so serving the selected version proves that startup settled.
+	waitUpdate(t, ctx, func() bool {
+		var pool []model.Node
+		if c.Call(ctx, "", "nodes.list", map[string]any{}, &pool) != nil {
+			return false
+		}
+		ready := 0
+		for _, n := range pool {
+			for _, name := range composeNodes {
+				if n.Name == name && n.Online && n.Software.Version == version {
+					ready++
+				}
+			}
+		}
+		return ready == len(composeNodes)
+	})
+	for _, name := range composeNodes {
+		assertStableManagedProcess(t, name, probeManagedProcess(t, ctx, c, name), version)
+	}
+	t.Log("restarted gateway and nodes entered through the installed CLI and settled on /state/runtime/control")
+}
+
+const stableRuntimePath = "/state/runtime/control"
+
+// composeNodes run node.sh with their state volume mounted at /state.
+var composeNodes = []string{"source", "worker", "consumer"}
+
+type managedProcess struct {
+	PID     int    `json:"pid"`
+	Exe     string `json:"exe"`
+	Comm    string `json:"comm"`
+	Argv0   string `json:"argv0"`
+	Request bool   `json:"request"`
+	// Selected is the persisted runtime.json selection, or nil before updates.
+	Selected *struct {
+		Path    string `json:"path"`
+		Version string `json:"version"`
+	} `json:"selected"`
+}
+
+// The node service is the only process whose arguments are "node --config".
+// The kernel's exe link and comm name are what process tools display.
+const managedProcessProbe = `set -eu
+found=0
+for d in /proc/[0-9]*; do
+	cmdline=$(tr '\0' '\n' < "$d/cmdline" 2>/dev/null) || continue
+	set -f
+	set -- $cmdline
+	set +f
+	if [ "${2:-}" = node ] && [ "${3:-}" = --config ]; then
+		found=$((found + 1))
+		pid=${d#/proc/}
+		exe=$(readlink "$d/exe")
+		comm=$(cat "$d/comm")
+		argv0=$1
+	fi
+done
+if [ "$found" -ne 1 ]; then
+	echo "expected one node service process, found $found" >&2
+	exit 1
+fi
+request=false
+if [ -e /state/runtime-request.json ]; then request=true; fi
+selected=null
+if [ -e /state/runtime.json ]; then selected=$(cat /state/runtime.json); fi
+printf '{"pid":%s,"exe":"%s","comm":"%s","argv0":"%s","request":%s,"selected":%s}\n' "$pid" "$exe" "$comm" "$argv0" "$request" "$selected"
+`
+
+func probeManagedProcess(t *testing.T, ctx context.Context, c client.Client, name string) managedProcess {
+	t.Helper()
+	var result struct {
+		ExitCode int    `json:"exitCode"`
+		Stdout   string `json:"stdout"`
+		Stderr   string `json:"stderr"`
+	}
+	call(t, ctx, c, name, "exec.run", map[string]any{"command": "sh", "args": []string{"-c", managedProcessProbe}}, &result)
+	var p managedProcess
+	if result.ExitCode != 0 || json.Unmarshal([]byte(result.Stdout), &p) != nil || p.PID <= 1 {
+		t.Fatalf("%s process probe failed (exit %d): %s %s", name, result.ExitCode, result.Stdout, result.Stderr)
+	}
+	return p
+}
+
+func assertStableManagedProcess(t *testing.T, name string, p managedProcess, version string) {
+	t.Helper()
+	if p.Exe != stableRuntimePath || p.Argv0 != stableRuntimePath || p.Comm != "control" {
+		t.Fatalf("%s runs exe=%q argv0=%q comm=%q, want %s named control", name, p.Exe, p.Argv0, p.Comm, stableRuntimePath)
+	}
+	if strings.Contains(p.Exe+p.Comm+p.Argv0, update.AssetName(runtime.GOOS, runtime.GOARCH)) {
+		t.Fatalf("%s still exposes the release asset name: %+v", name, p)
+	}
+	if p.Request {
+		t.Fatalf("%s left runtime-request.json after startup", name)
+	}
+	// Recovery records keep the verified versioned source, not the launch copy.
+	if p.Selected == nil || p.Selected.Version != version || filepath.Base(p.Selected.Path) != update.AssetName(runtime.GOOS, runtime.GOARCH) || !strings.HasPrefix(p.Selected.Path, "/state/updates/") {
+		t.Fatalf("%s selection does not name the versioned %s source: %+v", name, version, p.Selected)
+	}
 }
 
 func waitUpdate(t *testing.T, ctx context.Context, condition func() bool) {

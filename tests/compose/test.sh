@@ -37,6 +37,12 @@ esac
 for mode in $modes; do
     project="$base-$mode"
     compose up --build --abort-on-container-exit --exit-code-from tests tests
+    # Restart the updated services on their retained volumes. Each enters
+    # through the installed CLI, as a service manager would, and must settle
+    # on /state/runtime/control. Without a deployment the check skips.
+    compose start gateway source worker consumer
+    compose run --rm -e CONTROL_TEST_SUITE=e2e -e CONTROL_TEST_RESTART=1 \
+        -e CONTROL_TEST_RUN='^TestManagedUpdateRestartKeepsStableExecutable$' tests
     compose down --volumes --remove-orphans
     project=
     # The core Go suite is transport-independent and only needs to run once.

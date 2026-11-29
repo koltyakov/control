@@ -247,19 +247,7 @@ func (s *Session) call(ctx context.Context, f clientFrame, cancelRemote bool) (s
 	}
 	select {
 	case r := <-ch:
-		if r.Type == frameError {
-			if r.Error == nil {
-				return r, &Error{Code: CodeInvalidRequest, Message: "malformed broker error"}
-			}
-			if r.Error.Outcome != "" && r.Error.Outcome != OutcomeNotSent {
-				r.Error.Outcome = OutcomeUnknown
-			}
-			return r, r.Error
-		}
-		if r.Type != frameResult {
-			return r, errors.New("vault broker protocol mismatch")
-		}
-		return r, nil
+		return response(r)
 	case <-ctx.Done():
 		forget()
 		if cancelRemote {
@@ -267,8 +255,32 @@ func (s *Session) call(ctx context.Context, f clientFrame, cancelRemote bool) (s
 		}
 		return serverFrame{}, ctx.Err()
 	case <-s.done:
-		return serverFrame{}, ErrClosed
+		// The reader delivers a reply before it can observe the broker closing
+		// the connection, but select picks randomly among ready cases. A reply
+		// that arrived must not be reported as a closed session.
+		select {
+		case r := <-ch:
+			return response(r)
+		default:
+			return serverFrame{}, ErrClosed
+		}
 	}
+}
+
+func response(r serverFrame) (serverFrame, error) {
+	if r.Type == frameError {
+		if r.Error == nil {
+			return r, &Error{Code: CodeInvalidRequest, Message: "malformed broker error"}
+		}
+		if r.Error.Outcome != "" && r.Error.Outcome != OutcomeNotSent {
+			r.Error.Outcome = OutcomeUnknown
+		}
+		return r, r.Error
+	}
+	if r.Type != frameResult {
+		return r, errors.New("vault broker protocol mismatch")
+	}
+	return r, nil
 }
 
 // Do runs a fleet operation under this connection's grant. Without an active
