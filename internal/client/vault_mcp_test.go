@@ -138,6 +138,10 @@ func TestVaultMCPListsOriginalSchemasWithoutBroker(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	caps := cs.InitializeResult().Capabilities
+	if _, ok := caps.Extensions["io.modelcontextprotocol/skills"]; ok || caps.Resources != nil {
+		t.Fatalf("Vault exposed regular-server skills or resources: %+v", caps)
+	}
 	schemas := map[string]any{}
 	for _, tool := range original {
 		schemas[tool.Name] = tool.InputSchema

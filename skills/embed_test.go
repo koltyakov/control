@@ -16,6 +16,8 @@ func TestControlSkillProgressiveDisclosure(t *testing.T) {
 	for _, required := range []string{
 		"read its reference file in full", "relative to this skill's installed directory",
 		"Read only the matching files, not the whole bundle", "missing or unreadable",
+		"not separate skills or prerequisites to ordinary execution",
+		"report the incomplete installation", "instead of guessing the procedure",
 		"Do not load agent-desktop or agent-browser instructions", "command-only or file-only work",
 		"target worker's `system.os` and `system.arch`", "Prefer native OS/architecture assets",
 		"not the orchestrator's platform", "actual running executable before claiming an architecture mismatch",

@@ -340,7 +340,7 @@ Hybrid installs isolated User and System profiles. Address `workstation` for Use
 
 ### 4. Connect an AI client
 
-Install either or both on the orchestrator. MCP exposes tools; the skill teaches CLI usage. Both install globally by default.
+Install on the orchestrator. The regular MCP server exposes tools and serves the bundled Control skill on demand to hosts that support MCP Skills. Use `install-skill` for a local copy or for hosts without that extension. Both commands install globally by default.
 
 ```sh
 control install-mcp opencode

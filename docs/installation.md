@@ -390,7 +390,7 @@ Policy changes are durable before the command returns. Compatible nodes check th
 
 ## MCP and skills
 
-MCP exposes Control tools and server instructions to clients with native MCP support. The Control skill provides CLI workflow guidance for clients that can run shell commands. MCP works without the skill; install both if you want both workflows. Run these commands on the orchestrator, not on each worker. They reuse the saved account login and do not require a local node.
+The regular stdio MCP server exposes Control tools, server instructions, and the embedded Control skill. Hosts that support [Skills over MCP](https://modelcontextprotocol.io/extensions/skills/overview) can load the skill and its references without a local skill installation. Other hosts can use the tools alone or load a local copy with `install-skill`. Run these commands on the orchestrator; no local node is required.
 
 Choose the pair for your client. Each command requires an explicit client selector and installs globally by default:
 
@@ -440,7 +440,7 @@ OpenCode uses its native `mcp add` command when available. The file-editor fallb
 
 Skills install as a `skills/control/` bundle containing `SKILL.md` and `references/*.md`. Project OpenCode uses `.opencode/skills`, Copilot uses `.github/skills`, and Antigravity and generic clients use `.agents/skills`. The installer checks every bundled destination before writing, refuses unmanaged core or reference files, and writes references before publishing the core. Reinstallation refreshes managed files and restores missing references without deleting unrelated files. Generic MCP configuration may need importing into the chosen client.
 
-The core keeps discovery, authorization, credential safety and basic durable execution in context. Its routing table directs the AI client to read only the references needed for runbooks, advanced execution, browser work, desktop work, transfers, networking or administration. This uses the Agent Skills supporting-file layout, not separate skill dependencies. The client must be able to read files relative to the installed skill directory. Copy the whole bundle when installing manually; a lone `SKILL.md` is incomplete. Ordinary command and file tasks do not load or probe agent-desktop or agent-browser. MCP schemas and server instructions remain independent of this skill-file loading.
+The core keeps discovery, authorization, credential safety and basic durable execution in context. Its routing table directs the AI client to read only the references needed for runbooks, advanced execution, browser work, desktop work, transfers, networking or administration. The host resolves those references relative to the skill's root on the originating MCP server or in the local installation. Copy the whole bundle when installing manually; a lone `SKILL.md` is incomplete. Ordinary command and file tasks do not load or probe agent-desktop or agent-browser. MCP schemas and server instructions remain independent of this skill-file loading.
 
 For named discovery, the skill uses `control machines --compact --node NAME`; full `control machines` JSON remains available for existing consumers. MCP offers matching `control_nodes` options. Within a sequence, reuse `node.describe` capability schemas, cached resources and the combined runbook catalog. Fetch a separate catalog only when missing or incomplete, with exact-source reads still required for omitted content. A source error does not authorize a retry or bypass. Use `system.info` only for missing details or a newer cached sample, and explicit refresh only when a new sample is needed. Recheck availability for a new sequence.
 
@@ -455,6 +455,13 @@ For GUI tasks only, both teach the client to load [agent-desktop guidance on dem
 For full upstream functionality, additionally install the verified native CLI and companions and configure its absolute executable path as `desktop.cli`. CLI-only profiles are also supported. The `desktop.run` CLI request forwards all installed upstream commands with the same desktop admission, locking and text redaction; the native library is retained for protected credential entry. Both use the profile's private default state. A library-only installation is not a full agent-desktop installation. See [full command setup, discovery and output artifacts](desktop.md#full-upstream-command-surface).
 
 Both integrations prefer a [cursor overlay at size 0.75](desktop.md#cursor-overlay-for-visible-ui) for user-visible UI actions when supported, not for background-only accessibility work. This guidance does not enable tracing, authorize physical input, or require changing an unsupported desktop session.
+
+### Check server-delivered skills in Claude Code
+
+1. Use an empty project and a clean host profile with no Control skill in user, project or plugin skill directories. Use an [interactive Claude Code session with MCP Skills enabled](https://code.claude.com/docs/en/mcp#use-skills-from-mcp-servers). Use regular Control mode, not Vault.
+2. Run `control install-mcp claude --project .` with the binary under test. Skip `install-skill`. Start Claude Code in that project, approve the project server, and confirm `/mcp` lists `control` as connected.
+3. Select `/control:control`, approving the server-provided skill if prompted. Ask: “Read the transfers reference. What are the file and directory count limits for a recursive upload? Only explain; do not contact a worker.”
+4. Verify the skill origin is the `control` MCP server. The host should list the manifest without fetching Markdown on connection, read `skill://control/SKILL.md` on activation, then read `skill://control/references/transfers.md` for the question. Check the reference read in the host's activity or MCP trace; an answer of 512 files and 512 directories alone does not prove it used the server. No other reference or Control execution tool is needed.
 
 ## Files and startup
 

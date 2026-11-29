@@ -845,6 +845,10 @@ MCP tool results with `isError: true` fail `mcp.call`. Synchronous responses use
 
 `mcp.discover` without `server` lists configured names and descriptions. Selecting a server returns its tools, schemas, and negotiated capabilities. `mcp.request` supports only `resources/list`, `resources/read`, `resources/templates/list`, `prompts/list`, and `prompts/get`, with the corresponding MCP parameters. This worker-side configuration is separate from [installing Control as an orchestrator's MCP server](installation.md#mcp-and-skills).
 
+The regular `control mcp` stdio server advertises `resources` and `io.modelcontextprotocol/skills`. `skills/list` and `skills/get` return the frontmatter and a static manifest for `skill://control/SKILL.md`. Each entry specifies a URI, byte size and SHA-256 digest. `resources/read` returns one embedded Markdown file per request. The catalog contains only the shipped skill, with no worker or runbook lookup. The Vault MCP front end does not advertise these methods or resources. See the [supported-host acceptance check](installation.md#check-server-delivered-skills-in-claude-code).
+
+Durable execution is exposed through ordinary `control_task_*` tools. The [MCP Tasks assessment](mcp-tasks-assessment.md) compares their contracts and proposes a separately negotiated extension.
+
 ## Limits and retention
 
 - 8 MiB control frames; carrier packets of 64 KiB between peers that advertise `largePackets`, otherwise 16 KiB.
