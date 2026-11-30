@@ -33,7 +33,7 @@ const (
 	maxClosedSockets      = 256
 	closedSocketRetention = 10 * time.Minute
 	maxGatheringPaths     = 32
-	socketWarnInterval    = 10 * time.Minute
+	socketLogInterval     = 10 * time.Minute
 	// maxSocketWriteFailures bounds distinct failing destinations per socket,
 	// and maxWriteFailurePaths the node-wide aggregate.
 	maxSocketWriteFailures = 8
@@ -558,9 +558,9 @@ type socketRegistry struct {
 	// fault lets tests drop, mutate or fail datagrams. It is nil in production.
 	fault func(out bool, b []byte) (drop bool, err error)
 
-	untracked   atomic.Int64
-	writeErrors atomic.Int64
-	lastWarn    atomic.Int64
+	untracked         atomic.Int64
+	writeErrors       atomic.Int64
+	lastWriteErrorLog atomic.Int64
 	// Candidate filtering, from the latest interface snapshot.
 	ipv6GatheringSkipped atomic.Int64
 	filterObserved       atomic.Bool
@@ -711,10 +711,10 @@ func (r *socketRegistry) writeFailed(s *socketTrace, class, kind string, dest ne
 		r.writePathsDenied++
 	}
 	r.mu.Unlock()
-	last := r.lastWarn.Load()
-	if now.UnixNano()-last > int64(socketWarnInterval) && r.lastWarn.CompareAndSwap(last, now.UnixNano()) {
-		// Classes only: the cause of a failed send is not inferred here.
-		slog.Warn("WebRTC UDP write failed", "error", class, "packet", kind, "family", s.family, "localAddressClass", s.class, "interface", key.localIface, "interfaceKind", key.localKind,
+	last := r.lastWriteErrorLog.Load()
+	if now.UnixNano()-last > int64(socketLogInterval) && r.lastWriteErrorLog.CompareAndSwap(last, now.UnixNano()) {
+		// A send on one path can fail even when the peer connection succeeds.
+		slog.Debug("WebRTC UDP write failed", "error", class, "packet", kind, "family", s.family, "localAddressClass", s.class, "interface", key.localIface, "interfaceKind", key.localKind,
 			"destinationFamily", key.destFamily, "destinationAddressClass", key.destClass, "onLink", onLink, "writeErrors", total)
 	}
 }
