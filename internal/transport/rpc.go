@@ -43,7 +43,7 @@ func (p *Peer) OpenRPCWithReceipt(ctx context.Context, target, method string, pa
 		lane = InteractiveLane
 	}
 	raw := model.JSON(params)
-	if method == "tasks.logs" || method == "tasks.get" {
+	if method == "tasks.logs" || method == "tasks.get" || method == model.EventsRead {
 		// Long-held requests stay off the control lane's stream budget.
 		var q struct {
 			Follow      bool `json:"follow"`

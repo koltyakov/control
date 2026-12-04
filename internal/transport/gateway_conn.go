@@ -68,6 +68,7 @@ func (p *Peer) connect(ctx context.Context) (*websocket.Conn, error) {
 		GatewayHeartbeat  bool     `json:"gatewayHeartbeat"`
 		TelemetryLiveness bool     `json:"telemetryLiveness"`
 		RelayDrain        bool     `json:"relayDrain"`
+		EventHints        bool     `json:"eventHints"`
 		GatewayProtocol   int      `json:"gatewayProtocol"`
 		TrickleICE        bool     `json:"trickleICE"`
 		STUNServers       []string `json:"stunServers"`
@@ -112,6 +113,7 @@ func (p *Peer) connect(ctx context.Context) (*websocket.Conn, error) {
 	p.nodeHealth = scope.NodeHealth
 	p.telemetryLiveness.Store(scope.TelemetryLiveness && scope.GatewayHeartbeat && !p.cfg.Client)
 	p.gatewayHeartbeat.Store(scope.GatewayHeartbeat)
+	p.eventHints.Store(scope.EventHints)
 	p.clientSessions = scope.ClientSessions
 	p.cfg.Node.UserID = scope.UserID
 	// Negotiate this optional signed field so new machines still connect to old
@@ -164,7 +166,8 @@ func (p *Peer) connect(ctx context.Context) (*websocket.Conn, error) {
 		p.mu.Lock()
 		node := p.cfg.Node
 		p.mu.Unlock()
-		hello := gateway.Hello{Version: model.Version, Node: node, Client: p.cfg.Client, GatewayHeartbeat: scope.GatewayHeartbeat, RelayDrain: scope.RelayDrain}
+		hello := gateway.Hello{Version: model.Version, Node: node, Client: p.cfg.Client, GatewayHeartbeat: scope.GatewayHeartbeat, RelayDrain: scope.RelayDrain,
+			EventHints: scope.EventHints && (!p.cfg.Client || p.cfg.EventHints)}
 		if nodeBytes {
 			// Sign the exact registration bytes so a gateway that does not know
 			// a newer field ignores it instead of failing signature verification.
@@ -241,6 +244,10 @@ func (p *Peer) connect(ctx context.Context) (*websocket.Conn, error) {
 	p.mu.Unlock()
 	select {
 	case p.gatewayConnected <- struct{}{}:
+	default:
+	}
+	select {
+	case p.eventsConnected <- struct{}{}:
 	default:
 	}
 	return ws, nil
@@ -350,7 +357,11 @@ func (p *Peer) send(ctx context.Context, msg *protocol.Packet) error {
 	// The send path runs per relay chunk, so it must not serialize on p.mu
 	// behind session setup or directory work; the live socket is mirrored
 	// in gatewayWS and lifecycle state comes from the peer context.
-	ws := p.gatewayWS.Load()
+	return p.sendOn(ctx, p.gatewayWS.Load(), msg)
+}
+
+// sendOn sends msg on one gateway connection, never on its replacement.
+func (p *Peer) sendOn(ctx context.Context, ws *websocket.Conn, msg *protocol.Packet) error {
 	if p.ctx == nil || p.ctx.Err() != nil {
 		return errors.New("gateway disconnected")
 	}

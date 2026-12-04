@@ -89,6 +89,17 @@ func (p *Peer) Lookup(ctx context.Context, name string) (model.Node, error) {
 	}
 }
 
+// KnownName returns the name a machine had when it was last looked up, or nothing.
+// It never asks the gateway, and is for display only.
+func (p *Peer) KnownName(id string) string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if entry, ok := p.lookups[id]; ok && entry.node.ID == id {
+		return entry.node.Name
+	}
+	return ""
+}
+
 // flight is one shared request; waiters read value and err after done closes.
 type flight[T any] struct {
 	done       chan struct{}

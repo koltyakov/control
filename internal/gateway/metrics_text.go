@@ -176,6 +176,9 @@ func gatewayMetricFamilies(m GatewayMetrics, build metricsBuild, started time.Ti
 		}}},
 		counter(p+"connects_total", "Node and client connections registered since startup.", m.Connects),
 		counter(p+"disconnects_total", "Node and client connections closed since startup.", m.Disconnects),
+		counter(p+"event_hints_dropped_total", "Event hint deliveries lost to a full or closed destination queue.", m.EventHintsDropped),
+		counter(p+"event_hints_rate_dropped_total", "Event hints refused by their source connection's rate limit.", m.EventHintsRateDropped),
+		counter(p+"event_hints_total", "Event hints accepted from nodes for fan-out.", m.EventHints),
 		{name: p + "handshake_duration_seconds", help: "Time from admission to handshake completion, including failed attempts.", kind: "summary", samples: []metricSample{
 			{suffix: "_sum", value: m.HandshakeDurationSeconds},
 			{suffix: "_count", value: float64(m.HandshakeCount)},

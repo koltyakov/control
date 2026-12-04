@@ -258,7 +258,7 @@ func run(ctx context.Context, args []string) error {
 			}
 		}
 		switch args[0] {
-		case "mcp", "system", "call", "exec", "shell", "task", "artifact", "upload", "tunnel", "session", "clipboard", "dashboard", "speedtest", "diagnostics", "wake", "runbooks", "browser", "doctor":
+		case "mcp", "system", "call", "exec", "shell", "task", "artifact", "upload", "tunnel", "session", "clipboard", "dashboard", "speedtest", "diagnostics", "wake", "runbooks", "browser", "doctor", "event", "monitor":
 			if !explicitAPI && os.Getenv("CONTROL_API") == "" {
 				var override *string
 				if explicitToken {
@@ -347,7 +347,7 @@ func run(ctx context.Context, args []string) error {
 	case "node":
 		return nodeCLI(ctx, args[1:], commandArgs, *token)
 	case "mcp":
-		return c.MCPServer().Run(ctx, &mcp.StdioTransport{})
+		return c.ServeMCP(ctx, &mcp.StdioTransport{})
 	case "machines":
 		return machinesCLI(ctx, admin(), args[1:])
 	case "dashboard":
@@ -490,6 +490,10 @@ func run(ctx context.Context, args []string) error {
 		return uploadCLI(ctx, c, args[1:])
 	case "tunnel":
 		return tunnelCLI(ctx, c, args[1:])
+	case "event":
+		return newEventCLI(c).event(ctx, args[1:])
+	case "monitor":
+		return newEventCLI(c).monitor(ctx, args[1:])
 	default:
 		return fmt.Errorf("unknown command %q", args[0])
 	}
@@ -775,6 +779,18 @@ Environment: CONTROL_API, CONTROL_TOKEN
   task logs NODE ID [--follow | --tail] [--offset BYTES]
   task list NODE [--limit N --cursor ID] [--tag TAG]  Page through task summaries, optionally by tag
   task reconcile NODE ID               Inspect a workflow and its stable child IDs
+  event emit TYPE [JSON|@file] [--node NAME] [--id ID]  Record an event on this host's node, or on NAME
+  event read NODE [--cursor C] [--type PATTERN]... [--limit N] [--max-age DURATION]
+  event follow [--node NAME]... [--type PATTERN]... [--cursor C] [--json]
+                                       Print events as they happen, then the cursor to continue from;
+                                       without --node up to 256 machines, never System companions
+  event share NODE JSON|@file          Let other workers read NODE's events until removed or expired
+  event subscribe NODE JSON|@file [--no-share]  Run one exact action on NODE for each matching event
+  event shares|subscriptions NODE      List standing shares or subscriptions
+  event unshare|unsubscribe|pause|resume NODE ID
+  monitor set NODE JSON|@file          Probe NODE periodically and emit an event when its state changes
+  monitor list NODE
+  monitor remove|pause|resume NODE ID
   diagnostics NODE [--peer NAME|ID]    Read bounded operational counters; --peer adds direct-setup detail
   artifact list NODE [--limit N --cursor C | --all]  Newest-first summaries, or every full reference
   artifact export NODE PATH

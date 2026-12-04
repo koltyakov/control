@@ -26,6 +26,7 @@ func metricsFixture() (GatewayMetrics, metricsBuild, time.Time) {
 		ConnectedMachines: 2, ConnectedClients: 1, QueuedRelayBytes: 512,
 		Connects: 10, Disconnects: 7, AuthFailures: 3, RelayPackets: 100, RelayBytes: 123456,
 		RelayOverflows: 1, RelayDropped: 2,
+		EventHints: 9, EventHintsRateDropped: 4, EventHintsDropped: 6,
 	}
 	// Hostile build metadata exercises label escaping.
 	build := metricsBuild{Version: "v1.2.3 \"rc\\1\"\nnext", GatewayProtocol: 1, GOOS: "linux", GOARCH: "amd64", GoVersion: "go1.27.4"}
@@ -53,6 +54,15 @@ control_gateway_connects_total 10
 # HELP control_gateway_disconnects_total Node and client connections closed since startup.
 # TYPE control_gateway_disconnects_total counter
 control_gateway_disconnects_total 7
+# HELP control_gateway_event_hints_dropped_total Event hint deliveries lost to a full or closed destination queue.
+# TYPE control_gateway_event_hints_dropped_total counter
+control_gateway_event_hints_dropped_total 6
+# HELP control_gateway_event_hints_rate_dropped_total Event hints refused by their source connection's rate limit.
+# TYPE control_gateway_event_hints_rate_dropped_total counter
+control_gateway_event_hints_rate_dropped_total 4
+# HELP control_gateway_event_hints_total Event hints accepted from nodes for fan-out.
+# TYPE control_gateway_event_hints_total counter
+control_gateway_event_hints_total 9
 # HELP control_gateway_handshake_duration_seconds Time from admission to handshake completion, including failed attempts.
 # TYPE control_gateway_handshake_duration_seconds summary
 control_gateway_handshake_duration_seconds_sum 0.375

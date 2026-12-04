@@ -132,13 +132,22 @@ type Node struct {
 	managedProxy        *managedProxy
 	delegationMu        sync.Mutex
 	delegations         map[string]*delegationState
+	publications        map[string]*delegationPublication // By grant, also after it ended. Protected by delegationMu.
 	// delegationWake starts the expiry sweep when the first grant arrives.
 	delegationWake chan struct{}
 	// fleetVault asks the gateway to admit each new peer request.
 	fleetVault   fleetVaultChecks
 	runbookRoots []runbooks.Root
 	uploads      *upload.Manager
-	taskDisk     diskGuard // Cached free space for task admission.
+	events       *eventLog
+	eventShares  *eventShares
+	eventHints   eventAnnouncer
+	eventSubs    *eventSubscriptions
+	eventEngine  *eventEngine
+	// eventMonitors are probed by monitorRuns.
+	eventMonitors *eventMonitors
+	monitorRuns   *monitorScheduler
+	taskDisk      diskGuard // Cached free space for task admission.
 	// journalDirty records that a tombstone journal write failed and the file
 	// may hold uncommitted or torn bytes. Protected by pruneMu. No append may
 	// follow until a complete, directory-synced compaction succeeds.
@@ -219,10 +228,11 @@ func New(cfg Config, peerOptions ...transport.Options) (*Node, error) {
 		n.proxyChecks.reported = func() { n.reportHealth(n.ctx) }
 	}
 	n.delegations = map[string]*delegationState{}
+	n.publications = map[string]*delegationPublication{}
 	n.delegationWake = make(chan struct{}, 1)
 	n.artifactStaging = make(map[string]bool)
 	// Crashed metadata writes leave temporary files nothing else reclaims.
-	for _, dir := range []string{cfg.DataDir, filepath.Join(cfg.DataDir, "tasks"), filepath.Join(cfg.DataDir, "artifacts"), filepath.Join(cfg.DataDir, "uploads")} {
+	for _, dir := range []string{cfg.DataDir, filepath.Join(cfg.DataDir, "tasks"), filepath.Join(cfg.DataDir, "artifacts"), filepath.Join(cfg.DataDir, "uploads"), filepath.Join(cfg.DataDir, "events")} {
 		if err := store.RemoveStaleTemps(dir, time.Hour); err != nil {
 			slog.Warn("remove stale metadata temporary files", "dir", dir, "error", err)
 		}
@@ -260,6 +270,14 @@ func New(cfg Config, peerOptions ...transport.Options) (*Node, error) {
 		_ = root.Close()
 		return nil, err
 	}
+	n.events = openEventLog(filepath.Join(cfg.DataDir, "events", "log.jsonl"), id.ID)
+	n.eventShares = openEventShares(filepath.Join(cfg.DataDir, "events", "shares.json"))
+	n.eventHints.wake = make(chan struct{}, 1)
+	n.eventSubs = openEventSubscriptions(filepath.Join(cfg.DataDir, "events"), id.ID)
+	n.eventEngine = newEventEngine(n)
+	n.eventMonitors = openEventMonitors(filepath.Join(cfg.DataDir, "events"), id.ID)
+	n.monitorRuns = newMonitorScheduler(n)
+	n.events.committed = n.eventCommitted
 	n.Peer = transport.New(transport.Config{
 		Gateway: cfg.Gateway, Token: cfg.Token, Identity: id, RelayOnly: cfg.RelayOnly, ICEServers: cfg.ICEServers, Route: n.route,
 		Node: model.Node{ID: id.ID, Name: cfg.Name, PublicKey: id.Public, OS: runtime.GOOS, Labels: cfg.Labels, Capabilities: n.Capabilities(), RunAs: processutil.RunAs(), InstructionOnly: cfg.InstructionOnly, GatewayWake: !cfg.InstructionOnly && accountMayCall(cfg.Allow, "network.wake"), ProxyEndpoints: advertisedProxyEndpoints(endpoints), GatewayProxy: cfg.GatewayProxy},
@@ -305,6 +323,8 @@ func (n *Node) SetShutdown(stop func()) { n.shutdown = stop }
 func (n *Node) Start(ctx context.Context) error {
 	n.Peer.SetCapabilities(n.Capabilities())
 	n.Peer.SetWakeHandler(n.gatewayWake)
+	n.Peer.SetEventHintHandler(n.eventEngine.hint)
+	n.setEventAnnouncer(n.Peer.AnnounceEvents)
 	n.ctx, n.cancel = context.WithCancel(ctx)
 	if n.managedProxy != nil {
 		// Children depend on the listener, not on this node's work admission.
@@ -359,6 +379,12 @@ func (n *Node) Start(ctx context.Context) error {
 	go func() { defer n.wg.Done(); n.runDelegations(n.ctx) }()
 	n.wg.Add(1)
 	go func() { defer n.wg.Done(); n.runRetention(n.ctx) }()
+	n.wg.Add(1)
+	go func() { defer n.wg.Done(); n.eventHints.run(n.ctx) }()
+	n.wg.Add(1)
+	go func() { defer n.wg.Done(); n.eventEngine.run(n.ctx, n.Peer.EventsConnected()) }()
+	n.wg.Add(1)
+	go func() { defer n.wg.Done(); n.monitorRuns.run(n.ctx) }()
 	if n.updater != nil {
 		n.wg.Add(1)
 		go func() { defer n.wg.Done(); n.updater.Run(n.ctx) }()
@@ -374,6 +400,7 @@ func (n *Node) Close() error {
 		if n.cancel != nil {
 			n.cancel()
 		}
+		n.events.close()
 		_ = n.Peer.Close()
 		n.wg.Wait()
 		n.mcpMu.Lock()
@@ -406,6 +433,9 @@ func (n *Node) authorize(ctx context.Context, caller, method string) error {
 		if (a.grant.grant.Method == "tasks.start" || a.grant.grant.Method == model.TaskCheckMethod) && json.Unmarshal(a.grant.grant.Params, &spec) == nil && method == spec.Capability {
 			return nil
 		}
+		if capability, err := standingCapability(a.grant.grant.Method, a.grant.grant.Params); err == nil && capability != "" && method == capability {
+			return nil
+		}
 		return errors.New("method is outside delegated instruction")
 	}
 	if caller == n.Identity.ID {
@@ -417,6 +447,12 @@ func (n *Node) authorize(ctx context.Context, caller, method string) error {
 	}
 	peer, err := n.Peer.Lookup(ctx, caller)
 	if err != nil {
+		return err
+	}
+	if method == model.EventsRead && eventReader(caller, peer) {
+		// A live share is the destination's standing permission for exactly
+		// this read, like an artifact grant, so allow rules do not apply.
+		_, err := n.sharedEventAccess(ctx, caller)
 		return err
 	}
 	if !discoveryMethod(method) && !peer.ExecutionAuthority {
@@ -564,7 +600,7 @@ func (n *Node) callWithReceipt(ctx context.Context, target, method string, param
 	if requiresAdmission(method) && (!local || method != "tasks.start") {
 		workCtx, release, err := n.enterWork(ctx)
 		if err != nil {
-			return nil, err
+			return nil, eventMethodRefusal(method, model.EventNotAdmitted, err)
 		}
 		defer release()
 		ctx = workCtx
@@ -633,12 +669,12 @@ func (n *Node) dispatch(ctx context.Context, caller, method string, args json.Ra
 		defer cancel()
 	}
 	if err := n.authorize(ctx, caller, method); err != nil {
-		return nil, err
+		return nil, eventMethodRefusal(method, model.EventNotAuthorized, err)
 	}
 	if requiresAdmission(method) && method != "tasks.start" {
 		workCtx, release, err := n.enterWork(ctx)
 		if err != nil {
-			return nil, err
+			return nil, eventMethodRefusal(method, model.EventNotAdmitted, err)
 		}
 		defer release()
 		ctx = workCtx
@@ -723,6 +759,7 @@ func (n *Node) dispatch(ctx context.Context, caller, method string, args json.Ra
 		description := map[string]any{"id": n.Identity.ID, "name": n.fleetName(ctx), "capabilities": n.Capabilities(), "concurrency": n.concurrencySnapshot(), "connections": n.Peer.Connections(), "sessions": n.Peer.SessionStats(), "transport": n.Peer.Stats(), "agents": agents, "mcpServers": servers, "system": n.system.Snapshot(), "fileUpload": n.uploads.Description(), "clipboard": map[string]any{"protocol": clipboard.Protocol, "methods": []string{clipboard.OpenMethod, clipboard.PasteMethod}}, "connectionTest": map[string]any{"protocol": model.ConnectionTestProtocol, "methods": []string{model.ConnectionTestMethod, model.ConnectionOpenMethod}, "maxBytes": 256 << 20, "maxSamples": 100, "timeoutSeconds": 120}, "runbooks": map[string]any{"protocol": runbooks.Protocol, "methods": []string{"runbooks.list", "runbooks.read"}}}
 		description["taskTags"] = model.TaskTagsDescription()
 		description["artifactExport"] = artifactExportDescription()
+		description["events"] = eventsDescription()
 		description["shell"] = model.ShellDescription{Protocol: model.ShellProtocol, Method: model.ShellOpenMethod, Enabled: n.Config.ShellEnabled}
 		if description["name"] != n.Config.Name {
 			description["configuredName"] = n.Config.Name
@@ -747,44 +784,69 @@ func (n *Node) dispatch(ctx context.Context, caller, method string, args json.Ra
 		return n.cancelTagged(ctx, owner, args)
 	case "leases.acquire", "leases.renew", "leases.release", "leases.get":
 		return n.leaseMethod(owner, method, args)
+	case model.EventsEmit, model.EventsRead, model.EventsShare, model.EventsShares, model.EventsUnshare,
+		model.EventsSubscribe, model.EventsSubscriptions, model.EventsUnsubscribe, model.EventsPause:
+		value, err := n.eventMethod(ctx, caller, owner, method, args)
+		return value, eventRefusal(model.EventInvalid, err)
+	case model.MonitorsSet, model.MonitorsList, model.MonitorsRemove, model.MonitorsPause:
+		value, err := n.monitorMethod(ctx, caller, owner, method, args)
+		return value, eventRefusal(model.EventInvalid, err)
 	case "artifacts.export", "artifacts.list", "artifacts.delete", "artifacts.pull", "artifacts.deliver", "artifacts.grant":
 		return n.artifactMethod(ctx, caller, method, args)
 	case "mcp.discover":
 		return n.discoverMCP(ctx, args)
 	default:
-		p, ok := n.providers[method]
-		if !ok {
-			return nil, fmt.Errorf("unknown method or capability %q", method)
-		}
-		if diskGuardedCall(method) {
-			if err := n.admitTaskDisk(ctx, method); err != nil {
-				return nil, err
-			}
-		}
-		if err := n.lockLeaseSettled(ctx); err != nil {
-			return nil, err
-		}
-		leased := n.lease != nil && (time.Now().Before(n.lease.Expires) || n.leaseBusy())
-		if !leased {
-			n.activeInvocations++
-		}
-		n.mu.Unlock()
-		if leased {
-			return nil, errors.New("node is leased; invoke capabilities through tasks.start with leaseId")
-		}
-		defer func() { n.mu.Lock(); n.activeInvocations--; n.mu.Unlock() }()
-		slots, phase := n.providerSlots(method)
-		if phase != "" {
-			activity.phase(phase)
-		}
-		release, err := acquireProviderSlot(ctx, slots)
+		p, release, err := n.enterProvider(ctx, method, activity, false)
 		if err != nil {
 			return nil, err
 		}
 		defer release()
-		activity.phase("executing")
 		return p.Run(ctx, args, Execution{Dir: n.Config.WorkDir, Log: io.Discard, Owner: owner})
 	}
+}
+
+// enterProvider admits one synchronous invocation of a capability: no lease may
+// be held, and it waits for a provider slot while ctx lasts. The caller holds
+// work admission and releases the invocation after the provider returned.
+//
+// An active invocation refuses a lease. A background one is not counted: it must
+// hold a background ticket from before this check, so that acquiring a lease
+// either makes the check wait or finds the ticket, cancels it and waits for its
+// end.
+func (n *Node) enterProvider(ctx context.Context, capability string, activity *activityHandle, background bool) (Provider, func(), error) {
+	p, ok := n.providers[capability]
+	if !ok {
+		return nil, nil, fmt.Errorf("unknown method or capability %q", capability)
+	}
+	if diskGuardedCall(capability) {
+		if err := n.admitTaskDisk(ctx, capability); err != nil {
+			return nil, nil, err
+		}
+	}
+	if err := n.lockLeaseSettled(ctx); err != nil {
+		return nil, nil, err
+	}
+	leased := n.lease != nil && (time.Now().Before(n.lease.Expires) || n.leaseBusy())
+	leave := func() {}
+	if !leased && !background {
+		n.activeInvocations++
+		leave = func() { n.mu.Lock(); n.activeInvocations--; n.mu.Unlock() }
+	}
+	n.mu.Unlock()
+	if leased {
+		return nil, nil, errors.New("node is leased; invoke capabilities through tasks.start with leaseId")
+	}
+	slots, phase := n.providerSlots(capability)
+	if phase != "" {
+		activity.phase(phase)
+	}
+	release, err := acquireProviderSlot(ctx, slots)
+	if err != nil {
+		leave()
+		return nil, nil, err
+	}
+	activity.phase("executing")
+	return p, func() { release(); leave() }, nil
 }
 
 func (n *Node) selectNode(ctx context.Context, args json.RawMessage) (any, error) {

@@ -31,6 +31,9 @@ type Client struct {
 	pool         *poolActivityCache
 	persistent   *persistentAccess
 	runbookRoots []runbooks.Root
+	// eventSessions shares one hint-receiving session between followers.
+	eventSessions *eventSessions
+	eventSupport  *eventSupport
 }
 
 // WithLifetime owns local listeners and streams until Close or cancellation.
@@ -40,6 +43,9 @@ func (c Client) WithLifetime(ctx context.Context) Client {
 	}
 	if c.pool == nil {
 		c.pool = &poolActivityCache{}
+	}
+	if c.eventSupport == nil {
+		c.eventSupport = &eventSupport{}
 	}
 	return c
 }
@@ -78,6 +84,10 @@ func (c Client) Call(ctx context.Context, target, method string, params any, res
 	}
 	return c.describeWithRunbooks(ctx, target, params, result)
 }
+
+// errEmptyReply is the io.EOF of a successful local API response without a body.
+// A connection that ends before any response is an io.EOF as well.
+var errEmptyReply = fmt.Errorf("%w", io.EOF)
 
 func (c Client) call(ctx context.Context, target, method string, params any, result any) error {
 	if method == model.ShellOpenMethod {
@@ -151,6 +161,9 @@ func (c Client) call(ctx context.Context, target, method string, params any, res
 	}
 	var response model.Response
 	if err = json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(&response); err != nil {
+		if errors.Is(err, io.EOF) {
+			return errEmptyReply
+		}
 		return err
 	}
 	if response.Error != "" {

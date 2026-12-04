@@ -74,6 +74,15 @@ const vaultFrontUsage = `control vault frontend: requests go through the approve
   artifact list NODE [--limit N --cursor C | --all]
   artifact export NODE PATH
   artifact deliver NODE ID DEST_NODE
+  event emit TYPE [JSON|@file] --node NAME [--id ID]
+  event read NODE [--cursor C] [--type PATTERN]... [--limit N] [--max-age DURATION]
+  event share NODE JSON|@file
+  event subscribe NODE JSON|@file [--no-share]
+  event shares|subscriptions NODE
+  event unshare|unsubscribe|pause|resume NODE ID
+  monitor set NODE JSON|@file
+  monitor list NODE
+  monitor remove|pause|resume NODE ID
   runbooks [--node NAME] [--local] [--source SOURCE --file FILE]
   browser run NODE [--session NAME] -- COMMAND [ARG...]
   browser view NODE [--port 4848] [--listen 127.0.0.1:0]
@@ -87,8 +96,8 @@ const vaultFrontUsage = `control vault frontend: requests go through the approve
 Forwards and retained tunnels are held by the broker. Runbook discovery reads
 project and global stores from this host only; node.describe results carry
 worker stores only. Shell, upload start/resume, artifact download, clipboard,
-speedtest, wake, doctor, dashboard and administrative commands are
-unavailable in vault mode.
+speedtest, wake, doctor, dashboard, event follow and administrative commands
+are unavailable in vault mode.
 `
 
 // vaultFrontend runs one regular CLI command through an already authorized
@@ -232,6 +241,10 @@ func runVaultFrontend(ctx context.Context, args []string, peer vaultPeer, stdout
 		return cli.browser(ctx, args[1:])
 	case "tunnel":
 		return cli.tunnel(ctx, args[1:])
+	case "event":
+		return cli.events().event(ctx, args[1:])
+	case "monitor":
+		return cli.events().monitor(ctx, args[1:])
 	case "upload":
 		if len(args) == 4 && (args[1] == "status" || args[1] == "abort") {
 			result, err := v.UploadState(ctx, args[2], args[3], args[1] == "abort")
@@ -245,6 +258,19 @@ func runVaultFrontend(ctx context.Context, args []string, peer vaultPeer, stdout
 		return fmt.Errorf("%s is unavailable in vault mode: %s", args[0], reason)
 	}
 	return fmt.Errorf("unknown command %q", args[0])
+}
+
+// events sends every event and monitor command through the broker. This host's
+// own node credential stays unused, so emitting needs a named machine.
+func (cli vaultFront) events() eventCLI {
+	return eventCLI{
+		events: cli.v.Events(),
+		local: func() (client.Events, error) {
+			return client.Events{}, errors.New("vault mode has no access to this host's own node; name a machine with --node")
+		},
+		print:    func(value any) error { return printEventJSON(cli.stdout, value) },
+		readJSON: cli.readJSON,
+	}
 }
 
 func (cli vaultFront) print(value any) error {

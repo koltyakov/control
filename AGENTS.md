@@ -23,7 +23,7 @@ Follow [Terminology](docs/terminology.md) in documentation, code, CLI/dashboard 
 - [Users and private fleets](docs/users.md): account provisioning, isolation, SQLite ownership, and migration.
 - [Authority and delegation](docs/delegation.md): account-client execution, instruction-bound worker grants, expiry, and revocation.
 
-For feature-specific work, also read [gateway deployment](docs/gateway.md), [expose deployment](docs/expose.md), [peer streaming](docs/streaming.md), [connection tests](docs/connections.md), [persistent tunnels](docs/tunnels.md), [gateway proxies](docs/gateway-proxy.md), [clipboard pastes](docs/clipboard.md), [native desktop automation](docs/desktop.md), [worker-local secrets](docs/secrets.md), or [runbooks](docs/runbooks.md).
+For feature-specific work, also read [gateway deployment](docs/gateway.md), [expose deployment](docs/expose.md), [peer streaming](docs/streaming.md), [connection tests](docs/connections.md), [persistent tunnels](docs/tunnels.md), [gateway proxies](docs/gateway-proxy.md), [clipboard pastes](docs/clipboard.md), [native desktop automation](docs/desktop.md), [worker-local secrets](docs/secrets.md), [events, subscriptions and monitors](docs/events.md), or [runbooks](docs/runbooks.md).
 
 ## Fleet operations
 
@@ -40,15 +40,15 @@ Group independent read-only checks in the same tool round when supported. Load i
 | Path | Responsibility |
 | --- | --- |
 | `cmd/control` | Binary entry point, CLI commands, gateway/node startup |
-| `internal/client` | Shared account-client/local API routing, delegation preparation, forwards, persistent tunnel service, and MCP server |
+| `internal/client` | Shared account-client/local API routing, delegation preparation, forwards, persistent tunnel service, event following and subscription management, and MCP server |
 | `internal/enrollment`, `internal/installation` | Invitation contracts/scripts, host profiles, agent configuration, and user startup |
 | `internal/dashboard` | Interactive and plain-text pool activity views |
 | `internal/system` | Periodic, completion-triggered, and requested resource sampling |
-| `internal/update`, `internal/workgate` | Verified binary staging, rollout state, and idle maintenance admission |
-| `internal/gateway` | Enrollment, naming directory, presence, signaling, relay |
+| `internal/update`, `internal/workgate` | Verified binary staging, rollout state, idle maintenance admission, and background work that yields to it |
+| `internal/gateway` | Enrollment, naming directory, presence, signaling, relay, event hint fan-out |
 | `internal/identity` | Persistent Ed25519 identity and pinned peer TLS |
 | `internal/transport` | WebRTC/relay connections and multiplexed peer sessions |
-| `internal/node` | Providers, access checks, tasks, artifacts, leases, workflows |
+| `internal/node` | Providers, access checks, tasks, artifacts, leases, workflows, event log, shares, subscriptions, monitors |
 | `internal/clipboard`, `internal/desktop`, `internal/secrets` | Desktop clipboard access, native GUI helper contracts, and worker-local credential storage |
 | `internal/wire`, `internal/wsio` | Peer JSON framing and bounded reusable WebSocket reads |
 | `internal/model` | Shared application types |
@@ -68,6 +68,7 @@ Group independent read-only checks in the same tool round when supported. Load i
 - Preserve peer identity checks and equivalent authorization on both transports. Keep artifact grants bound to their recipient, artifact, and expiry.
 - Derive fleet ownership from authenticated credentials. Scope discovery, signaling, relay, enrollment, and management to that user. Preserve immutable identity ownership and receiver membership checks, including before artifact grants. Persist gateway account and enrollment changes transactionally in SQLite before acknowledging them.
 - Keep account-client authority separate from worker identity and local API credentials. Require destination-owned, instruction-bound grants for worker execution, including self-targeted coordinated work. Preserve expiry and revocation on admitted tasks and streams.
+- Treat events as data. Keep event shares, subscriptions, and monitors owner-created, limited to their own node, and removable by any permitted account client. Keep event content out of the gateway, and let background probes yield to leases and maintenance within a fixed bound.
 - Use streamed artifacts for large results. Keep bulk bytes out of orchestration messages and avoid routing transfers through the orchestrator unnecessarily.
 - Keep OS-specific process and filesystem behavior in platform-specific files. Do not assume a Unix shell exists on a remote node.
 - Edit `internal/protocol/control.proto`, then regenerate bindings with `make proto`. Do not hand-edit `control.pb.go`.
@@ -123,7 +124,8 @@ Keep responsibilities separate:
 - `docs/updates.md` documents administrative keys, release assets, development pushes, and managed restart behavior.
 - `docs/installation.md` documents host setup, MCP/skills, user startup, and machine invitations.
 - `docs/users.md` documents user accounts, fleet boundaries, SQLite persistence, and migration.
-- `docs/delegation.md` documents account-client authority, worker instruction grants, revocation, and upgrade boundaries.
+- `docs/delegation.md` documents account-client authority, worker instruction grants, revocation, standing authority for events, and upgrade boundaries.
+- `docs/events.md` documents event logs, shares, subscriptions, monitors, delivery guarantees, and their limits and refusal codes.
 - Feature guides cover deployment, streaming, connection tests, tunnels, clipboard, GUI automation, secrets, and local scenarios. Keep their examples and limits aligned with the protocol reference.
 
 Distinguish implemented behavior from proposed work. Preserve links between these documents and the README when adding or moving documentation.

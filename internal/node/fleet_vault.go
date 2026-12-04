@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/koltyakov/control/internal/model"
+	"github.com/koltyakov/control/internal/transport"
 )
 
 // Every new peer RPC or stream admission asks the gateway live, so a policy
@@ -34,6 +35,8 @@ type fleetVaultBinding struct {
 	// unchecked means the gateway did not advertise checks when this was
 	// recorded. Enforcement refuses it later instead of guessing a principal.
 	unchecked bool
+	// used is the decision that a standing rule acts on.
+	used standingUse
 }
 
 func (b *fleetVaultBinding) request(machines []string) model.FleetVaultCheck {
@@ -84,6 +87,12 @@ func fleetVaultUnavailable(err error) error {
 	return &model.RPCError{Code: model.FleetVaultUnavailable, Outcome: model.OutcomeNotAccepted, Message: "fleet vault decision unavailable; new peer work was refused before admission: " + err.Error(), Cause: err}
 }
 
+// gatewayOutage marks an error as the gateway's failure to answer, as opposed to
+// an answer that is no decision. Only standing rules distinguish them.
+type gatewayOutage struct{ error }
+
+func (e gatewayOutage) Unwrap() error { return e.error }
+
 // decideFleetVault asks the gateway for q, bounded by the caller's context
 // and fleetVaultTimeout. Only the current admission's memo can answer instead.
 func (n *Node) decideFleetVault(ctx context.Context, q model.FleetVaultCheck) (model.FleetVaultDecision, error) {
@@ -104,6 +113,9 @@ func (n *Node) decideFleetVault(ctx context.Context, q model.FleetVaultCheck) (m
 	checkCtx, cancel := context.WithTimeout(ctx, fleetVaultTimeout)
 	decision, err := n.fleetVault.check(checkCtx, q)
 	cancel()
+	if err != nil && !errors.Is(err, transport.ErrGatewayCredential) && !errors.Is(err, transport.ErrFleetVaultStatus) {
+		err = gatewayOutage{err}
+	}
 	stable := q.KeyID != "" || q.OwnerID != ""
 	if err == nil && stable && (decision.KeyID != "" && decision.KeyID != q.KeyID || decision.OwnerID != "" && decision.OwnerID != q.OwnerID) {
 		// A stable recheck must not rebind a grant to another principal.
@@ -224,12 +236,13 @@ const fleetVaultNesting = 4
 
 // fleetVaultImplicated lists every other worker an instruction would reach,
 // directly or through instructions it carries: artifact sources and
-// recipients, peer-call, connection-test and wake targets, and every workflow
-// step's target and inputs. They are checked together with this destination
-// before coordinator admission, so separate allowances for subsets never
-// combine. Each later destination still checks its own admission. Including a
-// requested name only narrows an allowance. Malformed parameters add nothing;
-// their handlers reject them.
+// recipients, named event share readers, a subscription's event source,
+// peer-call, connection-test and wake targets, and every workflow step's target
+// and inputs. They are checked together with this destination before
+// coordinator admission, so separate allowances for subsets never combine. Each
+// later destination still checks its own admission. Including a requested name
+// only narrows an allowance. Malformed parameters add nothing; their handlers
+// reject them.
 func (n *Node) fleetVaultImplicated(ctx context.Context, method string, params json.RawMessage) ([]string, error) {
 	names, err := fleetVaultParticipants(method, params, 0)
 	if err != nil {
@@ -305,6 +318,23 @@ func fleetVaultParticipants(method string, params json.RawMessage, depth int) ([
 		}
 		_ = json.Unmarshal(params, &q)
 		names = append(names, q.Artifact.Node)
+	case model.EventsShare:
+		// A fleet-wide share names nobody; each read checks its reader.
+		var share model.EventShare
+		if model.DecodeParams(params, &share) != nil {
+			return nil, nil
+		}
+		names = append(names, share.Readers...)
+	case model.EventsSubscribe:
+		// Actions reach no other machine. Without a named source, each one is
+		// checked when its event fires the action.
+		var sub model.EventSubscription
+		if model.DecodeParams(params, &sub) != nil {
+			return nil, nil
+		}
+		if sub.Source != model.EventSourceAny {
+			names = append(names, sub.Source)
+		}
 	}
 	return names, nil
 }

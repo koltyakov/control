@@ -24,6 +24,12 @@ import (
 const maxTrackedActivities = 2048
 const maxRecentActivities = 64
 
+// monitorActivity is the kind of a running monitor probe. It is listed while it
+// runs, but is not work that keeps the machine busy, and it leaves no history:
+// monitors.list has each monitor's outcome, and routine probes would displace
+// everything else.
+const monitorActivity = "monitor"
+
 type activityContextKey struct{}
 type activityContext struct{ owner, task string }
 
@@ -88,6 +94,9 @@ func (h *activityHandle) finish(err error) {
 			return
 		}
 		delete(h.node.activities, h.info.ID)
+		if h.info.Kind == monitorActivity {
+			return
+		}
 		a := h.snapshot()
 		a.Finished, a.Updated, a.State = time.Now().UTC(), time.Now().UTC(), "succeeded"
 		if err != nil {
@@ -146,7 +155,7 @@ func trackOperation(method string) bool {
 	}
 	// Exclude observation requests so the dashboard never monitors its own polls.
 	switch method {
-	case "diagnostics.get", "nodes.list", "nodes.select", "node.describe", "system.info", "capabilities.list", "activities.list", "activities.pool", "tasks.start", "tasks.get", "tasks.list", "tasks.page", "tasks.logs", "leases.get", "artifacts.list", "artifacts.pull", model.TaskCheckMethod:
+	case "diagnostics.get", "nodes.list", "nodes.select", "node.describe", "system.info", "capabilities.list", "activities.list", "activities.pool", "tasks.start", "tasks.get", "tasks.list", "tasks.page", "tasks.logs", "leases.get", "artifacts.list", "artifacts.pull", model.TaskCheckMethod, model.EventsRead, model.EventsShares, model.EventsSubscriptions, model.MonitorsList:
 		return false
 	default:
 		return true

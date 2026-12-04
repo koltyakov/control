@@ -43,9 +43,12 @@ type Hello struct {
 	Client           bool   `json:"client,omitempty"`
 	GatewayHeartbeat bool   `json:"gatewayHeartbeat,omitempty"`
 	RelayDrain       bool   `json:"relayDrain,omitempty"`
-	OwnerKey         []byte `json:"ownerKey,omitempty"`
-	OwnerSignature   []byte `json:"ownerSignature,omitempty"`
-	Signature        []byte `json:"signature"`
+	// EventHints asks for events.available packets. Peers set it only for a
+	// gateway that advertises eventHints; older ones cannot verify the proof.
+	EventHints     bool   `json:"eventHints,omitempty"`
+	OwnerKey       []byte `json:"ownerKey,omitempty"`
+	OwnerSignature []byte `json:"ownerSignature,omitempty"`
+	Signature      []byte `json:"signature"`
 }
 
 const maxNodeBytes = 512 << 10
@@ -61,6 +64,9 @@ func (h Hello) Message(challenge []byte) []byte {
 	}
 	if h.RelayDrain {
 		b = append(b, []byte("control-relay-drain-v1\x00")...)
+	}
+	if h.EventHints {
+		b = append(b, []byte("control-event-hints-v1\x00")...)
 	}
 	if len(h.NodeBytes) != 0 {
 		b = append(b, []byte("control-node-bytes-v1\x00")...)
@@ -119,6 +125,9 @@ type connection struct {
 	// decisions; it is quarantined from new sessions while a lock is configured.
 	lockUnenforced bool
 	probe          chan struct{} // Requests an early liveness check.
+	// eventHints records that this peer asked for other nodes' event hints.
+	eventHints      bool
+	eventHintBucket eventHintBucket // Owned by servePackets.
 }
 
 // requestProbe asks the writer to check liveness promptly. It never blocks.
@@ -579,7 +588,7 @@ func (g *Gateway) connectPeer(w http.ResponseWriter, r *http.Request, client boo
 		return
 	}
 	c := &connection{client: client, ws: ws, out: make(chan *protocol.Packet, relayQueuePackets),
-		keyID: p.KeyID, userID: p.UserID, heartbeat: hello.GatewayHeartbeat, relayDrain: hello.RelayDrain, pong: make(chan string, 1), probe: make(chan struct{}, 1), lanDiscovery: n.LANDiscovery, machineStatePush: n.MachineStatePush && !client, lockUnenforced: !client && !n.FleetVaultCheck, relay: newRelayScheduler(),
+		keyID: p.KeyID, userID: p.UserID, heartbeat: hello.GatewayHeartbeat, relayDrain: hello.RelayDrain, eventHints: hello.EventHints, pong: make(chan string, 1), probe: make(chan struct{}, 1), lanDiscovery: n.LANDiscovery, machineStatePush: n.MachineStatePush && !client, lockUnenforced: !client && !n.FleetVaultCheck, relay: newRelayScheduler(),
 		queues: &packetQueues{local: packetBudget{limit: relayQueueBytes}, global: &g.admission.packets, account: &reservation.account.packets, rejected: g.admission}}
 	if !client && n.LANDiscovery {
 		c.lanViewSession = LANViewSession(hello.Signature)
@@ -947,6 +956,12 @@ func (g *Gateway) servePackets(ctx context.Context, ws *websocket.Conn, c *conne
 		}
 		if p.Kind == "lan.report" && p.To == "" {
 			if client || !n.LANDiscovery || !g.receiveLANReport(n, c, p.Data) {
+				return
+			}
+			continue
+		}
+		if p.Kind == model.EventHintKind && p.To == "" {
+			if !g.receiveEventHint(n.ID, c, &p) {
 				return
 			}
 			continue

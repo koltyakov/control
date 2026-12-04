@@ -19,6 +19,11 @@ func (n *Node) healthSnapshot() model.NodeHealth {
 	work.Other = n.untrackedActivities
 	for _, h := range n.activities {
 		a := h.snapshot()
+		if a.Kind == monitorActivity {
+			// The gateway holds maintenance back from a machine with active work.
+			health.ActiveCount--
+			continue
+		}
 		active = append(active, a)
 		health.LastActive = later(health.LastActive, a.Started)
 		switch a.Kind {

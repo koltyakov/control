@@ -34,6 +34,9 @@ type StandaloneConfig struct {
 	// PeerOptions is construction-only and follows in-process client copies.
 	// Saved tunnel-service configuration retains the default transport settings.
 	PeerOptions []transport.Options `json:"-"`
+	// eventHint opts this session into other nodes' event hints. Only
+	// acquireEventSession sets it.
+	eventHint func(source string, hint model.EventHint)
 }
 
 type routing struct {
@@ -66,6 +69,7 @@ func (c Client) WithStandalone(ctx context.Context, cfg StandaloneConfig) Client
 	c = c.WithLifetime(ctx)
 	cfg.PeerOptions = slices.Clone(cfg.PeerOptions)
 	c.routing = &routing{ctx: ctx, cfg: cfg}
+	c.eventSessions = &eventSessions{}
 	return c
 }
 
@@ -209,7 +213,11 @@ func (r *routing) start(ctx context.Context) error {
 		RelayOnly: r.cfg.RelayOnly, ICEServers: r.cfg.ICEServers,
 		RequireDelegation: r.cfg.AccountRouting,
 		NameHints:         &nameHints{path: filepath.Join(dir, "names.json")},
+		EventHints:        r.cfg.eventHint != nil,
 	}, nil, r.cfg.PeerOptions...)
+	if r.cfg.eventHint != nil {
+		peer.SetEventHintHandler(r.cfg.eventHint)
+	}
 	peer.SetSoftware(buildinfo.Current())
 	// No listener, providers, health reporting, or update handler is installed.
 	peerCtx, peerCancel := context.WithCancel(r.ctx)
@@ -225,6 +233,9 @@ func (r *routing) start(ctx context.Context) error {
 }
 
 func (c Client) Close() error {
+	if c.eventSessions != nil {
+		c.eventSessions.close()
+	}
 	if r := c.routing; r != nil {
 		r.mu.Lock()
 		r.closed = true

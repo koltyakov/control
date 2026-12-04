@@ -212,6 +212,19 @@ control call worker exec.run '{"command":"aws","args":["sts","get-caller-identit
 
 The request and the stored task hold names only. The worker resolves each name when the command starts and masks the values in the returned text and logs. Control has no command, RPC method, or MCP tool that reads a secret's value back. A [use policy](docs/secrets.md#restrict-where-a-secret-can-be-used) can restrict a secret to named consumers and HTTP destinations. [Worker-local secrets](docs/secrets.md) describes what this does and does not protect.
 
+### React to events while you are away
+
+> When the VPN on `gatehouse` drops, have `notifier` send me a Telegram message. The bot token stays on `notifier`.
+
+A [monitor](docs/events.md#monitor-something-periodically) on one machine records an event when a state changes. A [subscription](docs/events.md#subscribe-a-worker-to-events) on another machine runs one command that you fixed in advance. Scripts can record events too:
+
+```sh
+control event emit backup.done '{"host":"db1"}'
+control event follow --type 'backup.*'
+```
+
+No orchestrator has to be online, only the gateway. An event is data, so the machine that records it cannot choose what another one runs. Shares, subscriptions and monitors stay until you remove them, also when the key that created them is revoked. See [events](docs/events.md) for the complete example and what is guaranteed.
+
 ### Watch and manage the fleet
 
 > Which machines are online, and which has the most free memory? Wake `workstation` if it's asleep.
@@ -234,7 +247,7 @@ A worker can run AI software of its own too. Its profile can name installed [AI 
 Handing a fleet to an AI agent is a real risk, so here is what Control enforces.
 
 - **Fleets are private.** The gateway scopes discovery, signalling, relay, and enrollment to the account that owns the machines.
-- **Only a logged-in client starts work.** Your CLI or MCP session, authenticated with your account key, can run work on your machines. An enrolled machine can discover its peers but cannot run commands on them by its own authority. A script or AI CLI running on a worker does not inherit yours.
+- **Only a logged-in client starts work.** Your CLI or MCP session, authenticated with your account key, can run work on your machines. An enrolled machine can discover its peers but cannot run commands on them by its own authority. A script or AI CLI running on a worker does not inherit yours. What runs without you are the [event rules](docs/events.md) you stored on a machine, each with one fixed action on that machine.
 - **Worker-to-worker work needs a grant for that exact instruction.** When one worker must act on another, your client asks the destination for a grant that names the requesting worker, the method, and the arguments. Grants expire after one hour idle. You can list and revoke them, and revoking cancels the tasks and streams admitted under them. See [authority and delegation](docs/delegation.md).
 - **Each worker can narrow its callers.** `allow` rules in the node profile restrict which methods a caller may use, including your own account client.
 - **Credentials stay on the worker.** Secrets are referenced by name, resolved at execution, and masked in returned text.
@@ -382,6 +395,7 @@ Compose tests run a gateway, three nodes, and an FFmpeg workflow over WebRTC and
 - [TCP tunnels](docs/tunnels.md), [connection tests](docs/connections.md), [fleet streaming](docs/streaming.md), [installing through a worker proxy](docs/gateway-proxy.md), [Wake-on-LAN](docs/wake.md).
 - [Streaming file uploads](docs/uploads.md), including local CLI/MCP sources and interrupted-transfer recovery.
 - [Native agent-desktop and GUI workflows](docs/desktop.md), [worker-local secrets](docs/secrets.md), [clipboard pastes](docs/clipboard.md), [runbooks](docs/runbooks.md).
+- [Events, subscriptions and monitors](docs/events.md), for work that one machine does when something happens on another.
 - [agent-browser and remote browser viewing](docs/browser.md), including manual login/2FA and browser-session cleanup.
 - [Terminology](docs/terminology.md), [architecture](docs/architecture.md), [engineering principles](docs/principles.md), [design decisions](docs/decisions.md).
 - [Testing](docs/testing.md), [examples](examples), [contributor guide](AGENTS.md).

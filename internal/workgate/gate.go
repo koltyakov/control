@@ -13,9 +13,19 @@ type Gate struct {
 	paused   bool
 	disabled bool
 	changed  chan struct{}
+	// background holds admitted work that gives way to a reservation. It is not
+	// active work: it never keeps the gate from being idle.
+	background map[*backgroundTicket]struct{}
 }
 
-func New() *Gate { return &Gate{changed: make(chan struct{})} }
+type backgroundTicket struct {
+	cancel context.CancelFunc
+	done   chan struct{}
+}
+
+func New() *Gate {
+	return &Gate{changed: make(chan struct{}), background: map[*backgroundTicket]struct{}{}}
+}
 
 // Enter waits while reserved for maintenance. An operation is not accepted until
 // it owns a ticket. Existing tickets always run to completion.
@@ -44,6 +54,55 @@ func (g *Gate) Enter(ctx context.Context) (func(), error) {
 		case <-changed:
 		}
 	}
+}
+
+// EnterBackground admits work that StopBackground may cancel. It refuses instead
+// of waiting while the gate is reserved or disabled, atomically with
+// PauseIfIdle and ReserveIfIdle. The work must use the returned context and call
+// release when it has ended.
+func (g *Gate) EnterBackground(ctx context.Context) (context.Context, func(), error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	if g.disabled {
+		return nil, nil, errors.New("machine is disabled by its fleet owner")
+	}
+	if g.paused {
+		return nil, nil, errors.New("machine is reserved for maintenance")
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	t := &backgroundTicket{cancel: cancel, done: make(chan struct{})}
+	g.background[t] = struct{}{}
+	return ctx, sync.OnceFunc(func() {
+		cancel()
+		g.mu.Lock()
+		delete(g.background, t)
+		g.mu.Unlock()
+		close(t.done)
+	}), nil
+}
+
+// StopBackground cancels the background work admitted so far and reports whether
+// all of it ended within ctx. While the gate is reserved nothing new can enter,
+// so success then means that no background work is left.
+func (g *Gate) StopBackground(ctx context.Context) bool {
+	g.mu.Lock()
+	tickets := make([]*backgroundTicket, 0, len(g.background))
+	for t := range g.background {
+		t.cancel()
+		tickets = append(tickets, t)
+	}
+	g.mu.Unlock()
+	for _, t := range tickets {
+		select {
+		case <-t.done:
+		case <-ctx.Done():
+			return false
+		}
+	}
+	return true
 }
 
 func (g *Gate) PauseIfIdle() bool {

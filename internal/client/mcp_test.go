@@ -555,7 +555,9 @@ func TestMCPUnconditionalGuidanceBudget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const instructionBudget, toolBudget = 14 << 10, 25 << 10
+	// The nine event and monitor tools account for 4 KiB of the tool budget.
+	// Their fields are described by control_guide topic events.
+	const instructionBudget, toolBudget = 14 << 10, 29 << 10
 	if n := len(session.InitializeResult().Instructions); n > instructionBudget {
 		t.Errorf("server instructions are %d bytes, budget %d", n, instructionBudget)
 	}

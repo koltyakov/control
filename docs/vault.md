@@ -75,7 +75,7 @@ To return to ordinary CLI access on Unix, stop the broker and disable its startu
 
 ### Supported actions
 
-Vault supports fleet discovery, diagnostics, worker calls and execution, tracked tasks, worker runbooks, artifact listing/export/delivery, and tunnel management. Unsupported operations fail locally. In particular, the broker does not open frontend file paths as the service account. Interactive shells, bulk file upload/download, the desktop clipboard, and gateway administration are not available through a session grant. Use the Vault MCP tool catalog for the exact set advertised to an agent.
+Vault supports fleet discovery, diagnostics, worker calls and execution, tracked tasks, worker runbooks, artifact listing/export/delivery, [events, subscriptions and monitors](events.md), and tunnel management. `event follow` is unavailable, and `event emit` needs `--node`. Unsupported operations fail locally. In particular, the broker does not open frontend file paths as the service account. Interactive shells, bulk file upload/download, the desktop clipboard, and gateway administration are not available through a session grant. Use the Vault MCP tool catalog for the exact set advertised to an agent.
 
 ## Tunnels and proxies
 

@@ -15,6 +15,20 @@ import (
 
 type workContextKey struct{}
 
+// probeStopTimeout bounds how long a maintenance reservation or a lease waits
+// for cancelled monitor probes. Killing a command normally takes milliseconds.
+// The updater reports nothing meanwhile, and its reports stay fresh for eight
+// seconds.
+const probeStopTimeout = 5 * time.Second
+
+// stopProbes cancels running monitor probes and reports whether they ended. The
+// caller has already kept new ones from starting.
+func (n *Node) stopProbes() bool {
+	ctx, cancel := context.WithTimeout(context.Background(), probeStopTimeout)
+	defer cancel()
+	return n.work.StopBackground(ctx)
+}
+
 func observational(method string) bool {
 	if method == "runbooks.list" || method == "runbooks.read" {
 		return true
@@ -23,7 +37,7 @@ func observational(method string) bool {
 		return true
 	}
 	switch method {
-	case "nodes.list", "nodes.select", "node.describe", "system.info", "capabilities.list", "activities.list", "activities.pool", "tasks.get", "tasks.list", "tasks.page", "tasks.logs", "leases.get", "artifacts.list", "access.list", upload.StatusMethod, model.TaskCheckMethod:
+	case "nodes.list", "nodes.select", "node.describe", "system.info", "capabilities.list", "activities.list", "activities.pool", "tasks.get", "tasks.list", "tasks.page", "tasks.logs", "leases.get", "artifacts.list", "access.list", upload.StatusMethod, model.TaskCheckMethod, model.EventsRead, model.EventsShares, model.EventsSubscriptions, model.MonitorsList:
 		return true
 	default:
 		return false
@@ -31,7 +45,7 @@ func observational(method string) bool {
 }
 
 func requiresAdmission(method string) bool {
-	return !observational(method) && method != "tasks.cancel" && method != model.CancelTaggedTasks && method != "leases.release" && method != "leases.renew" && method != "access.revoke"
+	return !observational(method) && method != "tasks.cancel" && method != model.CancelTaggedTasks && method != "leases.release" && method != "leases.renew" && method != "access.revoke" && method != model.EventsUnshare && method != model.EventsUnsubscribe && method != model.MonitorsRemove
 }
 
 func (n *Node) enterWork(ctx context.Context) (context.Context, func(), error) {
@@ -78,7 +92,8 @@ func (n *Node) pauseForUpdate() bool {
 		n.work.Resume()
 		return false
 	}
-	if n.updateBusy() {
+	// Probes give way, but only to a reservation that nothing else prevents.
+	if n.updateBusy() || !n.stopProbes() {
 		n.managedProxy.unfence()
 		n.work.Resume()
 		return false

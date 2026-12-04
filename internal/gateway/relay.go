@@ -28,6 +28,11 @@ type counters struct {
 	relayOverflows  atomic.Int64
 	relayDropped    atomic.Int64
 	lastOverflowLog atomic.Int64
+	// Event hints accepted from nodes, refused by a node's rate, and lost to
+	// one destination's queue.
+	eventHints            atomic.Int64
+	eventHintsRateDropped atomic.Int64
+	eventHintsDropped     atomic.Int64
 }
 
 // GatewayMetrics is the superuser diagnostic snapshot.
@@ -56,6 +61,13 @@ type GatewayMetrics struct {
 	RelayOverflows int64 `json:"relayOverflows"`
 	// RelayDropped counts signaling packets dropped for a full destination queue.
 	RelayDropped int64 `json:"relayDropped"`
+	// EventHints counts hints accepted from nodes for fan-out.
+	EventHints int64 `json:"eventHints"`
+	// EventHintsRateDropped counts hints over their source connection's rate.
+	EventHintsRateDropped int64 `json:"eventHintsRateDropped"`
+	// EventHintsDropped counts deliveries lost to a full or closed destination
+	// queue. The destination's gateway connection stays open.
+	EventHintsDropped int64 `json:"eventHintsDropped"`
 }
 
 func (g *Gateway) metricsHandler(w http.ResponseWriter, r *http.Request) {
@@ -82,6 +94,8 @@ func (g *Gateway) metricsSnapshot() GatewayMetrics {
 		AuthFailures: g.counters.authFailures.Load(), RelayPackets: g.counters.relayPackets.Load(),
 		RelayBytes: g.counters.relayBytes.Load(), RelayOverflows: g.counters.relayOverflows.Load(),
 		RelayDropped: g.counters.relayDropped.Load(),
+		EventHints:   g.counters.eventHints.Load(), EventHintsRateDropped: g.counters.eventHintsRateDropped.Load(),
+		EventHintsDropped: g.counters.eventHintsDropped.Load(),
 	}
 	a := g.admission
 	a.mu.Lock()

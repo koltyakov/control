@@ -32,7 +32,10 @@ type fakeFleetVault struct {
 	// the stable principal returned for it.
 	issuer, key, owner string
 	allowances         [][]string
-	workerDiscovery    bool
+	// unlocked models a gateway that decides requests but has no lock enabled.
+	// Like the real one it then allows everything, and otherwise nothing without
+	// both a current key and its owner.
+	unlocked bool
 	// denyStable models the issuer losing access after a grant was issued.
 	denyStable bool
 }
@@ -52,12 +55,10 @@ func (v *fakeFleetVault) install(n *Node) {
 			return model.FleetVaultDecision{}, v.fail
 		}
 		switch {
-		case q.Issuer == "" && q.KeyID == "":
-			return model.FleetVaultDecision{Allowed: v.workerDiscovery}, nil
 		case q.Issuer != "" && q.Issuer != v.issuer, q.Issuer == "" && (v.denyStable || q.KeyID != v.key || q.OwnerID != v.owner):
-			return model.FleetVaultDecision{}, nil
+			return model.FleetVaultDecision{Allowed: v.unlocked}, nil
 		}
-		decision := model.FleetVaultDecision{KeyID: v.key, OwnerID: v.owner}
+		decision := model.FleetVaultDecision{Allowed: v.unlocked, KeyID: v.key, OwnerID: v.owner}
 		for _, allowed := range v.allowances {
 			covered := true
 			for _, id := range q.MachineIDs {
@@ -465,7 +466,7 @@ func TestFleetVaultWorkerDiscoveryHasNoIssuer(t *testing.T) {
 	if len(requests) != 1 || requests[0].Issuer != "" || requests[0].KeyID != "" || !slices.Equal(requests[0].MachineIDs, sortedIDs(f.first, f.second)) {
 		t.Fatal("worker discovery check", requests)
 	}
-	f.vault.set(func(v *fakeFleetVault) { v.workerDiscovery = true })
+	f.vault.set(func(v *fakeFleetVault) { v.unlocked = true })
 	if err := f.first.Call(f.ctx, "second", "node.describe", nil, &described); err != nil {
 		t.Fatal(err)
 	}

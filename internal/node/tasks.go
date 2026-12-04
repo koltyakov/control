@@ -206,11 +206,25 @@ func (n *Node) submittedLocked(id, owner, digest string) (taskPayload, bool, err
 	return taskPayload{}, false, nil
 }
 
+// temporaryRefusal marks a refused submission that recorded nothing and can
+// succeed unchanged once this node's own state allows it. Standing rules, which
+// have no caller to report a refusal to, submit the same task again later.
+type temporaryRefusal struct{ error }
+
+func (e temporaryRefusal) Unwrap() error { return e.error }
+
+const maxUnfinishedTasks = 256
+
+var (
+	errNodeNotRunning error = temporaryRefusal{errors.New("node is not running")}
+	errNodeLeased     error = temporaryRefusal{errors.New("node has an exclusive lease; provide the current owner's unexpired leaseId")}
+)
+
 func (n *Node) startTaskContext(parent context.Context, owner string, spec model.TaskSpec) (model.Task, error) {
 	status := "rejected"
 	defer func() { recordSubmission(parent, spec.ID, status) }()
 	if n.ctx == nil {
-		return model.Task{}, errors.New("node is not running")
+		return model.Task{}, errNodeNotRunning
 	}
 	finishAuthority := func() {}
 	retainAuthority := false
@@ -321,7 +335,7 @@ func (n *Node) startTaskContext(parent context.Context, owner string, spec model
 	stopNode()
 	stopAdmission()
 	if err != nil {
-		return model.Task{}, err
+		return model.Task{}, temporaryRefusal{err}
 	}
 	accepted := false
 	defer func() {
@@ -332,23 +346,23 @@ func (n *Node) startTaskContext(parent context.Context, owner string, spec model
 	if err := n.lockLeaseSettled(parent); err != nil {
 		return model.Task{}, err
 	}
-	if n.lease != nil && (time.Now().Before(n.lease.Expires) || n.leaseBusy()) {
+	if n.leasedLocked() {
 		if spec.LeaseID != n.lease.ID || owner != n.lease.Owner || time.Now().After(n.lease.Expires) {
 			n.mu.Unlock()
-			return model.Task{}, errors.New("node has an exclusive lease; provide the current owner's unexpired leaseId")
+			return model.Task{}, errNodeLeased
 		}
 	} else if spec.LeaseID != "" {
 		n.mu.Unlock()
 		return model.Task{}, errors.New("lease expired or does not exist")
 	}
 	// Reservations count toward the queue bound while their records are written.
-	if len(n.cancels)+len(n.accepting) > 256 {
+	if len(n.cancels)+len(n.accepting) > maxUnfinishedTasks {
 		n.mu.Unlock()
-		return model.Task{}, errors.New("node task queue is full")
+		return model.Task{}, temporaryRefusal{errors.New("node task queue is full")}
 	}
 	if n.ctx == nil || n.ctx.Err() != nil {
 		n.mu.Unlock()
-		return model.Task{}, errors.New("node is not running")
+		return model.Task{}, errNodeNotRunning
 	}
 	n.mu.Unlock()
 	now := time.Now().UTC()
@@ -359,22 +373,21 @@ func (n *Node) startTaskContext(parent context.Context, owner string, spec model
 	task := &model.Task{ID: spec.ID, Owner: owner, Spec: spec, State: "queued", Phase: phase, Created: now, Updated: now}
 	// The record is durable before acceptance is visible or acknowledged. The
 	// reservation keeps duplicate submissions and lease changes ordered.
-	if err := store.Write(n.taskPath(task.ID), task); err != nil {
-		// A failed directory sync can leave the renamed record visible.
-		// Acceptance was not acknowledged, so a restart must not recover it
-		// as an interrupted task or block resubmission of its ID.
-		_ = os.Remove(n.taskPath(task.ID))
+	settled, err := n.storeAcceptedTask(parent, task)
+	if err != nil {
 		return model.Task{}, err
 	}
+	defer settled()
 	n.mu.Lock()
-	defer n.mu.Unlock()
 	// Close marks the node closed under n.mu before waiting for owned work, so
 	// this check also orders the WaitGroup increment below before that wait.
 	if n.closed || n.ctx.Err() != nil {
+		n.mu.Unlock()
 		// Acceptance was never acknowledged; do not leave a record to recover.
 		_ = os.Remove(n.taskPath(task.ID))
-		return model.Task{}, errors.New("node is not running")
+		return model.Task{}, errNodeNotRunning
 	}
+	defer n.mu.Unlock()
 	n.tasks[task.ID] = task
 	notifier := newTaskNotifier()
 	n.notifiers[task.ID] = notifier
@@ -383,11 +396,15 @@ func (n *Node) startTaskContext(parent context.Context, owner string, spec model
 	var stopAuthority func() bool
 	if a, ok := parent.Value(authorityContextKey{}).(authority); ok {
 		ctx = context.WithValue(ctx, authorityContextKey{}, a)
+		lifetime := a.lifetime
 		if a.grant != nil {
+			lifetime = a.grant.ctx
+		}
+		if lifetime != nil {
 			// Do not take delegationMu while holding the task mutex. Admission and
 			// cancellation are serialized by the grant lifetime, not peer EOF.
-			stopAuthority = context.AfterFunc(a.grant.ctx, cancel)
-			if a.grant.ctx.Err() != nil {
+			stopAuthority = context.AfterFunc(lifetime, cancel)
+			if lifetime.Err() != nil {
 				cancel()
 			}
 		}
@@ -409,6 +426,40 @@ func (n *Node) startTaskContext(parent context.Context, owner string, spec model
 		n.runTask(ctx, task.ID, notifier)
 	}()
 	return cloneTask(task), nil
+}
+
+// storeAcceptedTask makes a new task's record durable. A standing rule decides
+// after everything slow, before the record has its name, so a refused task never
+// existed for a restart to recover. settled ends the rule's wait for acceptance.
+func (n *Node) storeAcceptedTask(ctx context.Context, task *model.Task) (settled func(), err error) {
+	data, err := json.Marshal(task)
+	if err != nil {
+		return nil, err
+	}
+	path := n.taskPath(task.ID)
+	temporary, err := writeTemporary(path, data)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = os.Remove(temporary) }()
+	settled = func() {}
+	if a, ok := ctx.Value(authorityContextKey{}).(authority); ok && a.accept != nil {
+		if settled, err = a.accept(); err != nil {
+			return nil, err
+		}
+	}
+	if err = renameFile(temporary, path); err == nil {
+		err = syncDirectory(filepath.Dir(path))
+	}
+	if err != nil {
+		// A failed directory sync can leave the renamed record visible.
+		// Acceptance was not acknowledged, so a restart must not recover it
+		// as an interrupted task or block resubmission of its ID.
+		_ = os.Remove(path)
+		settled()
+		return nil, err
+	}
+	return settled, nil
 }
 
 // updateTask writes a changed copy of a task outside n.mu, then publishes it.

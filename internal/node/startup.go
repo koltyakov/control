@@ -80,6 +80,11 @@ func (n *Node) reserveStartupChange() error {
 		n.work.Resume()
 		return errors.New("the machine has a lease or pending work; wait until idle")
 	}
+	if !n.stopProbes() {
+		n.managedProxy.unfence()
+		n.work.Resume()
+		return errors.New("a monitor probe has not ended yet; try again")
+	}
 	n.mu.Lock()
 	n.startupChanging = true
 	n.mu.Unlock()

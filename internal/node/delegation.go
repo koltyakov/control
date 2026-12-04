@@ -29,6 +29,80 @@ type delegationState struct {
 	used         bool
 	// vault is the receiver-owned fleet vault principal and machine set.
 	vault *fleetVaultBinding
+	node  *Node // Set with the grant's admission.
+}
+
+// authorityEnded reports why a request may no longer change anything, by the
+// same test of its grant that admits a request.
+func authorityEnded(ctx context.Context) error {
+	a, _ := ctx.Value(authorityContextKey{}).(authority)
+	if a.grant == nil {
+		return requestEnded(ctx)
+	}
+	a.grant.node.delegationMu.Lock()
+	defer a.grant.node.delegationMu.Unlock()
+	return a.grant.node.authorityEndedLocked(ctx, a.grant)
+}
+
+func requestEnded(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return model.OperationError(err, model.OutcomeNotAccepted)
+	}
+	return nil
+}
+
+// Caller holds delegationMu.
+func (n *Node) authorityEndedLocked(ctx context.Context, s *delegationState) error {
+	if err := requestEnded(ctx); err != nil {
+		return err
+	}
+	if !n.delegationLiveLocked(s, time.Now()) {
+		return &model.RPCError{Code: model.EventNotAuthorized, Outcome: model.OutcomeNotAccepted, Message: "delegation was revoked or expired"}
+	}
+	return nil
+}
+
+// delegationPublication is a step in progress whose effect outlives its grant.
+type delegationPublication struct {
+	owner string
+	done  chan struct{}
+}
+
+// beginPublication admits one step whose effect outlives the request's grant.
+// Steps of one grant exclude each other, and whether the request and the grant
+// still have authority is decided after the wait, together with the admission. A
+// revocation of the grant returns only after end. Other grants are not affected,
+// however long the step takes.
+func beginPublication(ctx context.Context) (end func(), err error) {
+	a, _ := ctx.Value(authorityContextKey{}).(authority)
+	if a.grant == nil {
+		return func() {}, requestEnded(ctx)
+	}
+	n, id := a.grant.node, a.grant.grant.ID
+	for {
+		n.delegationMu.Lock()
+		err := n.authorityEndedLocked(ctx, a.grant)
+		other := n.publications[id]
+		if err == nil && other == nil {
+			p := &delegationPublication{owner: a.grant.grant.Owner, done: make(chan struct{})}
+			n.publications[id] = p
+			n.delegationMu.Unlock()
+			return func() {
+				n.delegationMu.Lock()
+				delete(n.publications, id)
+				n.delegationMu.Unlock()
+				close(p.done)
+			}, nil
+		}
+		n.delegationMu.Unlock()
+		if err != nil {
+			return nil, err
+		}
+		select {
+		case <-other.done:
+		case <-ctx.Done():
+		}
+	}
 }
 
 type authorityContextKey struct{}
@@ -38,7 +112,17 @@ type authority struct {
 	// vault is a direct account client's checked principal. Delegated
 	// authority uses grant.vault instead.
 	vault *fleetVaultBinding
+	// lifetime ends when a standing rule, such as an event subscription, is
+	// removed. Tasks the rule started are then cancelled, as a revoked grant's
+	// tasks are. It is nil for requests that have a caller.
+	lifetime context.Context
+	// accept decides for a standing rule whether a task may still be accepted,
+	// directly before its record is stored. The rule then waits with every
+	// change until settled is called.
+	accept func() (settled func(), err error)
 }
+
+var errDelegationUsed = errors.New("delegated instruction has already been used; reconcile its effects before requesting new work")
 
 func discoveryMethod(method string) bool {
 	switch method {
@@ -57,7 +141,13 @@ func (n *Node) executionOwner(ctx context.Context, caller string) string {
 
 // acceptAuthority runs before every streaming and JSON handler. Grants never
 // bypass fleet membership and are not installed as ambient worker permissions.
-func (n *Node) acceptAuthority(ctx context.Context, caller string, request model.Request) (context.Context, func(), error) {
+func (n *Node) acceptAuthority(ctx context.Context, caller string, request model.Request) (_ context.Context, _ func(), err error) {
+	defer func() {
+		// A used grant says nothing about the request that used it.
+		if !errors.Is(err, errDelegationUsed) {
+			err = eventMethodRefusal(request.Method, model.EventNotAuthorized, err)
+		}
+	}()
 	ctx = model.WithDelegations(ctx, request.Delegations)
 	// Fleet vault decisions are shared only by checks within this admission.
 	ctx = withFleetVaultMemo(ctx)
@@ -85,6 +175,16 @@ func (n *Node) acceptAuthority(ctx context.Context, caller string, request model
 		peer, err := n.Peer.Lookup(ctx, caller)
 		if err != nil {
 			return ctx, nil, err
+		}
+		if request.Method == model.EventsRead && eventReader(caller, peer) {
+			// The only non-discovery method admitted without execution authority
+			// or a grant. No authority enters the context, so dispatch limits the
+			// read to types shared with this worker. Shares answer for it under a
+			// fleet lock as well. The read itself decides again.
+			if _, err := n.sharedEventAccess(ctx, caller); err != nil {
+				return ctx, nil, err
+			}
+			return ctx, func() {}, nil
 		}
 		if !peer.ExecutionAuthority {
 			return ctx, nil, errors.New("peer execution requires an account-authenticated orchestrator or an instruction-bound delegation")
@@ -153,7 +253,7 @@ func (n *Node) acceptAuthority(ctx context.Context, caller string, request model
 	if s.grant.Method != "tasks.start" && s.grant.Method != "artifacts.open" {
 		if s.used {
 			n.delegationMu.Unlock()
-			return ctx, nil, errors.New("delegated instruction has already been used; reconcile its effects before requesting new work")
+			return ctx, nil, errDelegationUsed
 		}
 		s.used = true
 	}
@@ -288,6 +388,15 @@ func (n *Node) delegationMethod(ctx context.Context, caller, method string, para
 			if err := n.authorizeTaskCheckGrant(ctx, caller, q.Params); err != nil {
 				return nil, err
 			}
+		} else if q.Method == model.EventsSubscribe || q.Method == model.MonitorsSet {
+			// The rule runs its capability later, so the grant confers it.
+			capability, err := standingCapability(q.Method, q.Params)
+			if err != nil {
+				return nil, err
+			}
+			if err := n.authorize(ctx, caller, capability); err != nil {
+				return nil, err
+			}
 		}
 		if !json.Valid(q.Params) || len(q.InputsFrom) > 100 || len(q.DeliverTo) > 100 {
 			return nil, errors.New("invalid delegation parameters or limits")
@@ -347,9 +456,9 @@ func (n *Node) delegationMethod(ctx context.Context, caller, method string, para
 		}
 		return q, nil
 	}
-	n.delegationMu.Lock()
-	defer n.delegationMu.Unlock()
 	if method == "access.list" {
+		n.delegationMu.Lock()
+		defer n.delegationMu.Unlock()
 		grants := []model.Delegation{}
 		for _, s := range n.delegations {
 			if s.grant.Owner == a.owner && n.delegationLiveLocked(s, time.Now()) {
@@ -370,14 +479,33 @@ func (n *Node) delegationMethod(ctx context.Context, caller, method string, para
 	if err := json.Unmarshal(params, &q); err != nil {
 		return nil, err
 	}
-	s := n.delegations[q.ID]
-	if s != nil && s.grant.Owner != a.owner {
-		return nil, errors.New("delegation belongs to another orchestrator")
-	}
-	if s != nil {
-		n.removeDelegationLocked(q.ID)
+	if err := n.revokeDelegation(ctx, a.owner, q.ID); err != nil {
+		return nil, err
 	}
 	return map[string]bool{"revoked": true}, nil
+}
+
+// revokeDelegation ends a grant and waits for what it is publishing, also when it
+// is repeated or the grant has expired meanwhile.
+func (n *Node) revokeDelegation(ctx context.Context, owner, id string) error {
+	n.delegationMu.Lock()
+	s, publication := n.delegations[id], n.publications[id]
+	if s != nil && s.grant.Owner != owner {
+		n.delegationMu.Unlock()
+		return errors.New("delegation belongs to another orchestrator")
+	}
+	n.removeDelegationLocked(id)
+	n.delegationMu.Unlock()
+	if publication == nil || publication.owner != owner {
+		return nil
+	}
+	select {
+	case <-publication.done:
+		return nil
+	case <-ctx.Done():
+		return &model.RPCError{Code: "operation_failed", Outcome: "unknown", Cause: ctx.Err(),
+			Message: "the delegation is revoked, but a change it made before is still being stored; repeat the request to wait for it"}
+	}
 }
 
 // All instruction, task and artifact access records share these bounds. Scan the
@@ -405,6 +533,7 @@ func (n *Node) addDelegation(s *delegationState) error {
 		s.cancel()
 		return errors.New("delegation ID already exists")
 	}
+	s.node = n
 	n.delegations[s.grant.ID] = s
 	select {
 	case n.delegationWake <- struct{}{}:

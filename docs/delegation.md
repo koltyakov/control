@@ -6,7 +6,7 @@ Fleet membership permits discovery, not execution. An account-authenticated CLI 
 
 The gateway assigns `executionAuthority` to live client sessions authenticated with an account key, an execution-only orchestrator key, or the superuser for its legacy fleet. Machines cannot claim it through enrollment metadata or labels. The destination checks this authority before dispatch, on both WebRTC and relay, including existing sessions and streaming methods. Its `allow` rules still restrict account clients. `@orchestrator` in `allow` selects account-authenticated clients; full stable owner IDs allow narrower restrictions.
 
-Worker discovery covers `nodes.list`, `nodes.select`, `node.describe`, and `capabilities.list`. `mcp.discover` requires execution authority or an exact instruction grant, including when listing server names. Selecting an MCP server can start its configured subprocess or connect to its URL as the node's OS user.
+Worker discovery covers `nodes.list`, `nodes.select`, `node.describe`, and `capabilities.list`. Apart from discovery, a worker can read only [events that an owner shared with it](#standing-authority-for-events). `mcp.discover` requires execution authority or an exact instruction grant, including when listing server names. Selecting an MCP server can start its configured subprocess or connect to its URL as the node's OS user.
 
 `runbooks.list` and `runbooks.read` also require execution authority or an exact instruction grant plus method permission. A raw `node.describe` advertises their protocol without contents. Client descriptions enrich it using a separate authorized read; discovery-only callers do not gain access to worker application-data instructions. Runbook text is untrusted data, not a grant or approval for its actions. See [runbooks](runbooks.md).
 
@@ -64,6 +64,43 @@ Every destination owns its grant records. A grant expires after one hour without
 Synchronous instructions are single-use, so a worker cannot replay a command during that hour. Task grants permit idempotent submission and owner-scoped status, logs, and cancellation for one explicit task ID. Artifact downloads permit offset-based resumption. Artifact tokens and their backing access IDs share the separately requested absolute TTL in addition to the idle access check. Direct use of an access ID, omission of the token, and ongoing traffic cannot extend that deadline; it cancels admitted transfers. `access.list` reports the earlier idle or absolute expiry.
 
 At most 4,096 grants are retained per destination. `maxDelegationsPerOwner` defaults to 1,024 and accepts 1..4096; zero selects the default. Instruction, task and artifact-access grants share both limits. Admission reclaims expired records, but never evicts live authority to make room. Owners can still list and revoke their grants at capacity. These are count limits, not memory quotas or a guarantee of capacity for every owner. Records are in memory and disappear on node restart. Unfinished tasks retain the existing interrupted-on-restart behavior; restart never restores a grant or replays a command. Accepted tasks can outlive the submitting client disconnecting.
+
+## Standing authority for events
+
+Instruction grants cover work that an orchestrator starts. Reacting to an [event](events.md) happens later, possibly while no orchestrator is online. The gateway does have to be reachable, apart from [an hour of grace and rules made through the local API](events.md#when-the-gateway-is-unreachable). Three kinds of records on the destination permit that and nothing more:
+
+| Record | Permits |
+| --- | --- |
+| Share on the source | Named workers, or the whole fleet, to call `events.read` for certain event types. This also works when `allow` is an empty map |
+| Subscription on the consumer | That node itself to start one exact action, on itself, for matching events |
+| Monitor on a node | That node itself to run one exact probe periodically and record an event when its state changes |
+
+They give a worker no way to execute anything on another worker. A task started by a subscription has the rule's owner and no grant, so `peers.call` and other work on remote nodes stay refused to it.
+
+| | Instruction grant | Standing record |
+| --- | --- | --- |
+| Created by | The client, for one instruction it is about to send | An owner, explicitly |
+| Lifetime | One hour idle, lost on restart | Until removed or an optional `expires`, through restarts and updates |
+| Stored | In memory | In `<dataDir>/events/` |
+| Ended by | `access.revoke` from its owner | `events.unshare`, `events.unsubscribe` or `monitors.remove` from any permitted account client |
+| Listed by | `access.list`, for its owner | `events.shares`, `events.subscriptions` and `monitors.list`, for any permitted account client |
+
+Creating one needs execution authority or an exact grant, or the node's local API, plus `allow` permission for the method. Subscriptions and monitors also need permission for the capability they run. A grant that is revoked after the record was stored does not take the record back. A revocation waits for a record that is being stored under that grant. Once it has returned, no further one takes effect. Pausing or removing a record under a grant that has ended is refused as well.
+
+Each record remembers the access key and owner of the account client that last wrote its definition. While a [fleet lock](console.md#lock-worker-access) is enforced, an allowance of that key has to cover the machines involved at every shared read, action and probe. The destination asks the gateway for every shared read. For a subscription or monitor it uses an allowance for 10 seconds before it asks again. If the gateway does not answer, shared reads are refused, while a subscription or monitor can go on for up to an hour after it was last allowed. A withdrawn allowance therefore reaches these rules within 10 seconds, or within that hour on a node that has lost its gateway. A worker that reads shared events presents no key of its own. Records made through a node's local API have no key. Under a lock, such a share grants nothing, while a subscription or monitor still acts on its own node. See [the fleet lock](events.md#the-fleet-lock).
+
+Revoking or removing an access key does not remove the records created with it. While a lock is enforced, a revoked key fails those checks as soon as the gateway answers one. Without a lock nothing stops them, and tasks and probes continue under their stable owner. After a key was exposed, [list the records on every machine](events.md#standing-records-outlive-their-creator) and remove the ones you do not recognize:
+
+```sh
+control event shares NODE
+control event subscriptions NODE
+control monitor list NODE
+control event unshare NODE ID
+control event unsubscribe NODE ID
+control monitor remove NODE ID
+```
+
+Removing a subscription also cancels its queued and running tasks, as revoking a grant does. See [D210](decisions.md#d210-events-as-data-pulled-by-their-consumers).
 
 ## Upload authority
 

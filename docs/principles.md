@@ -18,6 +18,8 @@ Providers operate on the destination machine and use its installed software, fil
 
 The gateway handles enrollment, discovery, signaling, relaying, and administrative software distribution. Scheduling, AI reasoning, and application execution belong outside it. New integrations should fit the provider contract without changing the gateway.
 
+The gateway carries no event content. It may tell a fleet that a node has new [events](events.md), but it never sees, stores or selects them. A lost notice can delay a reader and must not cost an event that the source still retains, or a connection.
+
 ## Direct and relayed operations have the same meaning
 
 Use outbound connections so private-network nodes remain reachable without inbound SSH. Prefer direct peer sessions when they can be established and retain a relay path for restricted networks.
@@ -30,7 +32,7 @@ Apply the fleet lock at worker admission, including on previously established tr
 
 Persist a task before acknowledging acceptance. Keep its ID, owner, specification, state, logs, and result available for reconciliation after a caller disconnects.
 
-Idempotent submission prevents duplicate task creation. It does not guarantee exactly-once effects in arbitrary programs or external APIs. Interrupted work needs an explicit recovery decision. Durable tasks and synchronous calls have different cancellation lifetimes; preserve that distinction.
+Idempotent submission prevents duplicate task creation. It does not guarantee exactly-once effects in arbitrary programs or external APIs. Interrupted work needs an explicit recovery decision. A task started for an event follows the same rules: its ID derives from the occurrence, and it is never retried. Durable tasks and synchronous calls have different cancellation lifetimes; preserve that distinction.
 
 For workflows with placement selectors, a retry must match the request the orchestrator made before placement. Keep the original machine choices on a matching retry. Reading an existing task must not grant a worker fresh authority to run its recorded steps.
 
@@ -49,6 +51,8 @@ Each user owns a separate fleet. Derive ownership from authenticated credentials
 Authenticate peers and enforce access on the node that owns the requested capability or artifact. Preserve owner-scoped task access and recipient-bound artifact grants.
 
 Fleet membership and a worker's local API credential permit discovery, not independent peer execution. Bind delegation to the orchestrator owner, destination, authenticated worker, and requested instruction. Do not install ambient worker permissions. Check expiry and revocation on existing sessions as well as new connections; cancellation must cover admitted tasks and streams. See [delegation](delegation.md).
+
+An event is data. Nothing in it may choose or change what a receiver runs, and receiving one authorizes nothing. Standing authority is explicit and narrow. An owner creates it on the machine where it applies, for one kind of read or one exact local action. It is durable, so it must be listable and removable by every permitted account client, and every use must be covered by a current check. Only a rule that acts on its own node may use a decision again for a few seconds, or go on without an answer from the gateway for a short fixed time after the gateway itself last allowed it, and never after a refusal. A standing rule must not start work on another machine. See [standing authority](delegation.md#standing-authority-for-events).
 
 Preserve the same instruction checks when coordinated work targets its own node. Enforce an artifact token's absolute expiry on its backing access record and active transfers. Methods that can start configured processes or open application sessions require execution authority, even when named discovery.
 
@@ -69,6 +73,8 @@ Bound queues, message sizes, retained output, and execution concurrency. Use can
 Gateway resource bounds must apply across destinations and authenticated accounts, not only to individual queues. Reserve capacity before publication, release it on failure and shutdown, account for signaling as well as bulk bytes, and retain control headroom. Resource admission does not confer authority or permit weakening durability, identity checks, or application retry rules.
 
 The component that creates a connection, goroutine, subprocess, or temporary file must define how it terminates. Node shutdown should wait for owned work to stop before releasing its state directory. Lease expiry must not allow a new owner to overlap a still-running leased task.
+
+Work that a node starts by itself, such as a monitor probe, yields to a lease and a maintenance reservation. They cancel it and wait no longer than a short fixed bound for its end, and being cancelled must not look like a result. It does not yield to tasks: it shares their execution capacity, so keep its number and duration bounded.
 
 One-shot command completion must clean up ordinary descendants before releasing execution admission. Establish process ownership before starting the requested program, preserve its exit status separately from helper cleanup, and never kill a reused process identity. Explicit application-daemon and persistent MCP lifecycles remain separate. Cleanup does not turn unrestricted execution into a sandbox.
 

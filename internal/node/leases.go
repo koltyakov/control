@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
@@ -84,6 +85,35 @@ func (n *Node) reserveLeaseSensitiveStream(ctx context.Context) (func(), error) 
 	}), nil
 }
 
+// enterBackground admits work that this node starts by itself and that gives way
+// to maintenance and to a lease. Holding the ticket before looking at the lease
+// orders the two: acquiring one either finds the ticket, cancels it and waits for
+// its release, or has already made this check wait or refuse.
+func (n *Node) enterBackground(ctx context.Context) (context.Context, func(), error) {
+	ctx, release, err := n.work.EnterBackground(ctx)
+	if err != nil {
+		return nil, nil, fmt.Errorf("this node is not accepting work: %w", err)
+	}
+	if err := n.lockLeaseSettled(ctx); err != nil {
+		release()
+		return nil, nil, errGaveWay
+	}
+	leased := n.leasedLocked()
+	n.mu.Unlock()
+	if leased {
+		release()
+		return nil, nil, errors.New("node is leased")
+	}
+	return ctx, release, nil
+}
+
+// leasedLocked reports whether only work of the lease may start. Caller holds mu.
+func (n *Node) leasedLocked() bool {
+	return n.lease != nil && (time.Now().Before(n.lease.Expires) || n.leaseBusy())
+}
+
+var errGaveWay = errors.New("gave way to maintenance or a lease")
+
 func (n *Node) leaseMethod(owner, method string, args json.RawMessage) (any, error) {
 	var q struct {
 		ID         string `json:"id"`
@@ -132,7 +162,7 @@ func (n *Node) leaseMethod(owner, method string, args json.RawMessage) (any, err
 		if len(n.cancels) != 0 || len(n.accepting) != 0 {
 			return nil, errors.New("node has active tasks")
 		}
-		next = &model.Lease{ID: identity.NewID(), Owner: owner, Expires: time.Now().Add(time.Duration(q.TTLSeconds) * time.Second).UTC()}
+		next = &model.Lease{ID: identity.NewID(), Owner: owner}
 	case "leases.renew", "leases.release":
 		if n.lease == nil || n.lease.ID != q.ID || n.lease.Owner != owner {
 			return nil, errors.New("lease not found or owned by another caller")
@@ -152,6 +182,19 @@ func (n *Node) leaseMethod(owner, method string, args json.RawMessage) (any, err
 	n.leasePending, n.leaseSettled = true, settled
 	n.mu.Unlock()
 	muHeld = false
+	if method == "leases.acquire" {
+		if !n.stopProbes() {
+			// The pending lease keeps new probes waiting, like other invocations.
+			// Publishing it now would let the one still ending overlap its work.
+			n.mu.Lock()
+			muHeld = true
+			n.leasePending = false
+			close(settled)
+			return nil, errors.New("node has active invocations: a monitor probe has not ended yet")
+		}
+		// Waiting for probes must not use up the lease.
+		next.Expires = time.Now().Add(time.Duration(q.TTLSeconds) * time.Second).UTC()
+	}
 	writeErr := store.Write(filepath.Join(n.Config.DataDir, "lease.json"), next)
 	n.mu.Lock()
 	muHeld = true

@@ -37,6 +37,9 @@ type Config struct {
 	// NameHints optionally remembers routing-name identities across short-lived
 	// clients so a name lookup can read one gateway record, not the directory.
 	NameHints NameHints
+	// EventHints makes a client receive other nodes' event hints when the
+	// gateway supports them. Nodes always receive them.
+	EventHints bool
 }
 
 // NameHints suggests the stable identity last seen for a routing name. A hint
@@ -93,6 +96,7 @@ type Peer struct {
 	priorityWrites   chan *gatewayWrite
 	reconnectWake    chan struct{}
 	gatewayConnected chan struct{}
+	eventsConnected  chan struct{}
 	links            map[string]*link
 	// linkIndex mirrors links, under mu for writes, so relay data packets
 	// find their link without taking mu.
@@ -137,7 +141,12 @@ type Peer struct {
 	proxyManagement          func([]byte)
 	proxySlots               chan struct{}
 	// controlSlots bound concurrent wake and startup handlers.
-	controlSlots      chan struct{}
+	controlSlots chan struct{}
+	// eventHint handles other nodes' hints in slots of its own, so a busy
+	// fleet cannot displace gateway management requests.
+	eventHint         func(string, model.EventHint)
+	eventHintSlots    chan struct{}
+	eventHints        atomic.Bool // The authenticated gateway advertised support.
 	secretSlots       chan struct{}
 	nodeHealth        bool
 	telemetryLiveness atomic.Bool
@@ -168,10 +177,10 @@ func New(cfg Config, handler func(string, net.Conn), options ...Options) *Peer {
 	p := &Peer{
 		cfg: cfg, handler: handler, log: slog.Default(),
 		writes: make(chan *gatewayWrite, 64), priorityWrites: make(chan *gatewayWrite, 32),
-		reconnectWake: make(chan struct{}, 1), gatewayConnected: make(chan struct{}, 1), machineStateWake: make(chan struct{}, 1),
+		reconnectWake: make(chan struct{}, 1), gatewayConnected: make(chan struct{}, 1), eventsConnected: make(chan struct{}, 1), machineStateWake: make(chan struct{}, 1),
 		lanSlots: make(chan struct{}, 4), lanInbound: map[string]time.Time{},
 		secretSlots: make(chan struct{}, 1),
-		proxySlots:  make(chan struct{}, 1), controlSlots: make(chan struct{}, 8),
+		proxySlots:  make(chan struct{}, 1), controlSlots: make(chan struct{}, 8), eventHintSlots: make(chan struct{}, 8),
 		links: map[string]*link{}, sessions: map[sessionKey]*peerSession{},
 		allSessions: map[string]*peerSession{}, pending: map[sessionKey]*sessionDial{},
 		incomingSetups: map[string]*incomingSetup{}, resolved: map[string]string{},
@@ -244,7 +253,12 @@ func (p *Peer) SetProxyEndpoints(endpoints []model.ProxyEndpoint) {
 	p.mu.Unlock()
 }
 
+// SendControl sends a node's report or reply to the gateway. Event hints need
+// the gateway support check in AnnounceEvents, so it refuses their kind.
 func (p *Peer) SendControl(ctx context.Context, kind string, data []byte) error {
+	if kind == model.EventHintKind {
+		return errors.New("event hints must be sent with AnnounceEvents")
+	}
 	return p.send(ctx, &protocol.Packet{Kind: kind, Data: data})
 }
 

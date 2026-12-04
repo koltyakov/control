@@ -316,10 +316,12 @@ func (n *Node) httpRequest(ctx context.Context, args json.RawMessage, e Executio
 	}
 	resp, err := httpClient.Do(req)
 	if err != nil {
+		reportHTTPOutcome(ctx, 0, err)
 		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	b, err := io.ReadAll(io.LimitReader(resp.Body, (2<<20)+1))
+	reportHTTPOutcome(ctx, resp.StatusCode, err)
 	if err != nil {
 		return nil, err
 	}

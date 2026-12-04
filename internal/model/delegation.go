@@ -32,20 +32,53 @@ type DelegatedInput struct {
 
 // SameJSON compares decoded JSON, preserving numeric precision.
 func SameJSON(a, b json.RawMessage) bool {
-	normalize := func(raw json.RawMessage) []byte {
-		if !json.Valid(raw) {
-			return nil
-		}
-		var v any
-		d := json.NewDecoder(bytes.NewReader(raw))
-		d.UseNumber()
-		if d.Decode(&v) != nil {
-			return nil
-		}
-		return JSON(v)
+	x, errX := CanonicalJSON(a)
+	y, errY := CanonicalJSON(b)
+	return errX == nil && errY == nil && bytes.Equal(x, y)
+}
+
+// CanonicalJSON re-encodes one JSON value with sorted object keys, without
+// insignificant space and with the last of any duplicate keys. Number literals
+// are unchanged. Values that are equal under SameJSON have the same form.
+func CanonicalJSON(raw json.RawMessage) (json.RawMessage, error) {
+	// Unmarshal also refuses anything after the first value.
+	var value json.RawMessage
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return nil, err
 	}
-	x, y := normalize(a), normalize(b)
-	return x != nil && y != nil && bytes.Equal(x, y)
+	d := json.NewDecoder(bytes.NewReader(value))
+	d.UseNumber()
+	var v any
+	if err := d.Decode(&v); err != nil {
+		return nil, err
+	}
+	var b bytes.Buffer
+	e := json.NewEncoder(&b)
+	e.SetEscapeHTML(false)
+	if err := e.Encode(v); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(b.Bytes(), []byte{'\n'}), nil
+}
+
+// DecodeParams decodes method parameters from their canonical form, refusing
+// unknown fields. Grants compare that same form, so a method using this helper
+// cannot read an instruction differently from the grant that admitted it:
+// duplicate keys and nulls would otherwise decode differently into a struct.
+// Empty parameters mean an empty object. Numbers decoded into an any field are
+// json.Number.
+func DecodeParams(params json.RawMessage, dst any) error {
+	if len(params) == 0 {
+		params = json.RawMessage("{}")
+	}
+	canonical, err := CanonicalJSON(params)
+	if err != nil {
+		return err
+	}
+	d := json.NewDecoder(bytes.NewReader(canonical))
+	d.UseNumber()
+	d.DisallowUnknownFields()
+	return d.Decode(dst)
 }
 
 func (d Delegation) TaskID() string {

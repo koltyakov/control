@@ -74,7 +74,7 @@ The gateway operator remains trusted. The operator owns the database and release
 
 Task ownership remains narrower than fleet membership. One orchestrator can use a worker without gaining permission to cancel another orchestrator's tasks. Node-wide monitoring remains read-only and scoped to the fleet.
 
-Revoking a key or disabling a user rejects subsequent gateway authentication and disconnects affected gateway sessions. It does not terminate already accepted work or close an established direct session inside that same fleet. A surviving transport is not permission to dispatch a new instruction: a worker that negotiated fleet-lock checks needs a gateway decision for new peer admissions, even over a warm connection.
+Revoking a key or disabling a user rejects subsequent gateway authentication and disconnects affected gateway sessions. It does not terminate already accepted work or close an established direct session inside that same fleet. It also does not remove [event shares, subscriptions or monitors](events.md#standing-records-outlive-their-creator) that were created with the key. A surviving transport is not permission to dispatch a new instruction: a worker that negotiated fleet-lock checks needs a gateway decision for new peer admissions, even over a warm connection.
 
 ## Persistence and upgrades
 

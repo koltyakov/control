@@ -25,6 +25,19 @@ Orchestrator and worker are roles within an operation, not fixed machine types. 
 
 Use "orchestrator machine" for the machine running the coordinating client or AI agent. It may also run a node, but remote execution does not require one. Use "worker node" for a node executing requested work, and "machine" for the host or its fleet registration.
 
+## Events
+
+| Term | Meaning |
+| --- | --- |
+| Event | A record that something happened on a node. It is data, never an instruction. |
+| Source, consumer | The worker whose log holds an event, and the worker that reads it and acts. Both are roles for one event, like orchestrator and worker. |
+| Share | A standing permission on the source for other workers to read certain event types. |
+| Subscription | A standing rule on the consumer that runs one exact local action for matching events. An MCP host's own subscription to events is a "host subscription". |
+| Monitor | A standing probe on a node that records an event when the observed state changes. |
+| Hint | A notice, passed on by the gateway, that a source has new events. It contains no event data. |
+
+Say that a node records or emits an event, and that a consumer reads it. Do not say that a source sends an event to a worker or triggers work there. See [events](events.md).
+
 ## Naming rules
 
 - Keep component names `client`, `node`, and `gateway` in packages, types, commands, and APIs. Do not introduce separate orchestrator and worker runtimes or a fixed execution-role enum.

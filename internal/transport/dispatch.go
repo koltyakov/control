@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/koltyakov/control/internal/model"
 	"github.com/koltyakov/control/internal/protocol"
 	"github.com/koltyakov/control/internal/update"
 	"github.com/pion/webrtc/v4"
@@ -86,6 +87,9 @@ func (p *Peer) receive(msg *protocol.Packet) {
 		if p.startup != nil && len(msg.Data) <= 1024 {
 			p.runBounded(p.controlSlots, func() { p.startup(msg.Data) })
 		}
+		return
+	case msg.Kind == model.EventHintKind:
+		p.receiveEventHint(msg)
 		return
 	case strings.HasPrefix(msg.Kind, "update."):
 		if p.control != nil {

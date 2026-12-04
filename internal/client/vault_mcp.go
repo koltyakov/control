@@ -97,6 +97,15 @@ func decodeStrict(raw json.RawMessage, value any) error {
 // vaultLocalTools handle tools whose original handler is not a single node
 // method. They reach the broker only through its typed operations.
 var vaultLocalTools = map[string]vaultLocalTool{
+	"control_event_emit":          vaultEventTool("control_event_emit"),
+	"control_event_read":          vaultEventTool("control_event_read"),
+	"control_event_share":         vaultEventTool("control_event_share"),
+	"control_event_subscribe":     vaultEventTool("control_event_subscribe"),
+	"control_event_subscriptions": vaultEventTool("control_event_subscriptions"),
+	"control_event_unsubscribe":   vaultEventTool("control_event_unsubscribe"),
+	"control_monitor_set":         vaultEventTool("control_monitor_set"),
+	"control_monitor_list":        vaultEventTool("control_monitor_list"),
+	"control_monitor_remove":      vaultEventTool("control_monitor_remove"),
 	"control_nodes": func(v *Vault, ctx context.Context, raw json.RawMessage, _ VaultScope) (any, error) {
 		var input struct {
 			Node    *string `json:"node"`
@@ -135,17 +144,8 @@ var vaultLocalTools = map[string]vaultLocalTool{
 		}
 		return v.Runbooks(ctx, q)
 	},
-	"control_guide": func(v *Vault, ctx context.Context, raw json.RawMessage, _ VaultScope) (any, error) {
-		var q struct {
-			Topic string `json:"topic"`
-		}
-		if err := decodeStrict(raw, &q); err != nil {
-			return nil, vaultNotSent(err)
-		}
-		if q.Topic != "desktop" {
-			return nil, vaultNotSent(fmt.Errorf("unknown guide topic %q; available: desktop", q.Topic))
-		}
-		return map[string]string{"topic": q.Topic, "guidance": desktopGuide}, nil
+	"control_guide": func(_ *Vault, _ context.Context, raw json.RawMessage, _ VaultScope) (any, error) {
+		return loadGuide(raw)
 	},
 	"control_session": func(v *Vault, ctx context.Context, _ json.RawMessage, scope VaultScope) (any, error) {
 		return v.Session(ctx, scope)

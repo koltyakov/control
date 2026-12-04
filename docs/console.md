@@ -59,7 +59,7 @@ The console does not submit tasks, open peer connections, read task logs/results
 
 ### Lock worker access
 
-Open the three-dot menu beside a key on **Access keys** to rename or revoke it, including the fleet account key. Revoking the account key leaves your browser login active. For a compromised key, revoke it and issue a new one. Choose **Issue account key** for a replacement account key, or **Create key** for other permissions. The replacement has a fresh secret and ID; update your clients and give it any needed allowances.
+Open the three-dot menu beside a key on **Access keys** to rename or revoke it, including the fleet account key. Revoking the account key leaves your browser login active. For a compromised key, revoke it and issue a new one. Choose **Issue account key** for a replacement account key, or **Create key** for other permissions. The replacement has a fresh secret and ID; update your clients and give it any needed allowances. Revoking a key does not remove event shares, subscriptions and monitors that were created with it. [List them on every machine](events.md#standing-records-outlive-their-creator) after a key was exposed. While a lock is enforced, they need an allowance for the key that created them, so [store the new key](events.md#the-fleet-lock) in the ones you keep.
 
 For a key you revoked temporarily, **Reactivate** restores the original secret and any still-valid allowances. Only one account key can be active at a time. **Remove** permanently drops a revoked key from the list and keeps its audit history. Gateway-configured operator and bootstrap keys are managed in gateway configuration.
 
