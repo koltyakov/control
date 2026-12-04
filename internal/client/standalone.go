@@ -298,6 +298,10 @@ func peerCallWithReceipt(ctx context.Context, peer *transport.Peer, target, meth
 	if result == nil {
 		return receipt, nil
 	}
+	if reply, ok := result.(*exactReply); ok {
+		reply.raw = data
+		return receipt, nil
+	}
 	return receipt, json.Unmarshal(data, result)
 }
 

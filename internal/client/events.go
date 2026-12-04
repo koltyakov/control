@@ -1,12 +1,14 @@
 package client
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/koltyakov/control/internal/identity"
 	"github.com/koltyakov/control/internal/model"
@@ -239,19 +241,19 @@ func (e Events) setShare(ctx context.Context, node string, share model.EventShar
 }
 
 func (e Events) Shares(ctx context.Context, node string) ([]model.EventShare, error) {
-	shares := []model.EventShare{}
-	err := e.call(ctx, node, model.EventsShares, map[string]any{}, &shares)
-	return shares, err
+	return listEvents[model.EventShare](ctx, e, node, model.EventsShares, "shares", nil)
 }
 
 // EventRemoval reports whether the named record existed.
 type EventRemoval struct {
 	Removed bool `json:"removed"`
+	// Note says that an earlier step of the removed record had not settled.
+	Note string `json:"note,omitempty"`
 }
 
 // removal sends a removal. Only an explicit answer says whether the record
 // existed: a reply without one does not establish that it is gone.
-func (e Events) removal(ctx context.Context, node, method string, q interface{ Validate() error }) (EventRemoval, error) {
+func (e Events) removal(ctx context.Context, node, method, id string, q interface{ Validate() error }) (EventRemoval, error) {
 	if err := q.Validate(); err != nil {
 		return EventRemoval{}, eventInput(err)
 	}
@@ -259,10 +261,13 @@ func (e Events) removal(ctx context.Context, node, method string, q interface{ V
 		Removed *bool `json:"removed"`
 	}
 	if err := e.write(ctx, node, method, q, "removal", &reply); err != nil {
+		if note := eventStepNote(id, err); note != "" {
+			return EventRemoval{Removed: true, Note: note}, nil
+		}
 		return EventRemoval{}, err
 	}
 	if reply.Removed == nil {
-		return EventRemoval{}, eventReplyInvalid("removal", errors.New("it does not say whether the record was removed"))
+		return EventRemoval{}, eventUnconfirmed("removal", errors.New("it does not say whether the record was removed"))
 	}
 	return EventRemoval{Removed: *reply.Removed}, nil
 }
@@ -272,20 +277,20 @@ func (e Events) Unshare(ctx context.Context, node, id string) (EventRemoval, err
 }
 
 func (e Events) unshare(ctx context.Context, node string, q model.EventUnshareRequest) (EventRemoval, error) {
-	return e.removal(ctx, node, model.EventsUnshare, q)
+	return e.removal(ctx, node, model.EventsUnshare, q.ID, q)
 }
 
 // Subscriptions lists the standing rules on node, of every orchestrator.
 func (e Events) Subscriptions(ctx context.Context, node string) ([]model.EventSubscriptionEntry, error) {
-	entries := []model.EventSubscriptionEntry{}
-	err := e.call(ctx, node, model.EventsSubscriptions, map[string]any{}, &entries)
-	return entries, err
+	return listEvents(ctx, e, node, model.EventsSubscriptions, "subscriptions", func(entry model.EventSubscriptionEntry) any { return entry.Match })
 }
 
 // EventPauseResult is the state after pausing or resuming a rule.
 type EventPauseResult struct {
 	ID       string `json:"id"`
 	Disabled bool   `json:"disabled"`
+	// Note says that an earlier step of the record had not settled.
+	Note string `json:"note,omitempty"`
 }
 
 func (e Events) pause(ctx context.Context, node, method, id string, disabled bool) (EventPauseResult, error) {
@@ -295,6 +300,9 @@ func (e Events) pause(ctx context.Context, node, method, id string, disabled boo
 	}
 	var result EventPauseResult
 	err := e.call(ctx, node, method, q, &result)
+	if note := eventStepNote(id, err); note != "" {
+		return EventPauseResult{ID: id, Disabled: disabled, Note: note}, nil
+	}
 	return result, err
 }
 
@@ -303,37 +311,75 @@ func (e Events) Pause(ctx context.Context, node, id string, disabled bool) (Even
 	return e.pause(ctx, node, model.EventsPause, id, disabled)
 }
 
+// EventMonitorResult is a stored monitor.
+type EventMonitorResult struct {
+	model.EventMonitor
+	// Note says that an earlier step of the monitor had not settled.
+	Note string `json:"note,omitempty"`
+}
+
 // SetMonitor creates or replaces a periodic probe on node. An empty ID is
 // generated. Owner and Created are ignored.
-func (e Events) SetMonitor(ctx context.Context, node string, m model.EventMonitor) (model.EventMonitor, error) {
+func (e Events) SetMonitor(ctx context.Context, node string, m model.EventMonitor) (EventMonitorResult, error) {
 	if m.ID == "" {
 		m.ID = identity.NewID()
 	}
 	if err := m.Validate(); err != nil {
-		return model.EventMonitor{}, eventInput(err)
+		return EventMonitorResult{}, eventInput(err)
 	}
 	params, err := eventRuleParams(m)
 	if err != nil {
-		return model.EventMonitor{}, err
+		return EventMonitorResult{}, err
 	}
 	var stored model.EventMonitor
 	if err := e.call(ctx, node, model.MonitorsSet, params, &stored); err != nil {
-		if eventRefused(err) {
-			return model.EventMonitor{}, err
+		if note := eventStepNote(m.ID, err); note != "" {
+			stored, readErr := e.storedMonitor(ctx, node, m)
+			if readErr == nil {
+				return EventMonitorResult{EventMonitor: stored, Note: note}, nil
+			}
+			if eventReplyUnconfirmed(readErr) {
+				err = readErr
+			}
+			return EventMonitorResult{}, eventError(err, "unknown", fmt.Sprintf("%s. Reading monitor %s back did not confirm it (%v); list the monitors before changing it again", note, m.ID, readErr))
 		}
-		return model.EventMonitor{}, eventError(err, "", fmt.Sprintf("monitor %s may exist; list monitors before retrying with the same ID", m.ID))
+		if eventRefused(err) {
+			return EventMonitorResult{}, err
+		}
+		return EventMonitorResult{}, eventError(err, "", fmt.Sprintf("monitor %s may exist; list monitors before retrying with the same ID", m.ID))
 	}
-	return stored, nil
+	return EventMonitorResult{EventMonitor: stored}, nil
+}
+
+// storedMonitor reads m back after a node said that it is in effect.
+func (e Events) storedMonitor(ctx context.Context, node string, m model.EventMonitor) (model.EventMonitor, error) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), eventShareTimeout)
+	defer cancel()
+	entries, err := e.Monitors(ctx, node)
+	if err != nil {
+		return model.EventMonitor{}, err
+	}
+	entry, err := selectEvent(entries, "monitors", m.ID, func(entry model.EventMonitorEntry) string { return entry.ID }, func(entry model.EventMonitorEntry) error { return entry.Validate() })
+	if err != nil {
+		return model.EventMonitor{}, err
+	}
+	form := func(m model.EventMonitor) []byte {
+		m = m.Normalize()
+		m.Owner, m.Created = "", time.Time{}
+		return model.JSON(m)
+	}
+	if entry == nil || !bytes.Equal(form(entry.EventMonitor), form(m)) {
+		return model.EventMonitor{}, errors.New("the node lists no such definition, so it was changed or removed since")
+	}
+	return entry.EventMonitor, nil
 }
 
 func (e Events) Monitors(ctx context.Context, node string) ([]model.EventMonitorEntry, error) {
-	entries := []model.EventMonitorEntry{}
-	err := e.call(ctx, node, model.MonitorsList, map[string]any{}, &entries)
-	return entries, err
+	return listEvents[model.EventMonitorEntry](ctx, e, node, model.MonitorsList, "monitors", nil)
 }
 
 func (e Events) RemoveMonitor(ctx context.Context, node, id string) (EventRemoval, error) {
-	return e.removal(ctx, node, model.MonitorsRemove, model.EventIDRequest{ID: id})
+	return e.removal(ctx, node, model.MonitorsRemove, id, model.EventIDRequest{ID: id})
 }
 
 func (e Events) PauseMonitor(ctx context.Context, node, id string, disabled bool) (EventPauseResult, error) {

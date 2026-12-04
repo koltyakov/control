@@ -22,7 +22,7 @@ func TestStandingMemory(t *testing.T) {
 	principal, outage := &standingPrincipal{KeyID: "key"}, errors.New("unreachable")
 	memory, asked := &standingMemory{}, 0
 	admit := func(machine string) error {
-		_, err := f.standingAdmission(t.Context(), standingRule{"owner", principal, 1, t.Context(), memory}, nil, machine)
+		_, err := f.standingAdmission(t.Context(), standingRule{"owner", principal, 1, t.Context(), nil, memory}, nil, machine)
 		return err
 	}
 	answer := func(allowed bool, err error) {
@@ -306,7 +306,7 @@ func TestOneLateRequestForEachRule(t *testing.T) {
 		}
 	}
 	memory, late := &standingMemory{}, &sync.WaitGroup{}
-	rule := standingRule{"owner", &standingPrincipal{KeyID: "key"}, 1, t.Context(), memory}
+	rule := standingRule{"owner", &standingPrincipal{KeyID: "key"}, 1, t.Context(), nil, memory}
 	pull := func() *standingPull { return &standingPull{answers: map[*standingMemory]standingAnswer{}, late: late} }
 	for _, machine := range []string{"a", "b", "c"} {
 		answers[machine] = make(chan bool, 1)
@@ -339,7 +339,7 @@ func TestPullOutlastsAnswer(t *testing.T) {
 		return model.FleetVaultDecision{Allowed: allowed}, nil
 	}
 	memory := &standingMemory{}
-	rule := standingRule{"owner", &standingPrincipal{KeyID: "key"}, 1, t.Context(), memory}
+	rule := standingRule{"owner", &standingPrincipal{KeyID: "key"}, 1, t.Context(), nil, memory}
 	for _, allowed = range []bool{true, false} {
 		asked = 0
 		pull := &standingPull{answers: map[*standingMemory]standingAnswer{}, late: &sync.WaitGroup{}}
@@ -377,7 +377,7 @@ func TestDenialEndsAllowanceOfAnotherPull(t *testing.T) {
 		return model.FleetVaultDecision{Allowed: true}, nil
 	}
 	rec := f.eventSubs.records["all"]
-	rule := standingRule{rec.Owner, rec.Principal, rec.version, rec.admission, &rec.lock}
+	rule := standingRule{rec.Owner, rec.Principal, rec.version, rec.admission, nil, &rec.lock}
 	denied := false
 	f.eventSubs.now = func() time.Time {
 		// Between the two events.
@@ -437,7 +437,7 @@ func TestEventIsCheckedAfterWaitingForAcceptance(t *testing.T) {
 			f.subscribeLocked(t, eventSub("account", func(s *model.EventSubscription) { s.MaxAgeSeconds = 60 }))
 			if tc.grace {
 				rec := f.eventSubs.records["account"]
-				if _, err := f.standingAdmission(t.Context(), standingRule{rec.Owner, rec.Principal, rec.version, rec.admission, &rec.lock}, nil, eventTestSource); err != nil {
+				if _, err := f.standingAdmission(t.Context(), standingRule{rec.Owner, rec.Principal, rec.version, rec.admission, nil, &rec.lock}, nil, eventTestSource); err != nil {
 					t.Fatal(err)
 				}
 				rec.lock.age(standingFresh, standingFresh)
@@ -682,7 +682,7 @@ func TestRepeatedInvalidationBacksOff(t *testing.T) {
 		return model.FleetVaultDecision{Allowed: !slices.Contains(q.MachineIDs, other)}, nil
 	}
 	rec := f.eventSubs.records["all"]
-	rule := standingRule{rec.Owner, rec.Principal, rec.version, rec.admission, &rec.lock}
+	rule := standingRule{rec.Owner, rec.Principal, rec.version, rec.admission, nil, &rec.lock}
 	invalidate := true
 	f.eventSubs.now = func() time.Time {
 		// Whenever the pull goes on after it was allowed.

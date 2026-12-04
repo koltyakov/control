@@ -243,12 +243,11 @@ func TestEventLimits(t *testing.T) {
 	sub := model.EventSubscription{MaxPerHour: 3, CooldownSeconds: 30}
 	var state storedEventState
 	fire := func(at time.Time) bool {
-		if effective := state.effective(); effective.limited(sub, at) {
+		if state.limited(sub, at) {
 			return false
 		}
-		var page eventProgress
-		page.fired(at, state.order+1)
-		state.add(page)
+		state.Firings = recentFirings(state.Firings, at)
+		state.fired(at, true)
 		return true
 	}
 	start := time.Unix(1_800_000_000, 0)
@@ -753,6 +752,7 @@ func TestEventSourcesAreBounded(t *testing.T) {
 	}
 	f.eventEngine.hint(f.Identity.ID, hint)
 	f.subscribe(t, "owner", eventSub("named"))
+	delete(f.eventEngine.sources, eventTestSource) // As after its first read.
 	f.eventEngine.hint(eventTestSource, model.EventHint{Epoch: "e", Seq: 1, Types: []string{"disk.full"}})
 	if len(f.eventEngine.sources) != maxHintedSources || f.eventEngine.sources[f.Identity.ID] != nil {
 		t.Fatal("scheduled sources", len(f.eventEngine.sources))
@@ -1291,7 +1291,7 @@ func TestEventReadAgainIsCountedOnce(t *testing.T) {
 	f.emit(t, "vpn.up", "")
 	f.pull(t)
 	charged := func() (count int) {
-		state := f.eventSubs.records["all"].state.effective()
+		state := f.eventSubs.records["all"].state
 		for _, firings := range state.Firings {
 			count += firings.Count
 		}
@@ -1508,8 +1508,8 @@ func TestEventSubscriptionRevisions(t *testing.T) {
 	}
 }
 
-// A pause during a write holds for what that write publishes, and has succeeded
-// even if the subscription is gone before it is stored.
+// A pause during a write holds for what that write publishes, whose answer says so. A
+// pause says if the subscription is gone before it is stored.
 func TestPauseDuringOtherChanges(t *testing.T) {
 	f := newConsumer(t)
 	s := f.eventSubs
@@ -1528,7 +1528,7 @@ func TestPauseDuringOtherChanges(t *testing.T) {
 	defer cancel()
 	eventually(t, ctx, func() bool { return halting(&s.standingSet)("vpn") })
 	release <- struct{}{}
-	if err := <-set; err != nil {
+	if err := <-set; rpcCode(err) != model.EventSuperseded {
 		t.Fatal(err)
 	}
 	<-entered // The pause is not stored yet.
@@ -1556,7 +1556,11 @@ func TestPauseDuringOtherChanges(t *testing.T) {
 	go func() { _, err := s.remove(t.Context(), model.EventUnsubscribeRequest{ID: "vpn"}); removed <- err }()
 	eventually(t, ctx, func() bool { s.mu.Lock(); defer s.mu.Unlock(); return s.records["vpn"] == nil })
 	<-s.writing
-	if err := errors.Join(<-paused, <-removed); err != nil {
+	var gone *model.RPCError
+	if err := <-paused; !errors.As(err, &gone) || gone.Code != "event_subscription_not_found" || gone.Outcome != "unknown" {
+		t.Fatal(err)
+	}
+	if err := <-removed; err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.pause(t.Context(), "vpn"); rpcCode(err) != "event_subscription_not_found" {
@@ -1564,8 +1568,8 @@ func TestPauseDuringOtherChanges(t *testing.T) {
 	}
 }
 
-// Saving one source's page says nothing about another source's unfinished one,
-// so a restart charges no firing twice.
+// Saving one source's page also saves what another source's unfinished one did, so
+// that a restart counts and charges nothing twice.
 func TestEventStateIsSavedPerPage(t *testing.T) {
 	f := newConsumer(t)
 	other := strings.Repeat("6", 64)
@@ -1600,20 +1604,20 @@ func TestEventStateIsSavedPerPage(t *testing.T) {
 	}
 	f.counts(t, "all", "fired=2 skipped=0 expired=0 failed=0 denied=0")
 	stored, err := readEventStates(f.eventSubs.statePath)
-	if state := stored["all"]; err != nil || state.Fired != 1 || len(state.Firings) != 1 || state.Firings[0].Count != 1 {
-		t.Fatalf("stored an unfinished page: %+v %v", state, err)
+	if state := stored["all"]; err != nil || state.Fired != 2 || len(state.Sources[other].Decided) != 0 || len(state.Sources[eventTestSource].Decided) != 1 || len(state.Sources[eventTestSource].Waiting) != 1 {
+		t.Fatalf("%+v %v", state, err)
 	}
 	close(f.block)
 	f.restart(t)
 	reading()
 	f.pull(t)
-	// Two firings before the restart and one after it, each charged once.
+	// Two firings before the restart and one after it, each counted once.
 	state := f.eventSubs.records["all"].state
 	charged := 0
 	for _, firings := range state.Firings {
 		charged += firings.Count
 	}
-	if charged != 3 || f.state(t, "all").Fired != 2 {
+	if charged != 3 || f.state(t, "all").Fired != 3 {
 		t.Fatal("budget after a restart", charged, f.state(t, "all"))
 	}
 }

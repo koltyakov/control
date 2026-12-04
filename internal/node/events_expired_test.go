@@ -608,29 +608,41 @@ func TestWaitingEventExpiresBeforeLaterOnes(t *testing.T) {
 		check(t, f, "vpn", "fired=1 skipped=0 expired=1 failed=0 denied=0")
 	})
 	t.Run("replaced", func(t *testing.T) {
-		// The replacement decides for itself, and has not waited for anything.
-		for maxAge, want := range map[int]string{60: "fired=1 skipped=0 expired=0 failed=0 denied=0", 600: "fired=2 skipped=0 expired=0 failed=0 denied=0"} {
+		// The replacement decides for itself. What was counted stays, and the same
+		// outcome is not counted again.
+		for maxAge, want := range map[int]string{60: "fired=1 skipped=0 expired=1 failed=0 denied=0", 600: "fired=2 skipped=0 expired=1 failed=0 denied=0"} {
 			f := newConsumer(t)
 			f.subscribe(t, "owner", eventSub("vpn", briefSub))
 			resume := waitThenExpire(t, f)
 			f.emit(t, "vpn.up", "")
 			f.pull(t) // Counted for the first definition, whose page is not finished.
+			f.counts(t, "vpn", "fired=0 skipped=0 expired=1 failed=0 denied=0")
 			f.subscribe(t, "owner", eventSub("vpn", func(s *model.EventSubscription) { s.MaxAgeSeconds = maxAge }))
+			f.counts(t, "vpn", "fired=0 skipped=0 expired=1 failed=0 denied=0")
 			resume()
 			f.pull(t)
 			check(t, f, "vpn", want)
 		}
 	})
 	t.Run("restart", func(t *testing.T) {
-		f := newConsumer(t)
-		f.subscribe(t, "owner", eventSub("vpn", briefSub))
-		resume := waitThenExpire(t, f)
-		resume()
-		f.restart(t)
-		f.emit(t, "vpn.up", "")
-		for range 2 {
-			f.pull(t)
-			check(t, f, "vpn", "fired=1 skipped=0 expired=0 failed=0 denied=0")
+		for _, counted := range []bool{false, true} {
+			f := newConsumer(t)
+			f.subscribe(t, "owner", eventSub("vpn", briefSub))
+			resume := waitThenExpire(t, f)
+			if counted {
+				f.emit(t, "vpn.up", "")
+				f.pull(t) // The first is counted, and the second waits.
+				f.counts(t, "vpn", "fired=0 skipped=0 expired=1 failed=0 denied=0")
+			}
+			resume()
+			f.restart(t)
+			if !counted {
+				f.emit(t, "vpn.up", "")
+			}
+			for range 2 {
+				f.pull(t)
+				check(t, f, "vpn", "fired=1 skipped=0 expired=1 failed=0 denied=0")
+			}
 		}
 	})
 	t.Run("another log", func(t *testing.T) {
@@ -830,7 +842,7 @@ func TestRestoredLogWithFreshEvents(t *testing.T) {
 			}
 			f.emit(t, "vpn.down", "")
 			f.pull(t)
-			if position := f.eventSubs.records["vpn"].state.Sources[eventTestSource]; position.Cursor != epoch+":0" || position.wait.at.Seq != 2 {
+			if position := f.eventSubs.records["vpn"].state.Sources[eventTestSource]; position.Cursor != epoch+":0" || len(position.Waiting) != 1 || position.Waiting[0].Seq != 2 {
 				t.Fatalf("%+v", position)
 			}
 			f.now = f.now.Add(tc.elapse)

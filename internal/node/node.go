@@ -276,6 +276,7 @@ func New(cfg Config, peerOptions ...transport.Options) (*Node, error) {
 	n.eventSubs = openEventSubscriptions(filepath.Join(cfg.DataDir, "events"), id.ID)
 	n.eventEngine = newEventEngine(n)
 	n.eventMonitors = openEventMonitors(filepath.Join(cfg.DataDir, "events"), id.ID)
+	n.eventShares.closing, n.eventSubs.closing, n.eventMonitors.closing = n.events.closing, n.events.closing, n.events.closing
 	n.monitorRuns = newMonitorScheduler(n)
 	n.events.committed = n.eventCommitted
 	n.Peer = transport.New(transport.Config{
@@ -403,6 +404,7 @@ func (n *Node) Close() error {
 		n.events.close()
 		_ = n.Peer.Close()
 		n.wg.Wait()
+		n.eventSubs.close()
 		n.mcpMu.Lock()
 		var sessions []*mcp.ClientSession
 		for _, s := range n.mcpSessions {

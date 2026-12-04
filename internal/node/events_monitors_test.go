@@ -826,8 +826,8 @@ func TestReclaimedMonitorWaitsForAppend(t *testing.T) {
 	}
 }
 
-// A pause that took effect has succeeded, whatever else happens to the monitor,
-// and a replacement being written does not undo it.
+// A pause says if the monitor is gone by the time it answers, and a replacement being
+// written does not undo it.
 func TestMonitorPauseDuringOtherChanges(t *testing.T) {
 	f := newMonitorFixture(t)
 	s := f.eventMonitors
@@ -853,8 +853,9 @@ func TestMonitorPauseDuringOtherChanges(t *testing.T) {
 	s.dropLocked(s.records["m"]) // As a removal that got the writer first.
 	s.mu.Unlock()
 	s.unlock()
-	if err := <-paused; err != nil {
-		t.Fatal("pause that took effect", err)
+	var gone *model.RPCError
+	if err := <-paused; !errors.As(err, &gone) || gone.Code != "event_monitor_not_found" || gone.Outcome != "unknown" {
+		t.Fatal(err)
 	}
 	if _, err := s.pause(t.Context(), "m"); rpcCode(err) != "event_monitor_not_found" {
 		t.Fatal(err)
@@ -872,7 +873,7 @@ func TestMonitorPauseDuringOtherChanges(t *testing.T) {
 	<-entered
 	paused = pause()
 	release <- struct{}{}
-	if err := <-replaced; err != nil {
+	if err := <-replaced; rpcCode(err) != model.EventSuperseded {
 		t.Fatal(err)
 	}
 	<-entered // The pause is not stored yet.

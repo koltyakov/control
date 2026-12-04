@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/koltyakov/control/internal/identity"
@@ -333,6 +334,7 @@ func (s *eventMonitors) list() []model.EventMonitorEntry {
 	}
 	for id, m := range s.removing {
 		if s.records[id] == nil {
+			m.Expires = ended(m.Created)
 			entries = append(entries, model.EventMonitorEntry{EventMonitor: m.EventMonitor, Status: model.EventMonitorState{LastError: removalPending}})
 		}
 	}
@@ -368,9 +370,11 @@ func (s *eventMonitors) wake() {
 }
 
 // put stores next and puts it into effect, in the place of reclaimed. Caller holds
-// writing.
-func (s *eventMonitors) put(ctx context.Context, next storedEventMonitor, reclaimed ...string) error {
-	adopted, err := s.adoptAs(ctx, next, func(next storedEventMonitor) {
+// writing, which release ends before put waits for anything but the file.
+func (s *eventMonitors) put(ctx context.Context, release func(), next storedEventMonitor, resuming bool, reclaimed ...string) error {
+	var version uint64 // Of the definition, if it took effect.
+	var changed *eventMonitor
+	adopted, steps, err := s.adoptAs(ctx, next, func(next storedEventMonitor) {
 		rec := s.records[next.ID]
 		if rec == nil {
 			rec = &eventMonitor{}
@@ -382,16 +386,22 @@ func (s *eventMonitors) put(ctx context.Context, next storedEventMonitor, reclai
 		}
 		rec.storedEventMonitor = next
 		s.changedLocked(rec)
-	}, reclaimed...)
+		changed, version = rec, rec.version
+	}, nil, reclaimed...)
 	if !adopted {
 		return err // Nothing was replaced.
 	}
+	release()
 	// With the clock set back during the write, a reclaimed one can have begun a step.
-	for _, id := range append(reclaimed, next.ID) {
-		s.awaitCommits(id)
-	}
-	return err
+	record := fmt.Sprintf("event monitor %q", next.ID)
+	return s.settled(ctx, err, steps, monitorEventStep, record+" is in effect", func() (string, string) {
+		rec := s.records[next.ID]
+		exists := rec != nil
+		return overtakenBy(record, "event_monitor_not_found", exists, rec == changed, exists && rec.Disabled && !next.Disabled, false, exists && rec.version != version && !resuming)
+	})
 }
+
+const monitorEventStep = "an event that an earlier definition was recording"
 
 func eventMonitorOwned(id string) error {
 	return eventRefused("event_monitor_owned", fmt.Sprintf("event monitor %q belongs to another orchestrator; remove it or use another ID", id))
@@ -418,7 +428,8 @@ func (s *eventMonitors) set(ctx context.Context, owner string, principal *standi
 	if err := s.lock(ctx); err != nil {
 		return model.EventMonitor{}, err
 	}
-	defer s.unlock()
+	release := sync.OnceFunc(s.unlock)
+	defer release()
 	now := s.now().UTC().Round(0)
 	m.Owner, m.Created = owner, now
 	if m.Expired(now) {
@@ -429,6 +440,7 @@ func (s *eventMonitors) set(ctx context.Context, owner string, principal *standi
 	}
 	next := storedEventMonitor{EventMonitor: m, Instance: identity.NewID(), Principal: principal}
 	s.mu.Lock()
+	s.adopting.id = m.ID
 	var reclaimed []string
 	for id, rec := range s.records {
 		// An expired monitor stays listed until its place is needed.
@@ -441,11 +453,8 @@ func (s *eventMonitors) set(ctx context.Context, owner string, principal *standi
 	if rec := s.records[m.ID]; rec != nil && !slices.Contains(reclaimed, m.ID) {
 		existing = rec.storedEventMonitor
 	}
+	steps := s.stepsLocked(reclaimed...)
 	s.mu.Unlock()
-	// An expired monitor begins nothing more.
-	for _, id := range reclaimed {
-		s.awaitCommits(id)
-	}
 	switch {
 	case existing.ID == "":
 		if full {
@@ -462,47 +471,78 @@ func (s *eventMonitors) set(ctx context.Context, owner string, principal *standi
 			return existing.EventMonitor, nil
 		}
 	}
-	if err := s.put(ctx, next, reclaimed...); err != nil {
+	if len(steps) != 0 {
+		// An expired monitor begins nothing more. Others can make changes while this
+		// waits, so everything is decided anew after it.
+		release()
+		if err := s.await(ctx, steps); err != nil {
+			return model.EventMonitor{}, err
+		}
+		return s.set(ctx, owner, principal, m)
+	}
+	if err := s.put(ctx, release, next, false, reclaimed...); err != nil {
 		return model.EventMonitor{}, err
 	}
 	return next.EventMonitor, nil
 }
 
 // pause stops a monitor at once, without waiting for a write in progress, and
-// then makes that durable even if the caller has gone. It has succeeded if the
-// monitor was removed meanwhile.
+// then makes that durable even if the caller has gone.
 func (s *eventMonitors) pause(ctx context.Context, id string) (model.EventMonitor, error) {
-	var paused model.EventMonitor
-	if err := s.halt(ctx, id, false, func() {
-		if rec := s.records[id]; rec != nil {
-			if !rec.Disabled {
-				rec.Disabled = true
-				s.changedLocked(rec)
-			}
-			paused = rec.EventMonitor
+	var paused *eventMonitor
+	w, err := s.halt(ctx, id, false, func() bool {
+		rec := s.records[id]
+		if rec == nil {
+			return false
 		}
+		if !rec.Disabled {
+			rec.Disabled = true
+			s.changedLocked(rec)
+		}
+		paused = rec
+		return true
+	})
+	if err != nil {
+		return model.EventMonitor{}, err
+	}
+	if w.absent {
+		return model.EventMonitor{}, eventMonitorMissing(id)
+	}
+	if err = w.unstored; err == nil {
+		err = s.storeCurrent()
+		s.unlock()
+	}
+	if paused == nil {
+		return model.EventMonitor{}, cmp.Or(err, eventMonitorMissing(id))
+	}
+	record := fmt.Sprintf("event monitor %q", id)
+	var stored model.EventMonitor
+	if err := s.settled(ctx, err, w.steps, monitorEventStep, record+" is paused", func() (string, string) {
+		rec := s.records[id]
+		stored = paused.EventMonitor
+		return overtakenBy(record, "event_monitor_not_found", rec != nil, rec == paused, false, !paused.Disabled, false)
 	}); err != nil {
 		return model.EventMonitor{}, err
 	}
-	defer s.unlock()
-	defer s.awaitCommits(id)
-	if err := s.storeCurrent(); err != nil {
-		return model.EventMonitor{}, err
-	}
-	if paused.ID == "" {
-		return model.EventMonitor{}, eventMonitorMissing(id)
-	}
-	return paused, nil
+	return stored, nil
 }
 
 // resume enables a monitor again for its owner or the local API. Its first probe
 // compares with the state observed before the pause.
 func (s *eventMonitors) resume(ctx context.Context, owner, id string) (model.EventMonitor, error) {
+	s.mu.Lock()
+	absent := s.records[id] == nil && s.adopting.id != id
+	s.mu.Unlock()
+	if absent {
+		return model.EventMonitor{}, eventMonitorMissing(id)
+	}
 	if err := s.lock(ctx); err != nil {
 		return model.EventMonitor{}, err
 	}
-	defer s.unlock()
+	release := sync.OnceFunc(s.unlock)
+	defer release()
 	s.mu.Lock()
+	s.adopting.id = id
 	var next storedEventMonitor
 	if rec := s.records[id]; rec != nil {
 		next = rec.storedEventMonitor
@@ -520,7 +560,7 @@ func (s *eventMonitors) resume(ctx context.Context, owner, id string) (model.Eve
 		return next.EventMonitor, nil
 	}
 	next.Disabled = false
-	if err := s.put(ctx, next); err != nil {
+	if err := s.put(ctx, release, next, true); err != nil {
 		return model.EventMonitor{}, err
 	}
 	return next.EventMonitor, nil
@@ -532,19 +572,32 @@ func (s *eventMonitors) resume(ctx context.Context, owner, id string) (model.Eve
 // never loaded, so the removal does not wait for that file.
 func (s *eventMonitors) remove(ctx context.Context, id string) (bool, error) {
 	removed := false
-	if err := s.halt(ctx, id, true, func() {
+	w, err := s.halt(ctx, id, true, func() bool {
 		if rec := s.records[id]; rec != nil {
 			s.dropLocked(rec)
 			s.removing[id] = rec.storedEventMonitor
 		}
 		_, ok := s.removing[id]
 		removed = removed || ok
-	}); err != nil {
+		return ok
+	})
+	if err != nil || w.absent {
 		return false, err
 	}
-	defer s.unlock()
-	defer s.awaitCommits(id)
-	return removed, s.storeCurrent()
+	if err = w.unstored; err == nil {
+		err = s.storeCurrent()
+		s.unlock()
+	}
+	if !removed {
+		return false, err
+	}
+	record := fmt.Sprintf("event monitor %q", id)
+	return true, s.settled(ctx, err, w.steps, monitorEventStep, record+" is removed", func() (string, string) {
+		if s.records[id] == nil {
+			return "", ""
+		}
+		return model.EventSuperseded, record + " was removed, but has been created again since"
+	})
 }
 
 // Caller holds mu.

@@ -6,11 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/koltyakov/control/internal/identity"
@@ -57,252 +57,6 @@ type storedEventSubscription struct {
 	Principal *standingPrincipal `json:"principal,omitempty"`
 }
 
-// storedEventState is one record of the state file. It holds what the pages up to
-// each source's cursor did. Counters, cooldown and hourly budget are exact in
-// normal operation and approximate after a crash or a wall-clock rollback: they
-// may miss or count twice firings from pages that were not stored. Tasks still
-// never run twice while their record or tombstone is retained. Sources replaces
-// the embedded Cursors, which only listings fill in.
-type storedEventState struct {
-	model.EventSubscriptionState
-	Instance  string                      `json:"instance"`
-	LastFired time.Time                   `json:"lastFired,omitzero"`
-	Firings   []eventFirings              `json:"firings,omitempty"`
-	Sources   map[string]eventSourceState `json:"sources,omitempty"`
-	// order ranks LastFired among firings of this process. Times cannot: the
-	// clock may have moved back.
-	order uint64
-}
-
-// eventFirings counts tasks started within one minute of the Unix clock.
-type eventFirings struct {
-	Minute int64 `json:"minute"`
-	Count  int   `json:"count"`
-}
-
-// eventSourceState is a subscription's position in one source's log. Name is
-// the source name given to every task after Cursor. Storing it with the cursor
-// keeps a task identical when its event is read again, even if the machine was
-// renamed in between.
-type eventSourceState struct {
-	Cursor string `json:"cursor,omitempty"`
-	Name   string `json:"name,omitempty"`
-	// Since is when this position was begun. An event read again after its
-	// position was evicted has a task from before that, which is already counted.
-	Since time.Time `json:"since,omitzero"`
-	Used  time.Time `json:"used"`
-	// progress is what was done after Cursor. A restart forgets it and reads the
-	// page again; task IDs then keep its events from running twice while their
-	// tasks are retained.
-	progress eventProgress
-	// wait is set while the next event of this rule has no outcome yet. It ends
-	// with the definition it is about, or when the position moves. A restart
-	// forgets it.
-	wait eventWait
-}
-
-// eventWait is why and until when one rule leaves one source's events alone.
-// Other rules go on with them.
-type eventWait struct {
-	version  uint64
-	failures int // In a row.
-	since    time.Time
-	due      time.Time
-	// node means that this node accepts no task of any rule. The wait then lasts
-	// as long as that does.
-	node bool
-	// at is the event, and happened its time by the source's clock.
-	at       model.EventCursor
-	happened time.Time
-	expired  bool // Counted.
-	// renewed is set once the event was tried again at once because a decision did
-	// not hold any more. The next time it waits like any other.
-	renewed bool
-	text    string
-}
-
-// current reports whether a definition still has to wait.
-func (w eventWait) current(version uint64) bool { return !w.since.IsZero() && w.version == version }
-
-// eventProgress is the part of a page that has an outcome. Decisions hold only
-// for the definition that made them. Tasks it started stay started.
-type eventProgress struct {
-	version uint64                       // The definition that decided.
-	reached model.EventCursor            // The last event it decided.
-	did     model.EventSubscriptionState // Counts to add, and the latest values.
-	// acted holds events after Cursor that have a task.
-	acted []model.EventCursor
-	// Firings are kept like those of storedEventState.
-	lastFired time.Time
-	order     uint64
-	firings   []eventFirings
-}
-
-// renew lets another definition decide the same events, except those that
-// already have a task.
-func (p *eventProgress) renew(version uint64) {
-	if p.version != version {
-		p.version, p.reached = version, model.EventCursor{}
-		p.did.Skipped, p.did.Expired, p.did.Failed, p.did.Denied = 0, 0, 0, 0
-	}
-}
-
-// has reports whether an event has an outcome.
-func (p *eventProgress) has(at model.EventCursor) bool {
-	return p.reached.Reached(at.Epoch, at.Seq) || slices.Contains(p.acted, at)
-}
-
-// restored reports whether a rule got further than a log goes now, with its
-// position, an unfinished page or a wait. The log was then replaced by an older copy
-// and assigns those sequence numbers again, possibly lower ones, too.
-func (s eventSourceState) restored(epoch string, head uint64) bool {
-	beyond := func(at model.EventCursor) bool { return at.Epoch == epoch && at.Seq > head }
-	return beyond(s.cursor()) || beyond(s.wait.at) || beyond(s.progress.reached) || slices.ContainsFunc(s.progress.acted, beyond)
-}
-
-// passed ends the wait for an event once that or a later one has an outcome.
-func (s *eventSourceState) passed(at model.EventCursor) {
-	if s.wait.at.Epoch != at.Epoch || s.wait.at.Seq <= at.Seq {
-		s.wait = eventWait{}
-	}
-}
-
-func (s eventSourceState) cursor() model.EventCursor {
-	cursor, _ := model.ParseEventCursor(s.Cursor)
-	return cursor
-}
-
-// fired accounts for a task started at a given time.
-func (p *eventProgress) fired(at time.Time, order uint64) {
-	p.firings = addFirings(p.firings, eventFirings{Minute: at.Unix() / 60, Count: 1})
-	if order != 0 {
-		p.lastFired, p.order = at, order
-	}
-}
-
-func addFirings(firings []eventFirings, more eventFirings) []eventFirings {
-	for i := range firings {
-		if firings[i].Minute == more.Minute {
-			firings[i].Count += more.Count
-			return firings
-		}
-	}
-	return append(firings, more)
-}
-
-// add accounts for what a page did.
-func (s *storedEventState) add(p eventProgress) {
-	s.Fired += p.did.Fired
-	s.Skipped += p.did.Skipped
-	s.Expired += p.did.Expired
-	s.Failed += p.did.Failed
-	s.Denied += p.did.Denied
-	if !p.did.LastEventAt.IsZero() {
-		s.LastEventAt = p.did.LastEventAt
-	}
-	s.LastTaskID = cmp.Or(p.did.LastTaskID, s.LastTaskID)
-	s.LastError = cmp.Or(p.did.LastError, s.LastError)
-	if p.order > s.order {
-		s.LastFired, s.order = p.lastFired, p.order
-	}
-	for _, f := range p.firings {
-		s.Firings = addFirings(s.Firings, f)
-	}
-}
-
-// effective is the state including every unfinished page, without Sources.
-func (s *storedEventState) effective() storedEventState {
-	state := *s
-	state.Sources, state.Firings = nil, slices.Clone(s.Firings)
-	for _, position := range s.Sources {
-		state.add(position.progress)
-	}
-	return state
-}
-
-// limited reports whether the cooldown or the hourly budget holds an action
-// back. The budget covers the current minute and the sixty before it, so it
-// holds for every hour, and a task counts for up to a minute longer. Times far
-// ahead were recorded before this node's clock moved back and do not count; the
-// next task replaces them.
-func (s *storedEventState) limited(sub model.EventSubscription, now time.Time) bool {
-	recent := 0
-	for _, f := range recentFirings(s.Firings, now) {
-		recent += f.Count
-	}
-	return recent >= sub.MaxPerHour || now.Sub(s.LastFired).Abs() < time.Duration(sub.CooldownSeconds)*time.Second
-}
-
-// recentFirings modifies its argument.
-func recentFirings(firings []eventFirings, now time.Time) []eventFirings {
-	minute := now.Unix() / 60
-	return slices.DeleteFunc(firings, func(f eventFirings) bool { return f.Minute < minute-60 || f.Minute > minute+60 })
-}
-
-// finish moves to a position after a page and accounts for the page. An earlier
-// page can have reached further, if this one is also for rules that select more
-// events, and an earlier definition can have acted on events beyond it.
-func (s *storedEventState) finish(source string, next eventSourceState, reading map[string]bool) {
-	position := s.Sources[source]
-	progress := position.progress
-	s.add(progress)
-	s.Firings = recentFirings(s.Firings, next.Used)
-	end := next.cursor()
-	for _, at := range progress.acted {
-		if at.Epoch == end.Epoch && !end.Reached(at.Epoch, at.Seq) {
-			next.progress.acted = append(next.progress.acted, at)
-		}
-	}
-	next.progress.version = progress.version
-	if at := progress.reached; at.Epoch == end.Epoch && at.Seq > end.Seq {
-		next.progress.reached = at
-	}
-	if at := position.wait.at; at.Epoch == end.Epoch && at.Seq > end.Seq {
-		next.wait = position.wait
-	}
-	s.put(source, next, reading)
-}
-
-// put stores a source's position, forgetting the least recently used source
-// beyond the limit, but none that is being read, and one with a waiting event only
-// if all others have one too. An evicted source starts again within maxAgeSeconds.
-func (s *storedEventState) put(source string, next eventSourceState, reading map[string]bool) {
-	if s.Sources == nil {
-		s.Sources = map[string]eventSourceState{}
-	}
-	s.Sources[source] = next
-	for len(s.Sources) > model.MaxEventSubscriptionSources {
-		oldest := ""
-		for id, state := range s.Sources {
-			if id == source || reading[id] {
-				continue
-			}
-			first := s.Sources[oldest]
-			if oldest == "" || cmp.Or(compareBool(!state.wait.since.IsZero(), !first.wait.since.IsZero()), state.Used.Compare(first.Used), cmp.Compare(id, oldest)) < 0 {
-				oldest = id
-			}
-		}
-		s.add(s.Sources[oldest].progress) // Its page will not be finished.
-		delete(s.Sources, oldest)
-	}
-}
-
-func compareBool(a, b bool) int {
-	switch {
-	case a == b:
-		return 0
-	case b:
-		return -1
-	}
-	return 1
-}
-
-func (s *storedEventState) clone() storedEventState {
-	next := *s
-	next.Firings, next.Sources = slices.Clone(s.Firings), maps.Clone(s.Sources)
-	return next
-}
-
 // eventSubscription is a live rule. Its fields are protected by
 // eventSubscriptions.mu, except that lifetime, firing and lock never change.
 type eventSubscription struct {
@@ -313,7 +67,6 @@ type eventSubscription struct {
 	supersede context.CancelFunc
 	state     storedEventState
 	reading   map[string]bool // Sources that a pull is reading.
-	fires     uint64          // Orders firings.
 	// lifetime ends when the subscription is removed, cancelling its tasks.
 	lifetime context.Context
 	remove   context.CancelFunc
@@ -348,12 +101,17 @@ type eventSubscriptions struct {
 	// definition it was not read for.
 	saving chan struct{}
 
+	// follow reads the sources of a rule that took effect. The engine sets it.
+	follow func(model.EventSubscription)
+
 	// Protected by mu.
 	records  map[string]*eventSubscription
-	orphaned bool // The state file describes a removed subscription.
+	orphaned map[string]bool // Removed subscriptions that the state file describes.
 	// unstored holds finished pages whose positions could not be stored. No other
-	// event is processed before they are, so there are never more than pulls.
+	// page is begun before they are, so there are never more than pulls.
 	unstored []eventCheckpoint
+	// touched counts changes of the states. The file has them up to written.
+	touched, written uint64
 }
 
 // eventCheckpoint is the end of a page that was given an outcome.
@@ -368,7 +126,7 @@ type eventCheckpoint struct {
 func openEventSubscriptions(dir, self string) *eventSubscriptions {
 	s := &eventSubscriptions{
 		statePath: filepath.Join(dir, "subscription-state.json"), self: self, now: time.Now, writeFile: store.Write,
-		saving: make(chan struct{}, 1), records: map[string]*eventSubscription{},
+		saving: make(chan struct{}, 1), records: map[string]*eventSubscription{}, orphaned: map[string]bool{}, follow: func(model.EventSubscription) {},
 	}
 	s.standingSet = newStandingSet(filepath.Join(dir, "subscriptions.json"), maxEventDefinitionsBytes,
 		eventRefused("event_subscription_limit", fmt.Sprintf("this node's event subscriptions would exceed %d bytes; shorten action arguments or remove one first", maxEventDefinitionsBytes)),
@@ -377,7 +135,7 @@ func openEventSubscriptions(dir, self string) *eventSubscriptions {
 	s.drop = func(id string) {
 		if rec := s.records[id]; rec != nil {
 			delete(s.records, id)
-			s.orphaned = true
+			s.orphaned[id] = true
 			s.changedLocked(rec)
 		}
 	}
@@ -402,6 +160,11 @@ func openEventSubscriptions(dir, self string) *eventSubscriptions {
 	if err := s.storeCurrent(); err != nil {
 		slog.Warn("store event subscription revisions", "path", s.path, "error", err)
 	}
+	s.loadStates()
+	return s
+}
+
+func (s *eventSubscriptions) loadStates() {
 	states, err := readEventStates(s.statePath)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		slog.Warn("event subscription state is unreadable; recent events are read again and counters start at zero", "path", s.statePath, "error", err)
@@ -414,7 +177,6 @@ func openEventSubscriptions(dir, self string) *eventSubscriptions {
 			rec.state = state
 		}
 	}
-	return s
 }
 
 func subscriptionID(sub storedEventSubscription) string { return sub.ID }
@@ -459,9 +221,10 @@ func readEventStates(path string) (map[string]storedEventState, error) {
 			return nil, fmt.Errorf("invalid state for %q", bounded(id, 64))
 		}
 		for source, position := range state.Sources {
-			if _, err := model.ParseEventCursor(position.Cursor); position.Cursor != "" && err != nil || source == model.EventSourceAny || !model.ValidEventSource(source) {
+			if position.validate() != nil || source == model.EventSourceAny || !model.ValidEventSource(source) {
 				return nil, fmt.Errorf("invalid source position for %q", bounded(id, 64))
 			}
+			state.Sources[source] = position.complete()
 		}
 	}
 	return states, nil
@@ -479,8 +242,7 @@ func (s *eventSubscriptions) list() []model.EventSubscriptionEntry {
 	defer s.mu.Unlock()
 	entries := make([]model.EventSubscriptionEntry, 0, len(s.records))
 	for _, rec := range s.records {
-		effective := rec.state.effective()
-		state := effective.EventSubscriptionState
+		state := rec.state.EventSubscriptionState
 		state.LastError = cmp.Or(rec.unread.text, rec.waitingLocked(), state.LastError)
 		state.Cursors = map[string]string{}
 		for source, position := range rec.state.Sources {
@@ -492,6 +254,7 @@ func (s *eventSubscriptions) list() []model.EventSubscriptionEntry {
 	}
 	for id, sub := range s.removing {
 		if s.records[id] == nil {
+			sub.Expires = ended(sub.Created)
 			entries = append(entries, model.EventSubscriptionEntry{EventSubscription: sub.EventSubscription, State: model.EventSubscriptionState{LastError: removalPending}})
 		}
 	}
@@ -500,10 +263,10 @@ func (s *eventSubscriptions) list() []model.EventSubscriptionEntry {
 
 // waitingLocked explains the wait that began last. Caller holds mu.
 func (rec *eventSubscription) waitingLocked() string {
-	var last eventWait
+	var last eventRetry
 	for _, position := range rec.state.Sources {
-		if w := position.wait; w.current(rec.version) && w.since.After(last.since) {
-			last = w
+		if !rec.Disabled && position.waits(rec.Revision) && position.retry.since.After(last.since) {
+			last = position.retry
 		}
 	}
 	return last.text
@@ -526,15 +289,30 @@ func (s *eventSubscriptions) changedLocked(rec *eventSubscription) {
 	rec.admission, rec.supersede = context.WithCancel(context.Background())
 }
 
+// abandonLocked ends the waits for events of sources that a rule does not follow any
+// more. Caller holds mu.
+func (s *eventSubscriptions) abandonLocked(rec *eventSubscription, followed string) {
+	for source, position := range rec.state.Sources {
+		if len(position.Waiting) != 0 && source != followed && followed != model.EventSourceAny {
+			position.Waiting = nil
+			rec.state.Sources[source] = position
+			s.touched++
+		}
+	}
+}
+
 // put stores next and puts it into effect, in the place of reclaimed. Caller holds
-// writing.
-func (s *eventSubscriptions) put(ctx context.Context, next storedEventSubscription, reclaimed ...string) error {
+// writing, which release ends before put waits for anything but the file.
+func (s *eventSubscriptions) put(ctx context.Context, release func(), next storedEventSubscription, resuming bool, reclaimed ...string) error {
 	select {
 	case s.saving <- struct{}{}:
 	case <-ctx.Done():
 		return authorityEnded(ctx)
 	}
-	adopted, err := s.adoptAs(ctx, next, func(next storedEventSubscription) {
+	var version uint64 // Of the definition, if it took effect.
+	var current model.EventSubscription
+	var changed *eventSubscription
+	adopted, steps, err := s.adoptAs(ctx, next, func(next storedEventSubscription) {
 		rec := s.records[next.ID]
 		if rec == nil {
 			rec = newEventSubscription(next)
@@ -542,20 +320,31 @@ func (s *eventSubscriptions) put(ctx context.Context, next storedEventSubscripti
 		}
 		if rec.Source != next.Source {
 			rec.unread = sourceProblem{}
+			s.abandonLocked(rec, next.Source)
 		}
 		rec.storedEventSubscription = next
 		s.changedLocked(rec)
+		changed, version, current = rec, rec.version, next.EventSubscription
+	}, func() {
+		if changed != nil {
+			s.follow(current) // Whatever the answer will be, and when.
+		}
 	}, reclaimed...)
 	<-s.saving
 	if !adopted {
 		return err // Nothing was replaced.
 	}
+	release()
 	// With the clock set back during the write, a reclaimed one can have begun a step.
-	for _, id := range append(reclaimed, next.ID) {
-		s.awaitCommits(id)
-	}
-	return err
+	record := fmt.Sprintf("event subscription %q", next.ID)
+	return s.settled(ctx, err, steps, eventTaskStep, record+" is in effect", func() (string, string) {
+		rec := s.records[next.ID]
+		exists := rec != nil
+		return overtakenBy(record, "event_subscription_not_found", exists, rec == changed, exists && rec.Disabled && !next.Disabled, false, exists && rec.version != version && !resuming)
+	})
 }
+
+const eventTaskStep = "a task that an earlier definition was starting"
 
 var (
 	errRuleEnded   = errors.New("the rule that submitted this task has changed or expired")
@@ -612,7 +401,8 @@ func (s *eventSubscriptions) set(ctx context.Context, owner string, principal *s
 	if err := s.lock(ctx); err != nil {
 		return model.EventSubscription{}, err
 	}
-	defer s.unlock()
+	release := sync.OnceFunc(s.unlock)
+	defer release()
 	now := s.now().UTC().Round(0)
 	sub.Owner, sub.Created, sub.Revision, sub.IfRevision = owner, now, identity.NewID(), ""
 	if sub.Expired(now) {
@@ -620,6 +410,7 @@ func (s *eventSubscriptions) set(ctx context.Context, owner string, principal *s
 	}
 	next := storedEventSubscription{EventSubscription: sub, Instance: identity.NewID(), Principal: principal}
 	s.mu.Lock()
+	s.adopting.id = sub.ID
 	// An expired subscription stays listed until its place is needed. Its
 	// remaining tasks were started in time and run to their end.
 	var reclaimed []string
@@ -666,11 +457,20 @@ func (s *eventSubscriptions) set(ctx context.Context, owner string, principal *s
 			next.Created = existing.Created
 		}
 	}
-	// An expired subscription begins nothing more.
-	for _, id := range reclaimed {
-		s.awaitCommits(id)
+	s.mu.Lock()
+	steps := s.stepsLocked(reclaimed...)
+	s.mu.Unlock()
+	if len(steps) != 0 {
+		// An expired subscription begins nothing more. Others can make changes while
+		// this waits, so everything is decided anew after it.
+		release()
+		if err := s.await(ctx, steps); err != nil {
+			return model.EventSubscription{}, err
+		}
+		sub.IfRevision = required
+		return s.set(ctx, owner, principal, sub)
 	}
-	if err := s.put(ctx, next, reclaimed...); err != nil {
+	if err := s.put(ctx, release, next, false, reclaimed...); err != nil {
 		return model.EventSubscription{}, err
 	}
 	return next.EventSubscription, nil
@@ -678,29 +478,43 @@ func (s *eventSubscriptions) set(ctx context.Context, owner string, principal *s
 
 // pause stops a subscription from running actions at once, without waiting for
 // a write in progress, and then makes that durable even if the caller has gone.
-// It has succeeded if the subscription was removed meanwhile.
 func (s *eventSubscriptions) pause(ctx context.Context, id string) (model.EventSubscription, error) {
-	var paused model.EventSubscription
-	if err := s.halt(ctx, id, false, func() {
-		if rec := s.records[id]; rec != nil {
-			if !rec.Disabled {
-				rec.Disabled = true
-				s.changedLocked(rec)
-			}
-			paused = rec.EventSubscription
+	var paused *eventSubscription
+	w, err := s.halt(ctx, id, false, func() bool {
+		rec := s.records[id]
+		if rec == nil {
+			return false
 		}
+		if !rec.Disabled {
+			rec.Disabled = true
+			s.changedLocked(rec)
+		}
+		paused = rec
+		return true
+	})
+	if err != nil {
+		return model.EventSubscription{}, err
+	}
+	if w.absent {
+		return model.EventSubscription{}, eventSubscriptionMissing(id)
+	}
+	if err = w.unstored; err == nil {
+		err = s.storeCurrent()
+		s.unlock()
+	}
+	if paused == nil {
+		return model.EventSubscription{}, cmp.Or(err, eventSubscriptionMissing(id))
+	}
+	record := fmt.Sprintf("event subscription %q", id)
+	var stored model.EventSubscription
+	if err := s.settled(ctx, err, w.steps, eventTaskStep, record+" is paused", func() (string, string) {
+		rec := s.records[id]
+		stored = paused.EventSubscription
+		return overtakenBy(record, "event_subscription_not_found", rec != nil, rec == paused, false, !paused.Disabled, false)
 	}); err != nil {
 		return model.EventSubscription{}, err
 	}
-	defer s.unlock()
-	defer s.awaitCommits(id)
-	if err := s.storeCurrent(); err != nil {
-		return model.EventSubscription{}, err
-	}
-	if paused.ID == "" {
-		return model.EventSubscription{}, eventSubscriptionMissing(id)
-	}
-	return paused, nil
+	return stored, nil
 }
 
 func eventSubscriptionMissing(id string) error {
@@ -710,11 +524,19 @@ func eventSubscriptionMissing(id string) error {
 // resume enables a subscription again for its owner or the local API. Events
 // that arrived while it was paused still run if they are within maxAgeSeconds.
 func (s *eventSubscriptions) resume(ctx context.Context, owner, id string) (model.EventSubscription, error) {
+	s.mu.Lock()
+	absent := s.records[id] == nil && s.adopting.id != id
+	s.mu.Unlock()
+	if absent {
+		return model.EventSubscription{}, eventSubscriptionMissing(id)
+	}
 	if err := s.lock(ctx); err != nil {
 		return model.EventSubscription{}, err
 	}
-	defer s.unlock()
+	release := sync.OnceFunc(s.unlock)
+	defer release()
 	s.mu.Lock()
+	s.adopting.id = id
 	var next storedEventSubscription
 	if rec := s.records[id]; rec != nil {
 		next = rec.storedEventSubscription
@@ -729,10 +551,12 @@ func (s *eventSubscriptions) resume(ctx context.Context, owner, id string) (mode
 	case next.Expired(s.now()):
 		return model.EventSubscription{}, errors.New("event subscription has expired; create it again")
 	case !next.Disabled && clean:
+		release()
+		s.follow(next.EventSubscription)
 		return next.EventSubscription, nil
 	}
 	next.Disabled = false
-	if err := s.put(ctx, next); err != nil {
+	if err := s.put(ctx, release, next, true); err != nil {
 		return model.EventSubscription{}, err
 	}
 	return next.EventSubscription, nil
@@ -744,22 +568,31 @@ func (s *eventSubscriptions) resume(ctx context.Context, owner, id string) (mode
 // precondition it first waits for the writer, as set does.
 func (s *eventSubscriptions) remove(ctx context.Context, q model.EventUnsubscribeRequest) (bool, error) {
 	removed := false
-	withdraw := func() {
+	withdraw := func() bool {
 		if rec := s.records[q.ID]; rec != nil {
 			delete(s.records, q.ID)
-			s.orphaned = true
+			s.orphaned[q.ID] = true
 			s.changedLocked(rec)
 			rec.remove()
 			s.removing[q.ID] = rec.storedEventSubscription
 		}
 		_, ok := s.removing[q.ID]
 		removed = removed || ok
+		return ok || s.orphaned[q.ID] // Its recorded state may be left.
 	}
+	var w withdrawal
 	if q.IfRevision == "" {
-		if err := s.halt(ctx, q.ID, true, withdraw); err != nil {
+		var err error
+		if w, err = s.halt(ctx, q.ID, true, withdraw); err != nil || w.absent {
 			return false, err
 		}
 	} else {
+		absent := false
+		if err := s.withdraw(ctx, func() {
+			absent = s.records[q.ID] == nil && s.absentLocked(q.ID) && !s.orphaned[q.ID]
+		}); err != nil || absent {
+			return false, err
+		}
 		if err := s.lock(ctx); err != nil {
 			return false, err
 		}
@@ -769,47 +602,69 @@ func (s *eventSubscriptions) remove(ctx context.Context, q model.EventUnsubscrib
 			if rec := s.records[q.ID]; rec != nil {
 				current, exists = rec.storedEventSubscription, true
 			}
-			if changed = exists && current.Revision != q.IfRevision; !changed {
-				withdraw()
+			if changed = exists && current.Revision != q.IfRevision; !changed && withdraw() {
+				w.steps = s.stepsLocked(q.ID)
 			}
 		}); err != nil || changed {
 			s.unlock()
 			return false, cmp.Or(err, eventSubscriptionChanged(q.ID))
 		}
 	}
-	defer s.unlock()
-	defer s.awaitCommits(q.ID)
-	if err := s.storeCurrent(); err != nil {
-		return removed, err
+	err := w.unstored
+	if err == nil {
+		if err = s.storeCurrent(); err == nil {
+			err = s.dropState()
+		}
+		s.unlock()
 	}
-	return removed, s.dropState()
+	if !removed {
+		return false, err // There is nothing whose steps would matter.
+	}
+	record := fmt.Sprintf("event subscription %q", q.ID)
+	return true, s.settled(ctx, err, w.steps, eventTaskStep, record+" is removed", func() (string, string) {
+		if s.records[q.ID] == nil {
+			return "", ""
+		}
+		return model.EventSuperseded, record + " was removed, but has been created again since"
+	})
 }
 
 // dropState rewrites the state file without removed subscriptions.
 func (s *eventSubscriptions) dropState() error {
-	s.saving <- struct{}{}
-	defer func() { <-s.saving }()
 	s.mu.Lock()
-	orphaned, states := s.orphaned, s.statesLocked(nil)
+	orphaned := len(s.orphaned)
 	s.mu.Unlock()
-	if !orphaned {
+	if orphaned == 0 {
 		return nil
 	}
-	if err := s.writeFile(s.statePath, states); err != nil {
-		return eventStorageFailed("unknown", "the subscription is removed but its recorded state is not; repeat the removal", err)
+	if err := s.saveStates(context.Background(), keepStates); err != nil {
+		return eventStorageFailed("unknown", "the subscription is removed but its recorded state is not; "+repeatWithdrawal, err)
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.statesStoredLocked(states)
 	return nil
+}
+
+// close stores what is known about unfinished pages and waiting events, so that a
+// restart goes on with it. Nothing changes the states any more.
+func (s *eventSubscriptions) close() {
+	s.mu.Lock()
+	stored := s.touched == s.written
+	s.mu.Unlock()
+	if stored {
+		return
+	}
+	if err := cmp.Or(s.flush(context.Background()), s.saveStates(context.Background(), keepStates)); err != nil {
+		slog.Warn("store event subscription state; events can be counted again after a restart", "path", s.statePath, "error", err)
+	}
 }
 
 // statesStoredLocked notes whether a subscription was removed while its state
 // was written. Caller holds saving and mu.
 func (s *eventSubscriptions) statesStoredLocked(states map[string]storedEventState) {
-	s.orphaned = false
+	clear(s.orphaned)
 	for id := range states {
-		s.orphaned = s.orphaned || s.records[id] == nil
+		if s.records[id] == nil {
+			s.orphaned[id] = true
+		}
 	}
 }
 
@@ -818,9 +673,7 @@ func (s *eventSubscriptions) statesLocked(change func(*eventSubscription, *store
 	states := make(map[string]storedEventState, len(s.records))
 	for id, rec := range s.records {
 		state := rec.state.clone()
-		if change != nil {
-			change(rec, &state)
-		}
+		change(rec, &state)
 		states[id] = state
 	}
 	return states
@@ -831,10 +684,16 @@ type eventStateError struct{ error }
 
 func (e eventStateError) Unwrap() error { return e.error }
 
-// saveStates makes a change of the stored states durable and only then applies
-// it. plan runs with mu held and returns the change, which is applied twice, with
-// the same result, or nil if there is nothing to store. A failed write leaves
-// everything in place.
+// keepStates is a plan that stores the states as they are.
+func keepStates() func(*eventSubscription, *storedEventState) {
+	return func(*eventSubscription, *storedEventState) {}
+}
+
+// saveStates makes a change of positions durable and only then applies it. plan
+// runs with mu held and returns the change, which is applied twice, with the same
+// result, or nil if there is nothing to store. The file gets everything else as it
+// is then, so counters and what they counted always belong together. A failed write
+// leaves everything in place.
 func (s *eventSubscriptions) saveStates(ctx context.Context, plan func() func(*eventSubscription, *storedEventState)) error {
 	select {
 	case s.saving <- struct{}{}:
@@ -848,14 +707,16 @@ func (s *eventSubscriptions) saveStates(ctx context.Context, plan func() func(*e
 		s.mu.Unlock()
 		return nil
 	}
-	states := s.statesLocked(change)
+	states, touched := s.statesLocked(change), s.touched
 	s.mu.Unlock()
+	boundOccurrences(states, maxStoredOccurrences)
 	if err := s.writeFile(s.statePath, states); err != nil {
 		return eventStateError{fmt.Errorf("store event subscription state: %w", err)}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.statesStoredLocked(states)
+	s.written = touched
 	for _, rec := range s.records {
 		change(rec, &rec.state)
 	}

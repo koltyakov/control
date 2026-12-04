@@ -103,7 +103,9 @@ type EventSubscriptionReport struct {
 	// changed.
 	Subscription *model.EventSubscription `json:"subscription,omitempty"`
 	Shares       []EventShareReport       `json:"shares,omitempty"`
-	Note         string                   `json:"note,omitempty"`
+	// Note says what else there is to know. With a change that is in effect, it
+	// says that an earlier step on the same ID had not settled.
+	Note string `json:"note,omitempty"`
 }
 
 func (r EventSubscriptionReport) String() string {
@@ -121,7 +123,7 @@ func (r EventSubscriptionReport) String() string {
 		}
 	}
 	fmt.Fprintf(&b, "subscription %s on %s: ", r.ID, r.Node)
-	state(r.State, r.LastState, r.Observed, "")
+	state(r.State, r.LastState, r.Observed, r.Note)
 	for _, share := range r.Shares {
 		fmt.Fprintf(&b, "; share %s on %s: ", share.ID, share.Source)
 		state(share.State, share.LastState, share.Observed, share.Detail)
@@ -162,15 +164,18 @@ func (e Events) subscription(ctx context.Context, node, id string) (*model.Event
 	if err != nil {
 		return nil, recordVersion{}, err
 	}
-	i := slices.IndexFunc(entries, func(entry model.EventSubscriptionEntry) bool { return entry.ID == id })
-	if i < 0 {
-		return nil, absentRecord, nil
-	}
-	version, err := versionAt(entries[i].Revision)
+	version := absentRecord
+	entry, err := selectEvent(entries, "subscriptions", id, func(entry model.EventSubscriptionEntry) string { return entry.ID }, func(entry model.EventSubscriptionEntry) error {
+		var err error
+		if version, err = versionAt(entry.Revision); err != nil {
+			return err
+		}
+		return entry.Validate()
+	})
 	if err != nil {
-		return nil, recordVersion{}, eventInput(err)
+		return nil, recordVersion{}, err
 	}
-	return &entries[i], version, nil
+	return entry, version, nil
 }
 
 // managedShare is one share that this client changes for a subscription. Every
@@ -200,16 +205,38 @@ func (e Events) openShare(ctx context.Context, source, consumer, id string) *man
 		s.readErr = err
 		return s
 	}
-	s.saw(EventShareAbsent, eventSeenBefore)
-	s.version = absentRecord
-	if i := slices.IndexFunc(shares, func(share model.EventShare) bool { return share.ID == id }); i >= 0 {
-		s.found = &shares[i]
-		s.saw(EventShareKept, eventSeenBefore)
-		if s.version, s.readErr = versionAt(s.found.Revision); s.found.Fleet || !slices.Equal(s.found.Readers, []string{consumer}) {
-			s.readErr = errors.New("the share does not name exactly this subscription's machine, so it is not managed here")
+	version := absentRecord
+	found, err := selectEvent(shares, "shares", id, func(share model.EventShare) string { return share.ID }, func(share model.EventShare) error {
+		var err error
+		if version, err = versionAt(share.Revision); err != nil {
+			return err
 		}
+		if share.Fleet || !slices.Equal(share.Readers, []string{consumer}) {
+			return errors.New("the share does not name exactly this subscription's machine, so it is not managed here")
+		}
+		return share.Validate()
+	})
+	if err != nil {
+		s.readErr = err
+		return s
+	}
+	s.found, s.version = found, version
+	s.saw(EventShareAbsent, eventSeenBefore)
+	if found != nil {
+		s.saw(EventShareKept, eventSeenBefore)
 	}
 	return s
+}
+
+// unusable returns an error if the source answered with something that nothing
+// can be decided by. A source that could not be asked only matters to the step
+// that needs its share.
+func (s *managedShare) unusable() error {
+	if s == nil || !eventReplyUnconfirmed(s.readErr) {
+		return nil
+	}
+	s.report.Detail = fmt.Sprintf("%v; check it. If nothing needs it, %s removes it whatever it says, and this request can be repeated", s.readErr, s.unshareCommand())
+	return s.readErr
 }
 
 func (s *managedShare) saw(state, when string) {
@@ -344,6 +371,7 @@ func (s *managedShare) left(reason string) {
 type eventRuleFlow struct {
 	report EventSubscriptionReport
 	shares []*managedShare
+	effect bool // The subscription was changed, whatever it is now.
 }
 
 func (f *eventRuleFlow) finish() EventSubscriptionReport {
@@ -371,7 +399,7 @@ func (f *eventRuleFlow) fail(err error, message string) (EventSubscriptionReport
 	case EventRuleCreated, EventRuleReplaced, EventRuleRemoved, EventRuleUnknown:
 		outcome = "unknown"
 	}
-	if slices.ContainsFunc(f.shares, func(s *managedShare) bool { return s.effect }) {
+	if f.effect || eventReplyUnconfirmed(err) || slices.ContainsFunc(f.shares, func(s *managedShare) bool { return s.effect }) {
 		outcome = "unknown"
 	}
 	report := f.finish()
@@ -392,7 +420,9 @@ func (f *eventRuleFlow) changed(former *model.EventSubscriptionEntry) {
 // is conditional on what was read at the start. If someone else changes the
 // subscription or one of its shares meanwhile, or a reply does not confirm a
 // write, Subscribe stops there and reports how far it got. Failures are
-// *EventSubscriptionError once the rule is known to be valid.
+// *EventSubscriptionError once the rule is known to be valid. A node can answer
+// that the subscription is in effect while an earlier step on its ID has not
+// settled. Subscribe then reads it back and goes on.
 func (e Events) Subscribe(ctx context.Context, q EventSubscribeRequest) (EventSubscriptionReport, error) {
 	s := q.Subscription
 	if s.ID == "" {
@@ -442,12 +472,49 @@ func (e Events) Subscribe(ctx context.Context, q EventSubscribeRequest) (EventSu
 	if s.Share != "" {
 		share = e.openShare(ctx, s.Source, consumer.ID, shareID)
 		f.shares = append([]*managedShare{share}, f.shares...)
+	}
+	for _, opened := range f.shares {
+		if err := opened.unusable(); err != nil {
+			return f.fail(err, "read the subscription's shares; nothing was changed")
+		}
+	}
+	if share != nil {
 		if err := share.prepare(ctx, want); err != nil {
 			return f.fail(err, "share the events with the subscribing node; the subscription was not sent")
 		}
 	}
 
+	done := EventRuleCreated
+	if former != nil {
+		done = EventRuleReplaced
+	}
 	stored, err := conditionalEvents{e}.writeSubscription(ctx, consumer.ID, version, s)
+	if note := eventStepNote(s.ID, err); note != "" {
+		f.effect = true
+		f.report.State, f.report.Observed, f.report.Note = done, eventSeenAnswered, note
+		listed, confirmed, readErr := conditionalEvents{e}.storedSubscription(ctx, consumer.ID, version, s)
+		if !confirmed {
+			const stopped = "No share was taken back; list the node's subscriptions and these shares before deciding what to keep"
+			if old != nil && old.found != nil {
+				old.report.Detail = fmt.Sprintf("not removed, because this request stopped; run %s unless the current subscription uses it", old.unshareCommand())
+			}
+			if readErr != nil {
+				// The subscription uses the share, which may only be too wide.
+				if share != nil && !sameShareGrant(*share.found, want) {
+					share.report.Detail = "not narrowed to the subscribed types, because this request stopped; repeat the subscription to narrow it"
+				}
+				if eventReplyUnconfirmed(readErr) {
+					err = readErr
+				}
+				return f.fail(err, fmt.Sprintf("the subscription is in effect, but could not be read back (%v), and this request stopped. %s", readErr, stopped))
+			}
+			f.report.State, f.report.LastState, f.report.Subscription = EventRuleChanged, done, listed
+			f.report.Note = fmt.Sprintf("the change took effect, and the subscription was changed or removed since; an earlier step on %s had not settled when the node answered", s.ID)
+			share.left("because the subscription was changed again")
+			return f.fail(&model.RPCError{Code: model.EventSubscriptionChanged, Outcome: "unknown", Message: "the node lists another definition, or none"}, "the subscription took effect, but was changed or removed since, and this request stopped. "+stopped)
+		}
+		stored, err = *listed, nil
+	}
 	if err != nil {
 		switch {
 		case eventConflict(err):
@@ -468,10 +535,7 @@ func (e Events) Subscribe(ctx context.Context, q EventSubscribeRequest) (EventSu
 		share.left("although the subscription was refused")
 		return f.fail(err, "the subscription was not accepted")
 	}
-	f.report.State, f.report.Observed, f.report.Subscription = EventRuleCreated, eventSeenAnswered, &stored
-	if former != nil {
-		f.report.State = EventRuleReplaced
-	}
+	f.report.State, f.report.Observed, f.report.Subscription = done, eventSeenAnswered, &stored
 	if share != nil {
 		if err := share.settle(ctx, want); err != nil {
 			if old != nil && old.found != nil {
@@ -491,8 +555,9 @@ func (e Events) Subscribe(ctx context.Context, q EventSubscribeRequest) (EventSu
 // Unsubscribe removes a subscription and the tasks it started, and then the
 // share recorded with it. It removes only what it read at the start, and stops
 // when someone else changed that or a reply does not confirm a removal. The
-// report tells the subscription and the share apart. A share that stays for another reason is not an error: the
-// subscription is already gone.
+// report tells the subscription and the share apart. A share that stays for
+// another reason is not an error: the subscription is already gone. So it is when
+// the node answers that an earlier step of it has not settled.
 func (e Events) Unsubscribe(ctx context.Context, node, id string) (EventSubscriptionReport, error) {
 	if !model.ValidEventRuleID(id) {
 		return EventSubscriptionReport{}, eventInput(errors.New("a valid subscription ID is required"))
@@ -520,6 +585,9 @@ func (e Events) Unsubscribe(ctx context.Context, node, id string) (EventSubscrip
 		share = e.openShare(ctx, entry.Source, consumer.ID, shareID)
 		f.shares = append(f.shares, share)
 	}
+	if err := share.unusable(); err != nil {
+		return f.fail(err, "read the subscription's share; nothing was changed")
+	}
 	removed, err := conditionalEvents{e}.removeSubscription(ctx, consumer.ID, version, id)
 	if err != nil {
 		if eventConflict(err) {
@@ -535,7 +603,7 @@ func (e Events) Unsubscribe(ctx context.Context, node, id string) (EventSubscrip
 		}
 		return f.fail(err, message)
 	}
-	f.report.State, f.report.Observed = EventRuleAbsent, eventSeenAnswered
+	f.report.State, f.report.Observed, f.report.Note = EventRuleAbsent, eventSeenAnswered, removed.Note
 	if removed.Removed {
 		f.report.State = EventRuleRemoved
 	}

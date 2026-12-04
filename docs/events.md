@@ -235,7 +235,13 @@ Every accepted write gives a share a new `revision`, even one that repeats it. T
 
 Each subscription to a named source gets a share of its own on that source. Its ID is `sub-` followed by 24 hexadecimal digits derived from the consumer and the subscription, and its only reader is the consumer. `subscribe` creates it, adapts its types and expiry when you replace the subscription, and moves it when the source changes. It writes the share every time, even when nothing about it changes, so that your current key answers for it under a [fleet lock](#the-fleet-lock). `unsubscribe` removes it. The client refuses to create or replace a share with the `sub-` prefix by hand, but lists and removes it like any other.
 
-Both commands first read the subscription and its share, and then change each only if it is still as they read it. If someone else changed one of them meanwhile, the command stops with `event_subscription_changed` or `event_share_conflict`, changes nothing more and exits with an error. They also check every reply. The reply to a write has to describe exactly the record that was sent, with a new revision. The reply to a removal has to say whether there was a record. If a reply does not confirm the change or cannot be read, for example because the node runs an older version, the command stops with `event_reply_invalid` and changes nothing more. It is then not certain what was stored. If that happens while the subscription is removed, its share stays, and the result names it. Upgrade the node and look at the records on both machines before you repeat the command.
+Both commands first read the subscription and its share. They change nothing if a list is unusable: it cannot be decoded, it has one of these records twice, incomplete or without a usable revision, or the share names other readers than this consumer. They then change each record only if it is still as they read it. If someone else changed one of them meanwhile, the command stops with `event_subscription_changed` or `event_share_conflict`, changes nothing more and exits with an error. They also check every reply. The reply to a write has to describe exactly the record that was sent, with a new revision. The reply to a removal has to say whether there was a record. If a list or reply is not usable, for example because the node runs an older version, the command stops with `event_reply_invalid` and changes nothing more. After a change it is then not certain what was stored. If it was a list at the start, nothing was changed, although the outcome is `unknown` here too, and the message says so. If it was the reply to the removal of the subscription, its share stays, and the result names it. Upgrade the node and look at the records on both machines before you repeat the command.
+
+`unsubscribe` therefore keeps the rule if the source returns an unusable list, or if somebody changed the managed share to name other readers. For a share that was changed, the `detail` names the `control event unshare` command that removes it. Then repeat `unsubscribe`. A source that is offline does not prevent it. If a source's whole list stays unusable, remove the rule directly, and the share with `control event unshare`:
+
+```sh
+control call notifier events.unsubscribe '{"id":"vpn-down-telegram"}'
+```
 
 Subscription and share are on two machines, so a command can also succeed on one and fail on the other. The result gives each its own `state` and says when it was `observed`. It is not necessarily the present state, since others can change both at any time.
 
@@ -320,7 +326,7 @@ An `exec.run` action still runs with the node's OS permissions, like every comma
 
 With `"source": "*"` a rule reacts to every other machine that shares matching events with the consumer. It creates no shares. Create a `fleet` share, or one that names the consumer, on each source.
 
-Such a rule depends on hints, as described under [delivery](#what-is-guaranteed). It keeps positions for the 256 most recently used sources. The consumer also schedules at most 256 sources at a time that no rule names. With more than that, a rule that waits with an event of one of them can lose its next try. It then continues at that source's next hint, or when the consumer reconnects to the gateway. It does not include events of the node it runs on.
+Such a rule depends on hints, as described under [delivery](#what-is-guaranteed). It keeps positions for the 256 most recently used sources. A source with an event that waits keeps its place. If all 256 have one, the rule ignores other sources until a place is free, and then follows them from their next hint. A wait ends at the latest when the event is older than `maxAgeSeconds`, also if its source is gone. The consumer checks that about every five minutes. The consumer also schedules at most 256 sources at a time that no rule names. With more than that, a rule that waits with an event of one of them can lose its next try. It then continues at that source's next hint, or when the consumer reconnects to the gateway. It does not include events of the node it runs on.
 
 ### React to a node's own events
 
@@ -343,12 +349,29 @@ control event unsubscribe notifier vpn-down-telegram
 | List | Any permitted account client | Every rule on the node with its counters, whoever created it |
 | Pause | Any permitted account client | No further action starts. Accepted tasks continue |
 | Resume | The creating owner, or the node's local API | Events that arrived meanwhile still run if they are within `maxAgeSeconds` |
-| Replace | The creating owner | Takes effect at once, also for events that wait. An event that already started a task starts no second one |
+| Replace | The creating owner | Takes effect at once, also for events that wait. An event that already started a task starts no second one. The counters go on |
 | Remove | Any permitted account client | The rule and its position are gone. Its queued and running tasks are cancelled |
 
 "Permitted" means an account client that the node's `allow` rules let use the method. Pausing and removing need no ownership because they only reduce what a machine does. Cancellation stops a running command. It cannot undo what the command already did. The tasks that a removed rule had started stay in the task history.
 
-Once a pause, removal or replacement has returned, the previous definition starts nothing more. The command waits for a task that is being accepted at that moment. The same holds when somebody else takes over the ID of an expired rule. A pause or removal under an instruction grant that has ended is refused and changes nothing. Otherwise it takes effect before it is stored. If storing fails, the command reports `event_storage_failed` although the rule has stopped, and a restart of the node may bring the rule back. Repeat the command then. A removed rule stays in the listing, with the reason in `lastError`, until its removal is stored. If someone else removes a rule while you pause or remove it, your command still succeeds.
+Once a pause, removal or replacement has returned without an error or `note`, the previous definition starts nothing more. The command waits for a task that is being accepted at that moment. The same holds when somebody else takes over the ID of an expired rule.
+
+This wait normally takes milliseconds. It ends early if the request ends or the node stops, for example because a disk hangs. In both cases the node then looks at the record again and answers for its state at that moment:
+
+| State of the record | Answer |
+| --- | --- |
+| As you requested, and the wait was complete | Success |
+| As you requested, but the wait ended early | `event_step_pending`. A task that the earlier definition was starting may still appear once. Do not repeat the change |
+| You created, replaced, resumed or paused it, and it was removed since | `event_subscription_not_found`, here with outcome `unknown` |
+| Somebody else changed it since, so that your change does not hold any more | `event_superseded` |
+
+Your change does not hold any more if a rule that you created, replaced or resumed was paused, if one that you created or replaced was changed again, if one that you paused was resumed or replaced, or if an ID was removed and created again. The message says which. Read the record before you do anything else.
+
+The commands treat `event_step_pending` as success and put the node's message into a `note`. `subscribe` and `monitor set` first read the record back, and fail if that does not confirm it. `event_superseded` is an error. After it, `subscribe` and `unsubscribe` report the rule as `unknown`, change nothing more and leave the shares as they are.
+
+A pause or removal under an instruction grant that has ended is refused and changes nothing. Otherwise it takes effect before it is stored. If storing fails, the command reports `event_storage_failed` although the rule has stopped, and a restart of the node may bring the rule back. The same happens if the request ends or the node stops while another change is being stored, also when you remove a share. It is then not known whether the change was stored. Read the current record first. Repeat the command only if that is still the one that you want to change. For `events.unsubscribe` and `events.unshare`, put its `revision` into `ifRevision`.
+
+A removed rule stays in the listing until its removal is stored, with the reason in `lastError` and an `expires` time equal to `created`, so that nobody takes it for a live one. Removed shares stay listed too, but are not marked. If someone else removes a rule while you remove it, your command still succeeds. Pausing or resuming a rule that does not exist fails with `event_subscription_not_found`, and removing it returns `removed: false`.
 
 ### Read the counters
 
@@ -365,6 +388,8 @@ Once a pause, removal or replacement has returned, the previous definition start
 | `lastError` | Why a source cannot be read. Otherwise why an event of this rule waits, for example `waits: this node is leased`. Otherwise the last failure |
 | `cursors` | The position read from each source |
 
+The counters never decrease while the rule exists, also when you replace it. An event is counted once for each outcome. After a replacement, the new definition decides about unfinished events for itself, so such an event can be in two counters, for example `denied` for the old definition and `fired` for the new one.
+
 None of the skipped, expired, failed or denied events is tried again. An event waits only while the node is leased, disabled, reserved for maintenance or stopping, while its task queue is full, or while a decision about the fleet lock is missing. It is in none of the counters yet.
 
 ## What is guaranteed
@@ -377,7 +402,7 @@ None of the skipped, expired, failed or denied events is tried again. An event w
 
 **Events of one source are handled in order.** Each rule decides about them by sequence number. Their tasks can overlap and finish in another order.
 
-**A waiting rule holds up only itself.** If a rule cannot act on an event yet, it stays at that event, and the other rules for the same source go on, however far behind it is. When it can continue, it handles what it missed in order and takes turns with the others. Events that are older than its `maxAgeSeconds` by then count as `expired`. Only a gateway that [answers slowly or not at all](#when-the-gateway-is-unreachable) can delay the other rules, by at most a second for each rule that has to ask it.
+**A waiting rule holds up only itself.** If a rule cannot act on an event yet, it stays at that event, and the other rules for the same source go on, however far behind it is. When it can continue, it handles what it missed in order and takes turns with the others. Events that are older than its `maxAgeSeconds` by then count as `expired`. Only a gateway that [answers slowly or not at all](#when-the-gateway-is-unreachable) can delay the other rules, by at most a second for each rule that has to ask it and 64 seconds in total.
 
 ### When the consumer reads
 
@@ -387,12 +412,12 @@ A hint normally arrives within a second. A source sends the first one immediatel
 - whenever the consumer reconnects to the gateway;
 - about every five minutes.
 
-A source also announces its newest position whenever it reconnects. A lost hint delays an action by about five minutes at most as long as both sides are connected, so keep `maxAgeSeconds` above that for anything that must not be missed. A rule with source `*` has none of these fallbacks. It reads a source only after a hint from it, so a missed event waits until that source's next event or reconnect.
+A source also announces its newest position whenever it reconnects. A lost hint delays an action by about five minutes at most as long as both sides are connected, so keep `maxAgeSeconds` above that for anything that must not be missed. A rule with source `*` has none of these fallbacks for new events. It reads a source after a hint from it, so a missed event waits until that source's next event or reconnect. It goes on by itself only with events that already wait, also at once after it was resumed or replaced, or after the consumer reconnected.
 
 | Situation | Behaviour |
 | --- | --- |
 | The source is offline | The consumer keeps its position and [tries again](#retries) later |
-| The consumer restarts | Rules, positions and counters survive. It reads what it missed, subject to `maxAgeSeconds`. Counters, cooldown and the hourly budget are exact in normal operation. After a crash, or after the consumer's clock was set back, they are approximate: they may miss or count twice tasks from pages of events whose result was not stored. Those tasks still do not run twice |
+| The consumer restarts | Rules, positions, waiting events and counters survive. It reads what it missed, subject to `maxAgeSeconds`. Counters, cooldown and the hourly budget are exact in normal operation and across a clean restart, in which nothing is forgotten or counted twice. After a crash, or after the consumer's clock was set back, they are approximate: they may miss or count twice tasks from pages of events whose result was not stored. Those tasks still do not run twice |
 | The consumer is disabled, or reserved for a managed update | It starts nothing and keeps its position. It normally continues within seconds afterwards |
 | The consumer is leased, by anyone, or its task queue is full | The event waits, because an action cannot carry a lease ID. The rule normally continues within about five seconds after that ends |
 | The gateway does not answer | A rule can continue for up to an hour or wait, [as described below](#when-the-gateway-is-unreachable) |
@@ -405,14 +430,14 @@ What is tried again, and when, depends on the reason:
 
 | Reason | What waits | Next try |
 | --- | --- | --- |
-| The consumer cannot store its positions, for example because its disk is full | Every rule for every source, since the positions are in one file. Nothing more is processed until they are stored | After 5, 10, 20, 40, 80 and 160 seconds, and then every 300 seconds, separately for each source |
+| The consumer cannot store its positions, for example because its disk is full | Every rule for every source, since the positions are in one file. No further event is begun until they are stored. A task that is already being submitted still finishes | After 5, 10, 20, 40, 80 and 160 seconds, and then every 300 seconds, separately for each source |
 | The source cannot be read | Every rule for that source | After 5, 10, 20, 40, 80 and 160 seconds, and then every 300 seconds. Every 300 seconds from the start if the source shares nothing with the consumer |
 | The gateway gives [no decision](#when-the-gateway-is-unreachable) about the fleet lock | The rule, for that source | After the same times |
 | The consumer is leased, disabled or reserved, or its task queue is full | The rules whose events have to wait | The consumer checks about every five seconds whether that has ended. It does not read the source for these rules meanwhile |
 
 New hints do not shorten the first three waits. The consumer tries at once when it reconnects to the gateway, and when a rule that names the source is created, replaced or resumed. One case is left out: a source that cannot be read and that no rule names keeps its times after a reconnect.
 
-Nothing else tells the consumer that a source can be read again, so it can notice that up to five minutes late. An event that waits expires through `maxAgeSeconds` like any other, so a rule with a small limit can miss an event that a lease held up. The consumer keeps these waits in memory only. After a restart every rule tries again at its next read.
+Nothing else tells the consumer that a source can be read again, so it can notice that up to five minutes late. An event that waits expires through `maxAgeSeconds` like any other, so a rule with a small limit can miss an event that a lease held up. The events that wait are stored with the counters, also when the node stops. A disk that hangs can therefore delay the stop, as the write of monitor states already can. Only the times of the next tries are in memory, so after a restart every waiting rule tries again at once.
 
 ### When the gateway is unreachable
 
@@ -448,7 +473,16 @@ A node that starts while its gateway is unreachable waits for it. Until then it 
 
 ### Replaced and restored logs
 
-A node that cannot read its log at startup moves the file aside as `events/log.jsonl.corrupt` and starts a new log. Restoring an older copy of the log by hand is different. It assigns sequence numbers again that consumers have already seen. A consumer that reads while the restored log is still shorter than its position notices that and starts over within `maxAgeSeconds`. One that reads later skips the events up to its old position. In both cases, an event whose number already started a task for a rule starts no other for it. After restoring an old `dataDir`, delete `events/log.jsonl` before you start the node, which begins a new log.
+A node that cannot read its log at startup moves the file aside as `events/log.jsonl.corrupt` and starts a new log. Consumers recognize that by the new epoch.
+
+**Restoring an older copy of a log is not supported.** After restoring an old `dataDir`, delete `events/log.jsonl` before you start the node, which begins a new log. The node cannot detect a restore itself, because the epoch is in the restored file. It goes on with that epoch and assigns sequence numbers again that consumers have already seen.
+
+Consumers limit the damage. They tell events apart by number, ID and time. If a consumer finds that the log ends before its position, or has another event in the place of one that it remembers, it starts over within `maxAgeSeconds`. An event that it already decided is then the same one, and is neither decided nor counted again. This is what can still go wrong:
+
+- A new event does not start its action if its number already started a task for the rule and the consumer retains that task. The task ID contains the source, epoch and number, but not the event's ID. The event counts as `failed`, or the old task is taken for its own.
+- Events can be counted again. A consumer remembers its last 128 decisions for each rule and source, and those about finished pages only until it restarts. No event starts a second task in this way.
+- A consumer that reads after the restored log has grown past its position does not notice, and skips the events up to there.
+- A rule with source `*` is not read regularly. If a source announces fewer events than the rule has seen, the consumer reads it once to confirm that. This read can be late or left out if the same announcement also has news for another rule that is further behind, or if many sources announce too few events at once.
 
 ## Monitor something periodically
 
@@ -497,10 +531,10 @@ To react to both directions, leave out `from` and `to`, choose a neutral type su
 
 A confirmed change is saved before its event is recorded, and settled before the next reading. A crash in between neither loses nor repeats it. While the change or its event cannot be stored, the monitor runs no probe, tries to store it at each interval, and says why in `lastError`. Recording the event needs the same permission as running the probe, so it also waits while the node is leased, reserved or disabled, or while the fleet lock does not allow the monitor. An event is lost or repeated in two cases:
 
-- Over the node's event rate limit, the event is lost, the state still advances, and `lastError` says so.
+- Over the node's event rate limit, the event is lost, the state still advances, and `lastError` says so. That happens only if the monitor was allowed to record the event at that moment. Otherwise the change stays pending.
 - If the node stops after it recorded the event and before it settled the change, and stays down until that event has left the log, the event is recorded a second time.
 
-The node checks directly before it writes an event that the monitor has not expired and was not paused, replaced or removed. Those three commands wait for an event that is being written, so none appears after they have returned. Whoever takes over the ID of an expired monitor waits for it too. An event that was begun just before `expires` can become readable just after it. Its `time` is before `expires`.
+The node checks directly before it writes an event that the monitor has not expired and was not paused, replaced or removed. Those three commands wait for an event that is being written, so none appears after they have returned. Whoever takes over the ID of an expired monitor waits for it too. The exception is the same as [for a subscription](#pause-resume-and-remove): with a `note`, or `event_step_pending` from the node, one event of the earlier definition may still appear. The answers are the same too, with `event_monitor_not_found` for a monitor that was removed since. An event that was begun just before `expires` can become readable just after it. Its `time` is before `expires`.
 
 A probe is a synchronous call on behalf of the monitor's creator. It leaves no task record. While it runs, `activities.list` shows it with kind `monitor`. It leaves no entry among the recent activities. What a monitor observed is saved at once, and its counters within five minutes. The first probe runs at a random point within the first interval. After a suspend the node probes once, not once per missed interval. Probes run often, so keep them cheap and read-only. They can use `envSecrets` and `headerSecrets`.
 
@@ -606,6 +640,7 @@ After you moved to another key, or the old one was revoked, the records still ca
 | Action or probe arguments | 64 KiB, and 4 MiB for all subscriptions and 4 MiB for all monitors of a node |
 | Sources read at the same time by a consumer | 4 |
 | Sources remembered by a `*` subscription | 256 |
+| Events remembered for each rule and source | 128 decisions, the event at which the rule waits and 16 others that wait |
 | Monitors per node | 32, with 4 probes at the same time |
 | Machines in one `follow`, poll or push subscription | 256 |
 | Push subscriptions per MCP session | 32 |
@@ -613,9 +648,22 @@ After you moved to another key, or the old one was revoked, the records still ca
 
 These values are fixed and cannot be configured.
 
+### Known limits
+
+- [Restoring an older copy of a source's log](#replaced-and-restored-logs) is not supported.
+- Counters, the cooldown and the hourly budget are [approximate after a crash](#when-the-consumer-reads) of the consumer.
+- A node stores at most 32,768 waiting and decided events for all its rules together. Beyond that, the stored copy of some positions keeps only the event at which the rule waits. After a restart, the other waiting events there may not be counted.
+- A monitor can record [a change twice](#monitor-something-periodically) if its node stays down for longer than events are retained.
+- A running probe [holds an execution slot](#monitor-something-periodically), so a task can wait for it.
+- A withdrawn allowance can take ten seconds to reach a node's own rules, and [up to an hour](#when-the-gateway-is-unreachable) if the node cannot reach its gateway.
+- With an explicit `--api`, the client gets replies of other machines through the local node. If such a reply is malformed, the local node reports an ordinary error, not `event_reply_invalid`. `unsubscribe` then treats the source like one that is offline: it removes the rule and reports the share as left behind.
+- [Control Vault](vault.md) does not pass on a node's refusal codes. Its broker reports every error of a node as `op_failed` with the node's message, and with outcome `unknown` unless nothing was sent. `subscribe` and `unsubscribe` then stop without cleaning up, and cannot tell a conflict or refusal from a lost reply. `event_step_pending` and `event_superseded` both arrive as such an error, so there is no `note`, and only the message tells whether the change still holds.
+- Taking over the ID of an expired record waits for what that had begun and then decides again. If other changes of the record keep coming, it can go on trying until they stop or its request ends.
+- A removed rule or monitor whose removal is not stored yet is [listed](#pause-resume-and-remove) with `expires` equal to `created`. If the node's clock was set back, a replacement by the same owner could in theory have the same value.
+
 ## Refusals
 
-A refusal has an RPC `code`. Its `outcome` is `not_accepted`, which means that nothing was stored, unless the table says otherwise. `control event subscribe` and `unsubscribe` consist of several requests. They report `unknown` if anything that they did remains, whatever the code of the request that failed.
+A refusal has an RPC `code`. Its `outcome` is `not_accepted`, which means that nothing was stored, unless the table says otherwise. `control event subscribe` and `unsubscribe` consist of several requests. They report `unknown` if anything that they did remains, whatever the code of the request that failed, and always with `event_reply_invalid`.
 
 | Code | Meaning |
 | --- | --- |
@@ -623,17 +671,19 @@ A refusal has an RPC `code`. Its `outcome` is `not_accepted`, which means that n
 | `event_not_authorized` | The caller has no authority for the method, or for the capability that a rule would run |
 | `event_not_admitted` | The node accepts no work now, for example because it is disabled or being updated |
 | `event_capability_unknown` | The node has no such capability |
-| `event_storage_failed` | A write failed. With outcome `unknown`, the message says what is known. An event may have been stored. It names two things separately: what is stored, and whether the record is in effect, or was removed or paused meanwhile. A change that is only possibly stored is not in effect, but a restart may put it into effect. A pause or removal is in effect, but a restart may undo it. Repeat a change of a record. Read the log before you repeat an `emit` |
+| `event_storage_failed` | A write failed. With outcome `unknown`, the message says what is known. An event may have been stored. It names two things separately: what is stored, and whether the change is in effect. A new definition that is only possibly stored is not in effect, but a restart may put it into effect. A pause or removal is in effect, but a restart may undo it. That is also the answer if its request ended or the node stopped before it could be stored. Read the current record before you repeat anything, and repeat a pause or removal only if that is still the record to change. Read the log before you repeat an `emit`. If the change does not hold any more, the code is `event_superseded` or one for a missing record instead |
+| `event_step_pending` | Outcome `unknown`. The change was in effect when the node answered, but a task or event that an earlier definition with this ID had begun was not finished, and may still appear once. Do not repeat the change. The event and monitor commands and tools report success with a `note` instead, `subscribe` and `monitor set` only after they read the record back. With `control call` you see the code. If storing failed as well, the code is `event_storage_failed` |
+| `event_superseded` | Outcome `unknown`. The change took effect, but did not hold any more when the node answered, because somebody else [changed the record](#pause-resume-and-remove) since. The message says what it is now, and whether something of an earlier definition may still appear. Read the record before you do anything else |
 | `event_rate_limited` | The node's limit for new events is used up |
 | `event_loop` | The event is more than 4 events into a chain |
 | `event_conflict` | The event ID belongs to a retained event with another type or data |
 | `events_not_shared` | No live share covers the reading worker, and no fleet lock is enforced |
-| `event_share_conflict`, `event_subscription_changed` | The share or subscription is not in the state that `ifRevision` requires |
-| `event_reply_invalid` | From the client, not a node, with outcome `unknown`. A node reported success, but its reply cannot be read or does not confirm what was stored or removed. Nothing was changed after it. See [managed shares](#managed-shares) |
+| `event_share_conflict`, `event_subscription_changed` | The share or subscription is not in the state that `ifRevision` requires. `subscribe` also uses the second code, with outcome `unknown`, if its rule took effect with `event_step_pending` and was changed again before it could be read back |
+| `event_reply_invalid` | From the client, not a node, with outcome `unknown`. A node's reply cannot be read, is too large, or does not confirm what was stored or removed. Nothing was changed after it. It can also be a list that was read before any change. See [managed shares](#managed-shares) |
 | `event_share_owned`, `event_subscription_owned`, `event_monitor_owned` | The record belongs to another owner, who alone can replace or resume it |
 | `event_share_limit`, `event_subscription_limit`, `event_monitor_limit` | The node has too many of these records, or they are too large together |
 | `event_subscription_conflict` | Another subscription ID differs only by letter case |
-| `event_subscription_not_found`, `event_monitor_not_found` | There is nothing to pause or resume. Removing an absent record is not an error |
+| `event_subscription_not_found`, `event_monitor_not_found` | There is nothing to pause or resume. Removing an absent record is not an error. With outcome `unknown`, your change of the record took effect, and the record was removed before the node answered. That includes a pause. The message says whether a task or event of an earlier definition may still appear |
 | `node_closing` | The node is shutting down |
 | `fleet_vault_denied`, `fleet_vault_unavailable` | The fleet lock refuses the request or allows no share, or the gateway gave no decision |
 | `cancelled`, `deadline_exceeded` | The request ended before the node changed anything |
@@ -647,7 +697,7 @@ Upgrade the gateway first, then the nodes, then the CLI and the MCP server. Even
 | Older gateway | It does not advertise `eventHints`, and nodes send it none. A subscription to a named source still works, with delays of up to about five minutes. A subscription to `*` does nothing. `follow` and push wait at each source instead of for hints |
 | Older node as source or consumer | `node.describe` has no `events` entry. Commands that need it fail before they change anything. `follow` counts the machine as without event support |
 | Source without `now` in its answers | The consumer uses its own clock for an event's age. Keep the clocks of both machines synchronized until the source is upgraded |
-| Node that reports no `revision` for shares or subscriptions, or the same one again | The client changes no existing subscription there, or stops after the first write, and asks you to upgrade the node |
+| Node that reports no `revision` for shares or subscriptions, or the same one again | The client changes no existing subscription there, or stops after the first write, with `event_reply_invalid`, and asks you to upgrade the node |
 | Older client | It has no event commands. The nodes' rules run regardless |
 
 Nodes and followers negotiate hints on every connection to the gateway, so they use them as soon as they reconnect to an upgraded one. An older node version ignores `<dataDir>/events/`. After a downgrade its rules pause, and they continue after the next upgrade.

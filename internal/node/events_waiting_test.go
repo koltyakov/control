@@ -221,7 +221,7 @@ func TestWaitingRuleBackoff(t *testing.T) {
 	}
 	f.fleetVault.check = check
 	f.pull(t)
-	if retry, _ := f.eventSubs.retry(eventTestSource); !retry.IsZero() || f.state(t, "vpn").Fired != 1 || len(f.eventSubs.waitingFor()) != 0 {
+	if retry, _ := f.eventSubs.retry(eventTestSource); !retry.IsZero() || f.state(t, "vpn").Fired != 1 || len(f.eventSubs.waitingFor("")) != 0 {
 		t.Fatal("still waits", retry)
 	}
 }
@@ -365,7 +365,7 @@ func TestRestoredLogWithRulesAtTwoPositions(t *testing.T) {
 	}
 	page.received, page.sourceNow = f.now, answer.Now
 	end, again, err := checkEventPage(eventTestSource, page.request, answer)
-	if err != nil || again || !s.ahead(page, end.Epoch, answer.Head) || !s.begin(page, answer, end) {
+	if err != nil || again || len(s.restored(page, answer)) != 1 || !s.begin(page, answer, end) {
 		t.Fatal(again, err)
 	}
 	if err := f.eventEngine.process(t.Context(), page, answer, end); err != nil {
@@ -443,9 +443,9 @@ func TestUnstoredPositionsHoldBackEvents(t *testing.T) {
 			f.subscribe(t, "owner", eventSub("vpn", func(s *model.EventSubscription) { s.MaxPerHour = 999 }))
 		}
 	}
-	progress := f.eventSubs.records["vpn"].state.Sources[eventTestSource].progress
-	if reads != 1 || len(f.tasks) != 1 || len(progress.acted) != 1 || len(f.eventSubs.unstored) != 1 {
-		t.Fatal("went on", reads, len(f.tasks), len(progress.acted), len(f.eventSubs.unstored))
+	decided := f.eventSubs.records["vpn"].state.Sources[eventTestSource].Decided
+	if reads != 1 || len(f.tasks) != 1 || len(decided) != 1 || len(f.eventSubs.unstored) != 1 {
+		t.Fatal("went on", reads, len(f.tasks), len(decided), len(f.eventSubs.unstored))
 	}
 	f.eventSubs.writeFile = write
 	f.pull(t)

@@ -131,9 +131,17 @@ func (v *Vault) do(ctx context.Context, operation string, params any, result any
 	}
 	if len(response) > VaultMaxPayload {
 		// The broker already performed the operation; only the reply is refused.
-		return model.OperationError(fmt.Errorf("vault broker response exceeds %d bytes", VaultMaxPayload), "unknown")
+		err := model.OperationError(fmt.Errorf("vault broker response exceeds %d bytes", VaultMaxPayload), "unknown")
+		if reply, ok := result.(*exactReply); ok {
+			return reply.invalid(err)
+		}
+		return err
 	}
 	if result == nil {
+		return nil
+	}
+	if reply, ok := result.(*exactReply); ok {
+		reply.raw = response
 		return nil
 	}
 	if raw, ok := result.(*json.RawMessage); ok {

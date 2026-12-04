@@ -314,7 +314,7 @@ func TestEventActionsHonourFleetLock(t *testing.T) {
 		owner     string
 		principal *standingPrincipal
 	}{{"owner", nil}, {source.Identity.ID, nil}, {consumer.Identity.ID, &standingPrincipal{KeyID: "other"}}} {
-		if _, err := consumer.standingAdmission(f.ctx, standingRule{tc.owner, tc.principal, 0, f.ctx, &standingMemory{}}, nil); err == nil {
+		if _, err := consumer.standingAdmission(f.ctx, standingRule{tc.owner, tc.principal, 0, f.ctx, nil, &standingMemory{}}, nil); err == nil {
 			t.Error("exempt from the fleet lock", tc)
 		}
 	}
@@ -352,7 +352,7 @@ func TestEventActionsHonourFleetLock(t *testing.T) {
 	fire("foreign", func(s model.EventSubscriptionState) bool { return s.Denied == 1 && s.Fired == 0 })
 	// Without a lock a rule needs no principal.
 	f.vault.set(func(v *fakeFleetVault) { v.unlocked = true })
-	if _, err := consumer.standingAdmission(f.ctx, standingRule{"owner", nil, 0, f.ctx, &standingMemory{}}, nil, source.Identity.ID); err != nil {
+	if _, err := consumer.standingAdmission(f.ctx, standingRule{"owner", nil, 0, f.ctx, nil, &standingMemory{}}, nil, source.Identity.ID); err != nil {
 		t.Fatal(err)
 	}
 	f.vault.set(func(v *fakeFleetVault) { v.unlocked = false })

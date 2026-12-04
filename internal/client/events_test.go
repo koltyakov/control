@@ -30,6 +30,7 @@ type eventFleet struct {
 	t             *testing.T
 	shares        map[string][]model.EventShare
 	subscriptions map[string][]model.EventSubscription
+	monitors      map[string]*model.EventMonitor // One for each node.
 	calls         []string
 	revisions     int
 	principal     string            // Of the client that calls now.
@@ -43,7 +44,7 @@ type eventFleet struct {
 }
 
 func newEventFleet(t *testing.T) *eventFleet {
-	return &eventFleet{t: t, shares: map[string][]model.EventShare{}, subscriptions: map[string][]model.EventSubscription{}, principals: map[string]string{}}
+	return &eventFleet{t: t, shares: map[string][]model.EventShare{}, subscriptions: map[string][]model.EventSubscription{}, monitors: map[string]*model.EventMonitor{}, principals: map[string]string{}}
 }
 
 func (f *eventFleet) events() Events {
@@ -192,6 +193,38 @@ func (f *eventFleet) serve(target, method string, params json.RawMessage) (any, 
 		}
 		f.subscriptions[target] = slices.Delete(f.subscriptions[target], i, i+1)
 		return EventRemoval{Removed: true}, nil
+	}
+	switch method {
+	case model.EventsPause, model.MonitorsPause:
+		var q model.EventPauseRequest
+		decode(&q)
+		if method == model.MonitorsPause {
+			f.monitors[target].Disabled = *q.Disabled
+			return q, nil
+		}
+		for i := range f.subscriptions[target] {
+			if s := &f.subscriptions[target][i]; s.ID == q.ID {
+				s.Disabled = *q.Disabled
+			}
+		}
+		return q, nil
+	case model.MonitorsSet:
+		var m model.EventMonitor
+		decode(&m)
+		m = m.Normalize()
+		m.Owner, m.Created = "owner", time.Unix(1, 0).UTC()
+		f.monitors[target] = &m
+		return m, nil
+	case model.MonitorsList:
+		entries := []model.EventMonitorEntry{}
+		if m := f.monitors[target]; m != nil {
+			entries = append(entries, model.EventMonitorEntry{EventMonitor: *m})
+		}
+		return entries, nil
+	case model.MonitorsRemove:
+		removed := f.monitors[target] != nil
+		delete(f.monitors, target)
+		return EventRemoval{Removed: removed}, nil
 	}
 	f.t.Errorf("unexpected method %s", method)
 	return nil, errors.New("unexpected method")
@@ -992,21 +1025,14 @@ func TestEventRemovalNeedsAnExplicitReply(t *testing.T) {
 			_, err := f.events().Unshare(t.Context(), "source", "manual")
 			invalid(t, f, err, model.EventsUnshare)
 		})
-	}
-	// A reply that cannot be decoded at all, or has no result.
-	for _, raw := range []string{"", "{"} {
-		e := Events{call: func(_ context.Context, _, _ string, _, result any) error { return json.Unmarshal([]byte(raw), result) }}
-		if _, err := e.Unshare(t.Context(), "source", "manual"); !eventReplyUnconfirmed(err) {
-			t.Errorf("reply %q: %v", raw, err)
-		}
-	}
-	// The local API's connection ends within the reply.
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = io.WriteString(w, `{"result":{"remo`)
-	}))
-	defer server.Close()
-	if _, err := (Client{URL: server.URL}).Events().Unshare(t.Context(), "source", "manual"); !eventReplyUnconfirmed(err) {
-		t.Error("truncated reply", err)
+		t.Run("monitor, "+name, func(t *testing.T) {
+			e := Events{call: func(_ context.Context, _, _ string, _, result any) error { return json.Unmarshal(reply, result) }}
+			removal, err := e.RemoveMonitor(t.Context(), "consumer", "probe")
+			var rpc *model.RPCError
+			if !errors.As(err, &rpc) || rpc.Code != EventReplyInvalid || rpc.Outcome != "unknown" || removal.Removed {
+				t.Fatal(removal, err)
+			}
+		})
 	}
 	// A request that was not sent has no reply, whatever stopped it.
 	e := Events{call: func(context.Context, string, string, any, any) error { return eventInput(io.ErrUnexpectedEOF) }}

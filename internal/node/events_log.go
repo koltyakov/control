@@ -90,6 +90,7 @@ type eventLog struct {
 	ids          map[string]uint64
 	changed      chan struct{} // Closed and replaced on every append and on close.
 	closed       bool
+	ended        chan struct{} // Closed with it, and never replaced.
 	tokens       float64
 	refilled     time.Time
 }
@@ -100,7 +101,7 @@ func openEventLog(path, source string) *eventLog {
 	l := &eventLog{
 		path: path, source: source, now: time.Now, writeFile: store.Bytes, appendFile: store.Append,
 		writing: make(chan struct{}, 1), waiters: make(chan struct{}, maxEventWaiters),
-		ids: map[string]uint64{}, changed: make(chan struct{}), tokens: eventBurst,
+		ids: map[string]uint64{}, changed: make(chan struct{}), ended: make(chan struct{}), tokens: eventBurst,
 	}
 	l.load()
 	return l
@@ -401,6 +402,15 @@ func (l *eventLog) emitWhile(ctx context.Context, event model.Event, live func()
 	}
 	if !l.takeTokenLocked(now) {
 		l.mu.Unlock()
+		if live != nil {
+			// Whether it may be stored at all comes first: being refused for the rate
+			// is final for a monitor's change, and not being allowed is not.
+			done, err := live()
+			if err != nil {
+				return model.Event{}, false, err
+			}
+			done()
+		}
 		return model.Event{}, false, eventRefused(model.EventRateLimited, "this node is emitting events too quickly; the event was not stored")
 	}
 	event.Seq = l.head + 1
@@ -603,6 +613,9 @@ func (l *eventLog) position() (epoch string, head uint64) {
 	return l.epoch, l.head
 }
 
+// closing is closed when the node stops.
+func (l *eventLog) closing() <-chan struct{} { return l.ended }
+
 // close refuses new events, ends waiting reads and returns once no write is in
 // progress. The log keeps no file open between writes.
 func (l *eventLog) close() {
@@ -610,6 +623,7 @@ func (l *eventLog) close() {
 	if !l.closed {
 		l.closed = true
 		l.wakeLocked()
+		close(l.ended)
 	}
 	l.mu.Unlock()
 	l.writing <- struct{}{}

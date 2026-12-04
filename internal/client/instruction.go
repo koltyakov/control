@@ -20,9 +20,14 @@ func openPeerRPC(ctx context.Context, peer *transport.Peer, target, method strin
 	return conn, result, err
 }
 
+func openRPC(ctx context.Context, peer *transport.Peer, target, method string, params any) (net.Conn, json.RawMessage, *model.TaskSubmissionReceipt, error) {
+	conn, result, receipt, err := peer.OpenRPCWithReceipt(ctx, target, method, params)
+	return conn, result, receipt, peerReplyError(method, err)
+}
+
 func openPeerRPCWithReceipt(ctx context.Context, peer *transport.Peer, target, method string, params any) (net.Conn, json.RawMessage, *model.TaskSubmissionReceipt, error) {
 	if instructionDiscovery(method) || strings.HasPrefix(method, "access.") {
-		return peer.OpenRPCWithReceipt(ctx, target, method, params)
+		return openRPC(ctx, peer, target, method, params)
 	}
 	if method == "artifacts.open" {
 		var q struct {
@@ -31,7 +36,7 @@ func openPeerRPCWithReceipt(ctx context.Context, peer *transport.Peer, target, m
 		if json.Unmarshal(model.JSON(params), &q) == nil && q.Grant != "" {
 			// Preserve the supplied artifact grant's absolute expiry and revocation
 			// context. Never replace it with fresh account-client authority.
-			return peer.OpenRPCWithReceipt(ctx, target, method, params)
+			return openRPC(ctx, peer, target, method, params)
 		}
 	}
 	destination, err := peer.Lookup(ctx, target)
@@ -39,11 +44,11 @@ func openPeerRPCWithReceipt(ctx context.Context, peer *transport.Peer, target, m
 		return nil, nil, nil, err
 	}
 	if !destination.InstructionOnly {
-		return peer.OpenRPCWithReceipt(ctx, destination.ID, method, params)
+		return openRPC(ctx, peer, destination.ID, method, params)
 	}
 	for _, grant := range model.Delegations(ctx) {
 		if grant.Target == destination.ID && grant.Matches(method, model.JSON(params)) {
-			return peer.OpenRPCWithReceipt(ctx, destination.ID, method, params)
+			return openRPC(ctx, peer, destination.ID, method, params)
 		}
 	}
 	if method == "tasks.start" {
@@ -62,7 +67,7 @@ func openPeerRPCWithReceipt(ctx context.Context, peer *transport.Peer, target, m
 	}
 	grants := append([]model.Delegation{}, model.Delegations(ctx)...)
 	grants = append(grants, grant)
-	conn, result, receipt, err := peer.OpenRPCWithReceipt(model.WithDelegations(ctx, grants), destination.ID, method, params)
+	conn, result, receipt, err := openRPC(model.WithDelegations(ctx, grants), peer, destination.ID, method, params)
 	// Retain task grants for durable execution, including uncertain acceptance.
 	// All other grants follow the returned stream's lifetime.
 	if method == "tasks.start" {

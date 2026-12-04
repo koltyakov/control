@@ -104,7 +104,7 @@ type monitorProbe struct {
 
 // standing is what the fleet lock has to allow for this run.
 func (p *monitorProbe) standing() standingRule {
-	return standingRule{p.Owner, p.Principal, p.version, p.ctx, &p.rec.lock}
+	return standingRule{p.Owner, p.Principal, p.version, p.ctx, nil, &p.rec.lock}
 }
 
 // monitorReading is what a probe found. An empty state means unknown: the probe

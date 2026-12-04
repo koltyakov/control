@@ -48,6 +48,8 @@ const (
 	standingGrace = time.Hour
 	// standingPatience is how long a pull waits for one rule's decision.
 	standingPatience = time.Second
+	// maxStandingPatience is how long it waits for all of them.
+	maxStandingPatience = model.MaxEventSubscriptions * standingPatience
 )
 
 // standingRule is what the fleet lock has to allow when a subscription or monitor
@@ -57,7 +59,16 @@ type standingRule struct {
 	principal *standingPrincipal
 	version   uint64          // Of the definition.
 	live      context.Context // Ends with the definition.
+	expires   *time.Time      // Ends it as well.
 	memory    *standingMemory
+}
+
+// context ends a request with the rule.
+func (r standingRule) context(ctx context.Context) (context.Context, context.CancelFunc) {
+	if r.expires == nil {
+		return context.WithCancel(ctx)
+	}
+	return context.WithDeadline(ctx, *r.expires)
 }
 
 // standingMemory holds when the gateway last allowed one rule to act, by the other
@@ -132,11 +143,15 @@ type standingAnswer struct {
 	version uint64
 	at      standingAllowance
 	err     error
+	waited  time.Duration // For this rule.
 }
 
 // standingPull bounds what one pull asks the gateway.
 type standingPull struct {
 	answers map[*standingMemory]standingAnswer
+	// waited is how long this pull has waited for answers. Each rule gets its
+	// share of that only once, also if its definition changes meanwhile.
+	waited time.Duration
 	// late tracks the requests that outlive the pull. They end with its context.
 	late *sync.WaitGroup
 }
@@ -155,17 +170,17 @@ func (m *standingMemory) beginLocked(version uint64) bool {
 
 // record stores a decision, unless the definition it is about has ended, or
 // another decision that was made since denied the rule.
-func (m *standingMemory) record(r *standingRequest, live context.Context) {
+func (m *standingMemory) record(r *standingRequest, rule standingRule) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	r.recorded = true
 	if m.late == r {
 		m.late = nil
 	}
-	if live.Err() != nil || m.version != r.version {
+	now := time.Now()
+	if rule.live.Err() != nil || rule.expires != nil && !now.Before(*rule.expires) || m.version != r.version {
 		return
 	}
-	now := time.Now()
 	switch {
 	case fleetVaultRefused(r.err):
 		clear(m.allowed)
@@ -221,11 +236,14 @@ func (n *Node) standingAdmission(ctx context.Context, rule standingRule, pull *s
 	if pull == nil {
 		err = n.askStanding(ctx, rule, key, machines, nil)
 	} else if answer, asked := pull.answers[m]; !asked || answer.version != rule.version {
-		err = n.askStanding(ctx, rule, key, machines, pull.late)
+		asked := time.Now()
+		err = n.askStanding(ctx, rule, key, machines, &standingPatienceLeft{pull.late, min(standingPatience-answer.waited, maxStandingPatience-pull.waited)})
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		pull.answers[m] = standingAnswer{version: rule.version, at: allowanceAt(time.Now()), err: err}
+		waited := time.Since(asked)
+		pull.waited += waited
+		pull.answers[m] = standingAnswer{version: rule.version, at: allowanceAt(time.Now()), err: err, waited: answer.waited + waited}
 	} else if err = answer.err; fleetVaultRefused(err) && !answer.at.within(standingFresh, time.Now()) {
 		return nil, errAskAgain
 	}
@@ -243,10 +261,16 @@ func (n *Node) standingAdmission(ctx context.Context, rule standingRule, pull *s
 	return binding, err
 }
 
-// askStanding asks the gateway and remembers its decision. With late it waits only
-// for standingPatience and then reports an outage. The request goes on if the rule
-// has no other one that does.
-func (n *Node) askStanding(ctx context.Context, rule standingRule, key string, machines []string, late *sync.WaitGroup) error {
+// standingPatienceLeft is how long a pull still waits for a rule.
+type standingPatienceLeft struct {
+	late *sync.WaitGroup // For a request that goes on.
+	left time.Duration
+}
+
+// askStanding asks the gateway and remembers its decision. A pull waits only as long
+// as it still can and then gets an outage. The request goes on if the rule has no
+// other one that does.
+func (n *Node) askStanding(ctx context.Context, rule standingRule, key string, machines []string, pull *standingPatienceLeft) error {
 	m := rule.memory
 	m.mu.Lock()
 	if !m.beginLocked(rule.version) {
@@ -257,24 +281,24 @@ func (n *Node) askStanding(ctx context.Context, rule standingRule, key string, m
 	if r == nil || r.key != key || r.version != rule.version {
 		r = &standingRequest{key: key, version: rule.version, denials: m.denials, started: time.Now(), done: make(chan struct{})}
 		var asking context.Context
-		asking, r.cancel = context.WithCancel(ctx)
+		asking, r.cancel = rule.context(ctx)
 		ask := func() {
 			defer r.cancel()
 			defer context.AfterFunc(rule.live, r.cancel)()
 			r.err = n.decideStanding(asking, rule.principal, machines)
-			m.record(r, rule.live)
+			m.record(r, rule)
 			close(r.done)
 		}
-		if late == nil {
+		if pull == nil {
 			m.mu.Unlock()
 			ask()
 			return r.err
 		}
-		late.Go(ask)
+		pull.late.Go(ask)
 	}
 	m.mu.Unlock()
 	// What an earlier pull has waited for this request counts.
-	timer := time.NewTimer(max(0, standingPatience-time.Since(r.started)))
+	timer := time.NewTimer(max(0, min(pull.left, standingPatience-time.Since(r.started))))
 	defer timer.Stop()
 	select {
 	case <-r.done:
@@ -387,11 +411,7 @@ func (n *Node) subscribeEvents(ctx context.Context, caller, owner string, sub mo
 	if err := n.authorizeStanding(ctx, caller, sub.Action.Capability); err != nil {
 		return model.EventSubscription{}, err
 	}
-	stored, err := n.eventSubs.set(ctx, owner, standingPrincipalFor(ctx), sub)
-	if err == nil {
-		n.eventEngine.enabled(stored)
-	}
-	return stored, err
+	return n.eventSubs.set(ctx, owner, standingPrincipalFor(ctx), sub)
 }
 
 // pauseEvents returns the request. Permission to pause a subscription does not
@@ -401,10 +421,7 @@ func (n *Node) pauseEvents(ctx context.Context, owner string, q model.EventPause
 		_, err := n.eventSubs.pause(ctx, q.ID)
 		return q, err
 	}
-	sub, err := n.eventSubs.resume(ctx, owner, q.ID)
-	if err == nil {
-		n.eventEngine.enabled(sub)
-	}
+	_, err := n.eventSubs.resume(ctx, owner, q.ID)
 	return q, err
 }
 
@@ -427,6 +444,16 @@ type eventEngine struct {
 	mu      sync.Mutex
 	pulling int
 	sources map[string]*eventSource
+	// confirms bounds the reads of sources that announce less than was read from
+	// them.
+	confirms map[string]eventConfirm
+}
+
+// eventConfirm is when a source may be read again to confirm whether its log was
+// restored. It is forgotten eventRetryMax after that.
+type eventConfirm struct {
+	next  time.Time
+	reads int
 }
 
 // eventSource is one source with a pull scheduled, running or backing off, or
@@ -446,14 +473,16 @@ type eventSource struct {
 	// held is set while rules only wait for this node to accept tasks again. There
 	// is nothing to read until then, unless the source has news.
 	held bool
+	// confirm is when the next pull is due at the latest because of a low hint.
+	confirm time.Time
 	// dormant ends the retries of a source that no subscription names, unless
 	// it is hinted again before its backoff is over.
 	dormant bool
 }
 
 func newEventEngine(n *Node) *eventEngine {
-	e := &eventEngine{node: n, subs: n.eventSubs, wake: make(chan struct{}, 1), sources: map[string]*eventSource{}}
-	e.read = e.readSource
+	e := &eventEngine{node: n, subs: n.eventSubs, wake: make(chan struct{}, 1), sources: map[string]*eventSource{}, confirms: map[string]eventConfirm{}}
+	e.read, e.subs.follow = e.readSource, e.enabled
 	return e
 }
 
@@ -493,6 +522,7 @@ func eventReconcileDelay() time.Duration {
 // reconcile reads every named source. Other sources are read only on a hint, or
 // when a rule waits with their events.
 func (e *eventEngine) reconcile(force bool) {
+	e.subs.expireWaiting()
 	named := e.subs.named()
 	for _, source := range named {
 		e.schedule(source, true, force)
@@ -500,25 +530,81 @@ func (e *eventEngine) reconcile(force bool) {
 	if !force {
 		return
 	}
-	for _, source := range e.subs.waitingFor() {
+	for _, source := range e.subs.waitingFor("") {
 		if _, ok := slices.BinarySearch(named, source); !ok {
 			e.schedule(source, false, true)
 		}
 	}
 }
 
-// enabled reads a subscription's source after it was created or resumed.
+// enabled reads a subscription's source after it was created or resumed. One for
+// every source goes on with those it has unfinished events of.
 func (e *eventEngine) enabled(sub model.EventSubscription) {
-	if !sub.Disabled && sub.Source != model.EventSourceAny {
+	switch {
+	case sub.Disabled:
+	case sub.Source != model.EventSourceAny:
 		e.schedule(sub.Source, true, true)
+	default:
+		for _, source := range e.subs.waitingFor(sub.ID) {
+			e.schedule(source, false, true)
+		}
 	}
 }
 
 // hint records that source may have events a subscription has not seen.
 func (e *eventEngine) hint(source string, hint model.EventHint) {
-	if wanted, named := e.subs.wants(source, hint); wanted {
+	wanted, named, behind := e.subs.wants(source, hint)
+	if wanted {
 		e.schedule(source, named, false)
+	} else if behind {
+		e.confirm(source)
 	}
+}
+
+// confirm reads a source once that announced less than a rule for every source has
+// read from it. Hints can be late, but the log can also have been replaced by an
+// older copy, and no timer reads such a source. Only its answer moves a position. A
+// source that goes on announcing too little is read ever more rarely.
+func (e *eventEngine) confirm(source string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	now := time.Now()
+	s, c := e.sources[source], e.confirms[source]
+	switch {
+	case s != nil && !s.confirm.IsZero():
+		return // It will be.
+	case s != nil && !s.running && s.failures != 0:
+		s.again = true // As in schedule: it waits out its backoff.
+		return
+	case s == nil && e.forgetObsolete() >= maxHintedSources:
+		return
+	}
+	if now.Sub(c.next) > eventRetryMax {
+		c = eventConfirm{}
+	}
+	at := now
+	if c.next.After(now) {
+		at = c.next
+	}
+	c.reads++
+	c.next = at.Add(eventRetryDelay(c.reads, nil))
+	if _, known := e.confirms[source]; !known && len(e.confirms) >= maxHintedSources {
+		maps.DeleteFunc(e.confirms, func(_ string, c eventConfirm) bool { return now.Sub(c.next) > eventRetryMax })
+		if len(e.confirms) >= maxHintedSources {
+			return
+		}
+	}
+	e.confirms[source] = c
+	if s == nil {
+		s = &eventSource{due: at}
+		e.sources[source] = s
+	}
+	// A pull that runs now can have read the source before its log was replaced.
+	s.confirm = at
+	if !s.running && s.due.After(at) {
+		s.due = at
+	}
+	e.signal()
 }
 
 // schedule requests a pull. Requests merge with a pull that has not started. A
@@ -621,7 +707,7 @@ func (e *eventEngine) start(ctx context.Context, pulls *sync.WaitGroup) time.Dur
 		}
 		s := e.sources[source]
 		restarted, forced := s.restarted, s.forced
-		s.running, s.again, s.forced, s.dormant = true, false, false, false
+		s.running, s.again, s.forced, s.dormant, s.confirm = true, false, false, false, time.Time{}
 		e.pulling++
 		pulls.Go(func() {
 			result, err := e.pull(ctx, source, restarted, forced)
@@ -651,9 +737,11 @@ func (e *eventEngine) finish(ctx context.Context, source string, result eventPul
 			s.due = now.Add(eventPullPause)
 		case s.again:
 			s.due, s.failures, s.restarted = now, 0, eventLogState{}
-		case !retry.IsZero():
+		case !retry.IsZero() && (s.confirm.IsZero() || retry.Before(s.confirm)):
 			// Until then a hint reads for the other rules at once.
 			s.due, s.held, s.failures, s.restarted = retry, held, 0, eventLogState{}
+		case !s.confirm.IsZero():
+			s.due, s.failures, s.restarted = s.confirm, 0, eventLogState{}
 		default:
 			delete(e.sources, source)
 		}
@@ -774,6 +862,9 @@ type eventPull struct {
 type eventLogState struct {
 	epoch string
 	head  uint64
+	// restored holds the rules that began again because the log was an older copy.
+	// That happens to each once.
+	restored []*eventSubscription
 }
 
 var errEventLogRestarted = errors.New("source restarted its event log again before its events were read")
@@ -804,12 +895,12 @@ func (e *eventEngine) pull(ctx context.Context, source string, restarted eventLo
 		}
 	}()
 	result.restarted = restarted
-	// Without this, retries would go on to start tasks whose accounting exists only
-	// in memory.
-	if err := e.subs.flush(ctx); err != nil {
-		return result, err
-	}
 	for {
+		// Without this, retries would go on to start tasks whose accounting exists only
+		// in memory. A pull of another source that has a page by then stops in it.
+		if err := e.subs.flush(ctx); err != nil {
+			return result, err
+		}
 		page := e.subs.page(source, progress, e.node.refusesRules())
 		if len(page.readers) == 0 {
 			return eventPull{}, nil
@@ -828,13 +919,14 @@ func (e *eventEngine) pull(ctx context.Context, source string, restarted eventLo
 		if err != nil {
 			return result, fmt.Errorf("source returned an invalid event page: %w", err)
 		}
-		again = again || e.subs.ahead(page, end.Epoch, answer.Head)
+		restored := e.subs.restored(page, answer)
+		again = again || len(restored) != 0
 		log := result.restarted
-		if again && log.epoch != "" && (end.Epoch != log.epoch || answer.Head < log.head) {
+		if again && log.epoch != "" && (end.Epoch != log.epoch || answer.Head < log.head || slices.ContainsFunc(restored, func(rec *eventSubscription) bool { return slices.Contains(log.restored, rec) })) {
 			return result, errEventLogRestarted
 		}
 		if again || end.Epoch == log.epoch {
-			log = eventLogState{end.Epoch, max(answer.Head, log.head)}
+			log = eventLogState{end.Epoch, max(answer.Head, log.head), slices.Concat(log.restored, restored)}
 		}
 		if !e.subs.begin(page, answer, end) {
 			continue // The request no longer covers every definition.
@@ -904,7 +996,7 @@ func (e *eventEngine) process(ctx context.Context, page *eventPage, result model
 	}
 	for _, event := range result.Events {
 		for _, rec := range page.readers {
-			if err := e.decide(ctx, page, rec, model.EventCursor{Epoch: end.Epoch, Seq: event.Seq}, event); err != nil {
+			if err := e.decide(ctx, page, rec, occurrenceOf(end.Epoch, event), event); err != nil {
 				return err
 			}
 		}
@@ -918,15 +1010,13 @@ func (e *eventEngine) process(ctx context.Context, page *eventPage, result model
 
 // decide gives one event its outcome for one subscription, or notes why it has to
 // wait for one. It returns an error only when the node is stopping.
-func (e *eventEngine) decide(ctx context.Context, page *eventPage, rec *eventSubscription, at model.EventCursor, event model.Event) error {
-	// The gateway is asked before the rule's turn to fire begins, so that a slow
-	// answer about one source holds up no other. Everything is looked at again then.
-	for firing := false; ; firing = true {
-		due := e.subs.consider(page, rec, at, event)
+func (e *eventEngine) decide(ctx context.Context, page *eventPage, rec *eventSubscription, o eventOccurrence, event model.Event) error {
+	for {
+		due := e.subs.consider(page, rec, o, event)
 		if due == nil {
 			return nil
 		}
-		binding, err := e.node.standingAdmission(ctx, standingRule{due.Owner, due.Principal, due.version, due.admission, &rec.lock}, &page.progress.lock, page.source)
+		binding, err := e.node.standingAdmission(ctx, standingRule{due.Owner, due.Principal, due.version, due.admission, due.Expires, &rec.lock}, &page.progress.lock, page.source)
 		switch {
 		case ctx.Err() != nil:
 			return ctx.Err()
@@ -934,26 +1024,42 @@ func (e *eventEngine) decide(ctx context.Context, page *eventPage, rec *eventSub
 			page.stopped[rec] = true // As in submit.
 			return nil
 		case fleetVaultRefused(err):
-			e.subs.decided(page, rec, at, func(p *eventProgress) { p.did.Denied++; p.did.LastError = eventError(event, err) })
+			e.subs.decided(page, rec, o, eventDenied, err)
 			return nil
 		case err != nil:
-			e.subs.postpone(page, rec, at, event, false, err)
+			e.subs.postpone(page, rec, o, false, err)
 			return nil
-		case firing:
-			return e.submit(ctx, page, rec, at, event, due, binding)
 		}
-		select {
-		case rec.firing <- struct{}{}:
-			defer func() { <-rec.firing }()
-		case <-ctx.Done():
-			return ctx.Err()
+		if done, err := e.fire(ctx, page, rec, o, event, due.version, binding); done || err != nil {
+			return err
 		}
 	}
 }
 
+// fire waits for the rule's turn and starts the action, if the event is still due
+// then. Nobody is asked while the turn lasts: other sources of the rule wait for it.
+// If what was allowed does not hold any more it returns false, to be asked again
+// without the turn. A pull asks only once.
+func (e *eventEngine) fire(ctx context.Context, page *eventPage, rec *eventSubscription, o eventOccurrence, event model.Event, version uint64, binding *fleetVaultBinding) (done bool, err error) {
+	select {
+	case rec.firing <- struct{}{}:
+		defer func() { <-rec.firing }()
+	case <-ctx.Done():
+		return false, ctx.Err()
+	}
+	due := e.subs.consider(page, rec, o, event)
+	if due == nil {
+		return true, nil
+	}
+	if due.version != version || !binding.stillAllowed() {
+		return false, nil
+	}
+	return true, e.submit(ctx, page, rec, o, event, due, binding)
+}
+
 // submit starts the action for an event that is due. Caller holds firing.
-func (e *eventEngine) submit(ctx context.Context, page *eventPage, rec *eventSubscription, at model.EventCursor, event model.Event, due *dueEvent, binding *fleetVaultBinding) error {
-	spec, err := eventTaskSpec(due.EventSubscription, due.sourceName, at.Epoch, event)
+func (e *eventEngine) submit(ctx context.Context, page *eventPage, rec *eventSubscription, o eventOccurrence, event model.Event, due *dueEvent, binding *fleetVaultBinding) error {
+	spec, err := eventTaskSpec(due.EventSubscription, due.sourceName, o.Epoch, event)
 	var task model.Task
 	accepted := false
 	if err == nil {
@@ -966,26 +1072,26 @@ func (e *eventEngine) submit(ctx context.Context, page *eventPage, rec *eventSub
 		return nil
 	}
 	if errors.Is(err, errEventTooOld) {
-		e.subs.decided(page, rec, at, func(p *eventProgress) { p.did.Expired++ })
+		e.subs.decided(page, rec, o, eventExpired, nil)
 		return nil
 	}
 	if node := errors.As(err, new(temporaryRefusal)); node || errors.Is(err, errAskAgain) {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		e.subs.postpone(page, rec, at, event, node, err)
+		e.subs.postpone(page, rec, o, node, err)
 		return nil
 	}
 	if err != nil {
-		e.subs.decided(page, rec, at, func(p *eventProgress) { p.did.Failed++; p.did.LastError = eventError(event, err) })
+		e.subs.decided(page, rec, o, eventFailed, err)
 		return nil
 	}
-	e.subs.acted(page, rec, at, spec.ID, task.Created, accepted)
+	e.subs.acted(page, rec, o, due.Revision, spec.ID, task.Created, accepted)
 	return nil
 }
 
-func eventError(event model.Event, err error) string {
-	return printable(fmt.Sprintf("event %s (sequence %d): %v", event.ID, event.Seq, err), maxEventErrorBytes)
+func eventError(o eventOccurrence, err error) string {
+	return printable(fmt.Sprintf("event %s (sequence %d): %v", o.ID, o.Seq, err), maxEventErrorBytes)
 }
 
 // eventPage is one read and the subscriptions it is for.
@@ -1062,20 +1168,25 @@ func (s *eventSubscriptions) named() []string {
 }
 
 // wants reports whether a hint may announce an event that a live subscription
-// has not read, and whether one names source.
-func (s *eventSubscriptions) wants(source string, hint model.EventHint) (wanted, named bool) {
+// has not read, and whether one names source. behind is set if it announces less
+// than one for every source has read.
+func (s *eventSubscriptions) wants(source string, hint model.EventHint) (wanted, named, behind bool) {
 	now := s.now()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, rec := range s.records {
-		if !s.covers(rec, source, now) || rec.state.Sources[source].cursor().Reached(hint.Epoch, hint.Seq) {
+		if !s.covers(rec, source, now) || !rec.state.admits(source, rec.reading) {
+			continue
+		}
+		if cursor := rec.state.Sources[source].cursor(); cursor.Reached(hint.Epoch, hint.Seq) {
+			behind = behind || rec.Source == model.EventSourceAny && cursor.Seq > hint.Seq
 			continue
 		}
 		if len(hint.Types) == 0 || slices.ContainsFunc(hint.Types, func(typ string) bool { return model.EventPatternsMatch(rec.Types, typ) }) {
 			wanted, named = true, named || rec.Source == source
 		}
 	}
-	return wanted, named
+	return wanted, named, behind
 }
 
 // interest reports whether a live subscription names source, and how long its
@@ -1109,7 +1220,7 @@ func (s *eventSubscriptions) page(source string, progress *pullProgress, refused
 	page := &eventPage{source: source, progress: progress, versions: map[*eventSubscription]uint64{}, stopped: map[*eventSubscription]bool{}, revision: s.revision}
 	var ready []*eventSubscription
 	for _, rec := range s.records {
-		if s.covers(rec, source, now) && rec.state.Sources[source].wait.ready(rec.version, progress, clock, refused) {
+		if s.covers(rec, source, now) && rec.state.Sources[source].ready(rec.Revision, progress, clock, refused) && rec.state.admits(source, rec.reading) {
 			ready = append(ready, rec)
 		}
 	}
@@ -1164,23 +1275,24 @@ func (s *eventSubscriptions) page(source string, progress *pullProgress, refused
 
 // ready reports whether a definition can take part in a pull. It is tried once in
 // each, and before its time only when the pull is forced.
-func (w eventWait) ready(version uint64, progress *pullProgress, now time.Time, refused bool) bool {
+func (p eventSourceState) ready(rule string, progress *pullProgress, now time.Time, refused bool) bool {
+	r := p.retry
 	switch {
-	case !w.current(version):
+	case !p.waits(rule):
 		return true
-	case !w.since.Before(progress.started):
+	case !r.since.IsZero() && !r.since.Before(progress.started):
 		return false
 	case progress.forced:
 		return true
-	case w.node && refused:
+	case r.node && refused:
 		return false
 	}
-	return !now.Before(w.due)
+	return !now.Before(r.due)
 }
 
 // postpone leaves an event and those after it for later, for one subscription.
 // node means that this node accepts no task of any rule.
-func (s *eventSubscriptions) postpone(page *eventPage, rec *eventSubscription, at model.EventCursor, event model.Event, node bool, err error) {
+func (s *eventSubscriptions) postpone(page *eventPage, rec *eventSubscription, o eventOccurrence, node bool, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	current := s.currentLocked(page, rec)
@@ -1190,22 +1302,29 @@ func (s *eventSubscriptions) postpone(page *eventPage, rec *eventSubscription, a
 	}
 	position := rec.state.Sources[page.source]
 	now := time.Now()
-	wait := eventWait{version: rec.version, since: now, node: node, at: at, happened: event.Time,
-		text: printable(fmt.Sprintf("event %s (sequence %d) waits: %s", event.ID, event.Seq, waitReason(err)), maxEventErrorBytes)}
-	if position.wait.current(rec.version) {
-		wait.failures = position.wait.failures
-		wait.renewed = position.wait.renewed && position.wait.at == at
-	}
+	retry := eventRetry{failures: position.retry.failures, renewed: position.retry.renewed, since: now, node: node,
+		text: printable(fmt.Sprintf("event %s (sequence %d) waits: %s", o.ID, o.Seq, waitReason(err)), maxEventErrorBytes)}
 	switch {
-	case errors.Is(err, errAskAgain) && !wait.renewed:
-		wait.renewed, wait.due = true, now // By the next pull, which follows at once.
+	case errors.Is(err, errAskAgain) && !retry.renewed:
+		retry.renewed, retry.due = true, now // By the next pull, which follows at once.
 	case node:
-		wait.failures, wait.due = 0, now.Add(eventRetryMin)
+		retry.failures, retry.due = 0, now.Add(eventRetryMin)
 	default:
-		wait.failures++
-		wait.due = now.Add(eventRetryDelay(wait.failures, nil))
+		retry.failures++
+		retry.due = now.Add(eventRetryDelay(retry.failures, nil))
 	}
-	position.wait = wait
+	position.retry = retry
+	o.Happened, _ = page.tooOld(rec, o.Time, s.now())
+	for _, dropped := range position.wait(o) {
+		rec.expireLocked(&position, dropped, s.now())
+	}
+	s.keepLocked(page, rec, position)
+}
+
+// keepLocked stores what is known about a position in memory. The file gets it with
+// the next write. Caller holds mu.
+func (s *eventSubscriptions) keepLocked(page *eventPage, rec *eventSubscription, position eventSourceState) {
+	s.touched++
 	rec.state.Sources[page.source] = position
 }
 
@@ -1217,14 +1336,17 @@ func (s *eventSubscriptions) retry(source string) (due time.Time, held bool) {
 	defer s.mu.Unlock()
 	held = true
 	for _, rec := range s.records {
-		w := rec.state.Sources[source].wait
-		if !s.covers(rec, source, now) || !w.current(rec.version) {
+		position := rec.state.Sources[source]
+		if !s.covers(rec, source, now) || !position.waits(rec.Revision) {
 			continue
 		}
-		at := w.due
-		held = held && w.node
-		if w.node && !at.After(clock) {
+		at := position.retry.due
+		held = held && position.retry.node
+		if position.retry.node && !at.After(clock) {
 			at = clock.Add(eventRetryMin) // Still refused.
+		}
+		if at.IsZero() {
+			at = clock // Not tried since this node started.
 		}
 		if due.IsZero() || at.Before(due) {
 			due = at
@@ -1233,15 +1355,16 @@ func (s *eventSubscriptions) retry(source string) (due time.Time, held bool) {
 	return due, held
 }
 
-// waitingFor lists the sources with events that a subscription waits with.
-func (s *eventSubscriptions) waitingFor() []string {
+// waitingFor lists the sources with events that a subscription waits with, or any of
+// them. One that was replaced meanwhile has yet to decide these.
+func (s *eventSubscriptions) waitingFor(id string) []string {
 	now := s.now()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var sources []string
 	for _, rec := range s.records {
 		for source, position := range rec.state.Sources {
-			if position.wait.current(rec.version) && s.covers(rec, source, now) {
+			if len(position.Waiting) != 0 && (id == "" || rec.ID == id) && s.covers(rec, source, now) {
 				sources = append(sources, source)
 			}
 		}
@@ -1259,19 +1382,23 @@ func (s *eventSubscriptions) release(source string) {
 	}
 }
 
-// ahead reports whether a reader is further than a source's log goes, which shows
-// that the log was restored even if the read began at an earlier position.
-func (s *eventSubscriptions) ahead(page *eventPage, epoch string, head uint64) bool {
+// restored lists the readers for which a page shows that the source's log was
+// replaced by an older copy, also if the read began at a position it still has.
+func (s *eventSubscriptions) restored(page *eventPage, result model.EventReadResult) (readers []*eventSubscription) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return slices.ContainsFunc(page.readers, func(rec *eventSubscription) bool {
-		return rec.state.Sources[page.source].restored(epoch, head)
-	})
+	for _, rec := range page.readers {
+		if rec.state.Sources[page.source].restored(result.Epoch, result.Head, result.Events) {
+			readers = append(readers, rec)
+		}
+	}
+	return readers
 }
 
 // begin accepts a result, unless a definition changed while it was read. Events
 // that a new definition selects may then be missing from it.
 func (s *eventSubscriptions) begin(page *eventPage, result model.EventReadResult, end model.EventCursor) bool {
+	now := s.now()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.revision != page.revision {
@@ -1284,32 +1411,90 @@ func (s *eventSubscriptions) begin(page *eventPage, result model.EventReadResult
 	}
 	start, _ := model.ParseEventCursor(page.request.Cursor)
 	for _, rec := range page.readers {
-		position := rec.state.Sources[page.source]
-		rewound := position.restored(end.Epoch, result.Head)
-		if position.Cursor == "" && !rewound {
+		position, known := rec.state.Sources[page.source]
+		if !known {
 			continue
 		}
+		position.renew(rec.Revision)
 		cursor := position.cursor()
-		if !rewound && cursor.Epoch == end.Epoch && (!result.Truncated || position.Cursor != page.request.Cursor && cursor.Seq+1 >= first) {
-			continue
+		restored := position.restored(end.Epoch, result.Head, result.Events)
+		missed := restored || position.Cursor != "" && (cursor.Epoch != end.Epoch || result.Truncated && (position.Cursor == page.request.Cursor || cursor.Seq+1 < first))
+		// An event that the log does not have any more ends here for this rule. If it
+		// was decided, a later event with its number is another one.
+		gone := func(o eventOccurrence) bool {
+			return o.Epoch != end.Epoch || o.Seq > result.Head || o.replacedIn(end.Epoch, result.Events)
 		}
-		if rewound {
+		rec.passOverLocked(&position, now, func(o eventOccurrence) (passed, lost bool) { return gone(o), gone(o) })
+		position.Decided = slices.DeleteFunc(slices.Clone(position.Decided), func(d eventDecision) bool { return gone(d.eventOccurrence) })
+		if passed := position.passed(); restored || passed.Epoch != end.Epoch {
+			position.Passed = ""
+		}
+		if restored {
 			// The source went back to an older copy of its log. Its sequence
 			// numbers are being assigned again. If this read began at a position
 			// the log still has, it does not hold everything this reader has to
 			// see now, which then starts over with a read of its own.
 			page.stopped[rec] = page.request.Cursor != "" && start.Seq <= result.Head
-			if at := position.wait.at; at.Epoch == end.Epoch && at.Seq > result.Head {
-				// The event will not come again. That says nothing about others.
-				page.settleWait(rec, &position, s.now())
-				position.wait = eventWait{}
-			}
-			position.Cursor, position.progress.reached, position.progress.acted, position.Since = "", model.EventCursor{}, nil, s.now().UTC()
+			position.Cursor, position.Since = "", now.UTC()
 		}
-		position.progress.did.LastError = fmt.Sprintf("source %s no longer had every event since the last read; some may have been missed", page.source)
-		rec.state.Sources[page.source] = position
+		if missed {
+			rec.state.LastError = fmt.Sprintf("source %s no longer had every event since the last read; some may have been missed", page.source)
+		}
+		s.keepLocked(page, rec, position)
 	}
 	return true
+}
+
+// passOverLocked goes through the events a rule waits with that a page does not
+// have. One that it passed counts as expired if it is too old by now: a source
+// leaves out what is too old. One that is lost will not come again. Caller holds mu.
+func (rec *eventSubscription) passOverLocked(position *eventSourceState, now time.Time, judge func(eventOccurrence) (passed, lost bool)) {
+	for i, o := range position.Waiting {
+		passed, lost := judge(o)
+		switch {
+		case passed && rec.expireLocked(position, o, now):
+			if i == 0 {
+				position.retry = eventRetry{}
+			}
+		case lost:
+			position.Waiting = slices.DeleteFunc(slices.Clone(position.Waiting), o.same)
+		}
+	}
+}
+
+// expireLocked counts an event that a rule waited with if it is too old. Caller
+// holds mu.
+func (rec *eventSubscription) expireLocked(position *eventSourceState, o eventOccurrence, now time.Time) bool {
+	if now.Sub(o.Happened) <= time.Duration(rec.MaxAgeSeconds)*time.Second {
+		return false
+	}
+	rec.state.count(position, o, rec.Revision, eventExpired)
+	return true
+}
+
+// expireWaiting ends the waits for events that are too old by now. A source that can
+// be read does that when it is. One that has gone would keep its place for good.
+func (s *eventSubscriptions) expireWaiting() {
+	now := s.now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, rec := range s.records {
+		for source, position := range rec.state.Sources {
+			if len(position.Waiting) == 0 || rec.reading[source] || !s.covers(rec, source, now) {
+				continue
+			}
+			if position.Rule == rec.Revision {
+				rec.passOverLocked(&position, now, func(eventOccurrence) (passed, lost bool) { return true, false })
+			} else {
+				// The present definition has not seen them, and will not act on them.
+				position.Waiting = slices.DeleteFunc(slices.Clone(position.Waiting), func(o eventOccurrence) bool {
+					return now.Sub(o.Happened) > time.Duration(rec.MaxAgeSeconds)*time.Second
+				})
+			}
+			rec.state.Sources[source] = position
+			s.touched++
+		}
+	}
 }
 
 // unnamed reports whether a reader has never stored a position in the source.
@@ -1405,39 +1590,24 @@ func (s *eventSubscriptions) moveLocked(c eventCheckpoint) func(*eventSubscripti
 		now := s.now().UTC()
 		if !known {
 			position.Since = now
-		} else if w := position.wait.at; w.Epoch != c.end.Epoch || w.Seq <= c.end.Seq {
-			c.page.settleWait(rec, &position, now)
-			rec.state.Sources[source] = position
+		} else {
+			position.renew(rec.Revision)
+			rec.passOverLocked(&position, now, func(o eventOccurrence) (passed, lost bool) {
+				behind := o.Epoch != c.end.Epoch || o.Seq <= c.end.Seq
+				return behind, behind
+			})
+			s.keepLocked(c.page, rec, position)
 		}
-		positions[rec] = eventSourceState{Cursor: c.end.String(), Name: cmp.Or(c.name, position.Name), Since: position.Since, Used: now}
+		positions[rec] = position.after(c.end, c.name, now)
 	}
 	if len(positions) == 0 {
 		return nil
 	}
 	return func(rec *eventSubscription, state *storedEventState) {
 		if next, ok := positions[rec]; ok {
-			state.finish(source, next, rec.reading)
+			state.Firings = recentFirings(state.Firings, next.Used)
+			state.put(source, next, rec.reading)
 		}
-	}
-}
-
-// settleWait counts the event that a rule waits with as expired if it is too old by
-// now. It is called when a page goes on behind that event without having had it: a
-// source leaves out what is too old. The wait itself ends with what comes next.
-// Caller holds mu.
-func (p *eventPage) settleWait(rec *eventSubscription, position *eventSourceState, now time.Time) {
-	w, progress := &position.wait, &position.progress
-	if !w.current(rec.version) || w.expired {
-		return
-	}
-	progress.renew(rec.version)
-	if _, old := p.tooOld(rec, w.happened, now); !old || progress.has(w.at) {
-		return
-	}
-	w.expired = true
-	progress.did.Expired++
-	if progress.reached.Epoch == "" || progress.reached.Epoch == w.at.Epoch {
-		progress.reached = w.at // A later page can still have it for another rule.
 	}
 }
 
@@ -1449,46 +1619,42 @@ func (s *eventSubscriptions) currentLocked(page *eventPage, rec *eventSubscripti
 
 // consider returns the action to run for an event, or nil when the event
 // already has an outcome, gets one here or will not get one from this page.
-func (s *eventSubscriptions) consider(page *eventPage, rec *eventSubscription, at model.EventCursor, event model.Event) *dueEvent {
+func (s *eventSubscriptions) consider(page *eventPage, rec *eventSubscription, o eventOccurrence, event model.Event) *dueEvent {
 	now := s.now()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	position, ok := rec.state.Sources[page.source]
-	if !ok || !s.currentLocked(page, rec) {
+	// Once a position could not be stored, nothing else is begun for any source.
+	if !ok || len(s.unstored) != 0 || !s.currentLocked(page, rec) {
 		page.stopped[rec] = true
 		return nil
 	}
-	progress := &position.progress
-	progress.renew(rec.version)
-	if w := position.wait.at; w.Epoch != at.Epoch || w.Seq < at.Seq {
-		page.settleWait(rec, &position, now)
-		rec.state.Sources[page.source] = position
-	}
-	if position.cursor().Reached(at.Epoch, at.Seq) || progress.has(at) {
+	position.renew(rec.Revision)
+	// The page goes on behind these without having had them. Those that are not too
+	// old yet stay, to be counted once they are.
+	rec.passOverLocked(&position, now, func(w eventOccurrence) (passed, lost bool) { return w.Seq < o.Seq, false })
+	defer func() { s.keepLocked(page, rec, position) }()
+	if position.cursor().Reached(o.Epoch, o.Seq) || position.has(o, rec.Revision) || !rec.Selects(page.source, event) {
 		return nil
 	}
-	if rec.Selects(page.source, event) {
-		progress.did.LastEventAt = event.Time.UTC()
-		state := rec.state.effective()
-		occurred, old := page.tooOld(rec, event.Time, now)
-		switch {
-		case old:
-			progress.did.Expired++
-		case state.limited(rec.EventSubscription, now):
-			progress.did.Skipped++
-		default:
-			rec.state.Sources[page.source] = position
-			return &dueEvent{storedEventSubscription: rec.storedEventSubscription, version: rec.version, admission: rec.admission, expires: occurred.Add(time.Duration(rec.MaxAgeSeconds) * time.Second), sourceName: position.Name}
-		}
+	rec.state.LastEventAt = event.Time.UTC()
+	occurred, old := page.tooOld(rec, event.Time, now)
+	switch {
+	case old:
+		position.retry = eventRetry{}
+		rec.state.count(&position, o, rec.Revision, eventExpired)
+	case rec.state.limited(rec.EventSubscription, now):
+		position.retry = eventRetry{}
+		rec.state.count(&position, o, rec.Revision, eventSkipped)
+	default:
+		return &dueEvent{storedEventSubscription: rec.storedEventSubscription, version: rec.version, admission: rec.admission, expires: occurred.Add(time.Duration(rec.MaxAgeSeconds) * time.Second), sourceName: position.Name}
 	}
-	progress.reached = at
-	rec.state.Sources[page.source] = position
 	return nil
 }
 
 // decided stores the outcome of an event that was due and has no task. It does
 // not hold for a definition that replaced the one it is about.
-func (s *eventSubscriptions) decided(page *eventPage, rec *eventSubscription, at model.EventCursor, update func(*eventProgress)) {
+func (s *eventSubscriptions) decided(page *eventPage, rec *eventSubscription, o eventOccurrence, outcome eventOutcome, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	position, ok := rec.state.Sources[page.source]
@@ -1496,42 +1662,34 @@ func (s *eventSubscriptions) decided(page *eventPage, rec *eventSubscription, at
 		page.stopped[rec] = true
 		return
 	}
-	update(&position.progress)
-	position.progress.reached = at
-	position.passed(at)
-	rec.state.Sources[page.source] = position
+	position.retry = eventRetry{}
+	rec.state.count(&position, o, rec.Revision, outcome)
+	if err != nil {
+		rec.state.LastError = eventError(o, err)
+	}
+	s.keepLocked(page, rec, position)
 }
 
 // acted accounts for an event that has a task, whatever became of the definition
 // since. A task that was found to exist was started by a run of this node that
-// stopped before it stored the page, and the limits still count it. But if it is
-// older than the position, the position was evicted and begun again, and what it
-// had done was counted then.
-func (s *eventSubscriptions) acted(page *eventPage, rec *eventSubscription, at model.EventCursor, task string, created time.Time, accepted bool) {
+// stopped before it stored that, and the limits still count it. But if it is older
+// than the position, the position was evicted or begun again, and what it had done
+// was counted then.
+func (s *eventSubscriptions) acted(page *eventPage, rec *eventSubscription, o eventOccurrence, rule, task string, created time.Time, accepted bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	// The pull that reads a source keeps its position from being evicted.
 	position := rec.state.Sources[page.source]
-	progress := &position.progress
-	if accepted || !created.Before(position.Since) {
-		progress.did.LastTaskID = task
+	position.retry = eventRetry{}
+	if first := position.decide(o, rule, eventActed); first && (accepted || !created.Before(position.Since)) {
+		rec.state.LastTaskID = task
 		if accepted {
-			progress.did.Fired++
+			rec.state.Fired++
 			created = s.now()
 		}
-		order := uint64(0)
-		if state := rec.state.effective(); accepted || created.After(state.LastFired) {
-			rec.fires++
-			order = rec.fires
-		}
-		progress.fired(created, order)
+		rec.state.fired(created, accepted)
 	}
-	progress.acted = append(slices.Clip(progress.acted), at)
-	position.passed(at)
-	if rec.version == page.versions[rec] {
-		progress.reached = at
-	}
-	rec.state.Sources[page.source] = position
+	s.keepLocked(page, rec, position)
 }
 
 // pulled records for the subscriptions that use a source whether it could be

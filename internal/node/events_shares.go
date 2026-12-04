@@ -1,6 +1,7 @@
 package node
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -194,6 +195,7 @@ func (s *eventShares) set(ctx context.Context, owner string, principal *standing
 		return model.EventShare{}, errors.New("event share expiry must be in the future")
 	}
 	s.mu.Lock()
+	s.adopting.id = share.ID
 	s.forgetExpiredLocked(share.Created)
 	existing, exists := s.shares[share.ID]
 	listed, shown := existing, exists
@@ -214,10 +216,10 @@ func (s *eventShares) set(ctx context.Context, owner string, principal *standing
 	if exists {
 		next.Created = existing.Created
 	}
-	_, err := s.adoptAs(ctx, next, func(next storedEventShare) {
+	_, _, err := s.adoptAs(ctx, next, func(next storedEventShare) {
 		s.shares[next.ID] = next
 		s.changedLocked()
-	})
+	}, nil)
 	if err != nil {
 		return model.EventShare{}, err
 	}
@@ -247,8 +249,9 @@ func (s *eventShares) remove(ctx context.Context, q model.EventUnshareRequest) (
 		return removed, s.storeCurrent()
 	}
 	removed := false
-	if err := s.halt(ctx, q.ID, true, func() { removed = s.withdrawLocked(q.ID) || removed }); err != nil {
-		return false, err
+	w, err := s.halt(ctx, q.ID, true, func() bool { removed = s.withdrawLocked(q.ID) || removed; return removed })
+	if err != nil || w.absent || w.unstored != nil {
+		return removed, cmp.Or(err, w.unstored)
 	}
 	defer s.unlock()
 	return removed, s.storeCurrent()
@@ -275,12 +278,14 @@ func (s *eventShares) withdrawLocked(id string) bool {
 		delete(s.shares, id)
 		s.changedLocked()
 		if share.Expired(s.now()) {
+			s.unsynced[id] = true
 			return false
 		}
 		s.removing[id] = share
 	}
-	_, ok := s.removing[id]
-	return ok
+	// Like a listing, this knows nothing of one that has expired since.
+	pending, ok := s.removing[id]
+	return ok && !pending.Expired(s.now())
 }
 
 func sortedSet(values []string) []string {

@@ -35,7 +35,8 @@ const (
 )
 
 // Error codes for event and monitor requests. Except for EventStorageFailed,
-// whose outcome says what is known, all of them mean nothing was stored.
+// EventStepPending and EventSuperseded, whose outcome says what is known, all of them mean nothing was
+// stored.
 const (
 	// EventInvalid refuses a malformed request or definition.
 	EventInvalid = "event_invalid"
@@ -47,6 +48,13 @@ const (
 	// EventCapabilityUnknown refuses a rule this node has no provider for.
 	EventCapabilityUnknown = "event_capability_unknown"
 	EventStorageFailed     = "event_storage_failed"
+	// EventStepPending reports a change that took effect while something that an
+	// earlier definition had begun is not finished. Its outcome is unknown.
+	EventStepPending = "event_step_pending"
+	// EventSuperseded reports a change that took effect and does not hold any more
+	// when the node answers, because the record was changed again since. Its outcome
+	// is unknown.
+	EventSuperseded = "event_superseded"
 
 	EventRateLimited = "event_rate_limited"
 	EventLoop        = "event_loop"

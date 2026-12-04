@@ -85,10 +85,6 @@ func (c Client) Call(ctx context.Context, target, method string, params any, res
 	return c.describeWithRunbooks(ctx, target, params, result)
 }
 
-// errEmptyReply is the io.EOF of a successful local API response without a body.
-// A connection that ends before any response is an io.EOF as well.
-var errEmptyReply = fmt.Errorf("%w", io.EOF)
-
 func (c Client) call(ctx context.Context, target, method string, params any, result any) error {
 	if method == model.ShellOpenMethod {
 		return errors.New("use control shell for interactive shell streams")
@@ -159,11 +155,11 @@ func (c Client) call(ctx context.Context, target, method string, params any, res
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("local node API: %s", resp.Status)
 	}
+	if reply, ok := result.(*exactReply); ok {
+		return reply.receive(resp.Body)
+	}
 	var response model.Response
 	if err = json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(&response); err != nil {
-		if errors.Is(err, io.EOF) {
-			return errEmptyReply
-		}
 		return err
 	}
 	if response.Error != "" {

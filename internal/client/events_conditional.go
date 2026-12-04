@@ -3,10 +3,7 @@ package client
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
-	"io"
 	"slices"
 	"time"
 
@@ -45,46 +42,6 @@ func (v recordVersion) replacedBy(revision string) (recordVersion, error) {
 		err = errors.New("the node kept the revision of the record it replaced, so other requests cannot tell them apart; upgrade the node")
 	}
 	return next, err
-}
-
-// EventReplyInvalid is the code for a reply that reports success but does not
-// establish what was stored or removed. The change may have taken effect.
-const EventReplyInvalid = "event_reply_invalid"
-
-func eventReplyInvalid(what string, err error) error {
-	return &model.RPCError{Code: EventReplyInvalid, Outcome: "unknown", Message: fmt.Sprintf("the reply does not confirm the %s: %v", what, err), Cause: err}
-}
-
-func eventReplyUnconfirmed(err error) bool {
-	var rpc *model.RPCError
-	return errors.As(err, &rpc) && rpc.Code == EventReplyInvalid
-}
-
-// write sends one change and decodes its reply, which is invalid if it is
-// missing, cut off or malformed. It reads the reply as nodes read requests: from
-// the canonical form, where a repeated field has only its last value, and with
-// the literals of numbers, which rounding could make equal to others.
-func (e Events) write(ctx context.Context, node, method string, params any, what string, result any) error {
-	var raw json.RawMessage
-	err := e.call(ctx, node, method, params, &raw)
-	var malformed *json.SyntaxError
-	var rpc *model.RPCError
-	if err != nil && (errors.As(err, &rpc) || !errors.As(err, &malformed) && !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, errEmptyReply)) {
-		return err
-	}
-	if err == nil {
-		raw, err = model.CanonicalJSON(raw)
-	}
-	if err == nil {
-		// Unlike a request, a newer node's reply may have more fields.
-		d := json.NewDecoder(bytes.NewReader(raw))
-		d.UseNumber()
-		err = d.Decode(result)
-	}
-	if err != nil {
-		return eventReplyInvalid(what, err)
-	}
-	return nil
 }
 
 // sameDefinition compares everything the creator of a subscription decides.
@@ -127,7 +84,7 @@ func (c conditionalEvents) writeShare(ctx context.Context, source string, at rec
 		err = errors.New("it describes another share")
 	}
 	if err != nil {
-		return model.EventShare{}, recordVersion{}, eventReplyInvalid("share", err)
+		return model.EventShare{}, recordVersion{}, eventUnconfirmed("share", err)
 	}
 	return stored, next, nil
 }
@@ -163,9 +120,24 @@ func (c conditionalEvents) writeSubscription(ctx context.Context, consumer strin
 		err = errors.New("it describes another definition than the one sent")
 	}
 	if err != nil {
-		return model.EventSubscription{}, eventReplyInvalid("subscription", err)
+		return model.EventSubscription{}, eventUnconfirmed("subscription", err)
 	}
 	return stored, nil
+}
+
+// storedSubscription reads s back after the node said that it is in effect in
+// place of what was there at. Without an error from the node, stored is what it
+// lists now, and confirmed means that this is s.
+func (c conditionalEvents) storedSubscription(ctx context.Context, consumer string, at recordVersion, s model.EventSubscription) (stored *model.EventSubscription, confirmed bool, err error) {
+	// The wait that the node gave up may have been as long as the caller's.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), eventShareTimeout)
+	defer cancel()
+	entry, version, err := c.events.subscription(ctx, consumer, s.ID)
+	if err != nil || entry == nil {
+		return nil, false, err
+	}
+	s.IfRevision = ""
+	return &entry.EventSubscription, version != at && sameDefinition(entry.EventSubscription, s), nil
 }
 
 func (c conditionalEvents) removeSubscription(ctx context.Context, consumer string, at recordVersion, id string) (EventRemoval, error) {
@@ -173,5 +145,5 @@ func (c conditionalEvents) removeSubscription(ctx context.Context, consumer stri
 	if err != nil {
 		return EventRemoval{}, err
 	}
-	return c.events.removal(ctx, consumer, model.EventsUnsubscribe, model.EventUnsubscribeRequest{ID: id, IfRevision: revision})
+	return c.events.removal(ctx, consumer, model.EventsUnsubscribe, id, model.EventUnsubscribeRequest{ID: id, IfRevision: revision})
 }

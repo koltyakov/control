@@ -319,6 +319,52 @@ func TestEventOutputIsSafeToPrint(t *testing.T) {
 	}
 }
 
+// A change that took effect is a success, also when the node could not wait for an
+// earlier step. The output says both.
+func TestEventCommandsWhileAStepIsPending(t *testing.T) {
+	rule := model.EventSubscription{ID: "r", Source: "*", Types: []string{"x"}, Action: model.EventAction{Capability: "exec.run"}, Revision: "s1"}
+	monitor := model.EventMonitor{ID: "m", Type: "x", Probe: model.EventAction{Capability: "exec.run"}}
+	listed := false
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var call model.APICall
+		_ = json.NewDecoder(r.Body).Decode(&call)
+		var response model.Response
+		switch call.Method {
+		case "nodes.list":
+			response.Result = model.JSON([]model.Node{{ID: cliConsumerID, Name: "consumer"}})
+		case model.EventsSubscriptions:
+			entries := []model.EventSubscriptionEntry{}
+			if listed {
+				entries = append(entries, model.EventSubscriptionEntry{EventSubscription: rule})
+			}
+			response.Result = model.JSON(entries)
+		case model.MonitorsList:
+			response.Result = model.JSON([]model.EventMonitorEntry{{EventMonitor: monitor}})
+		default:
+			listed = true
+			response = model.ErrorResponse(&model.RPCError{Code: model.EventStepPending, Outcome: "unknown", Message: "it is in effect, but a task has not settled yet"})
+		}
+		_ = json.NewEncoder(w).Encode(response)
+	}))
+	defer server.Close()
+	for _, args := range [][]string{
+		{"event", "subscribe", "consumer", `{"id":"r","source":"*","types":["x"],"action":{"capability":"exec.run"}}`},
+		{"event", "pause", "consumer", "r"},
+		{"event", "resume", "consumer", "r"},
+		{"event", "unsubscribe", "consumer", "r"},
+		{"monitor", "set", "consumer", `{"id":"m","type":"x","probe":{"capability":"exec.run"}}`},
+		{"monitor", "pause", "consumer", "m"},
+		{"monitor", "resume", "consumer", "m"},
+		{"monitor", "remove", "consumer", "m"},
+	} {
+		output, err := captureUpdatePushOutput(t, func() error { return run(t.Context(), append([]string{"--api", server.URL}, args...)) })
+		var printed struct{ Note string }
+		if err != nil || json.Unmarshal([]byte(output), &printed) != nil || !strings.Contains(printed.Note, "the change is in effect") || !strings.Contains(printed.Note, "had not settled when the node answered") {
+			t.Errorf("%v: %v\n%s", args, err, output)
+		}
+	}
+}
+
 // After a lost reply the output is all that tells which shares to look at.
 func TestEventRuleFailuresNameTheirShares(t *testing.T) {
 	share := client.EventShareID(cliConsumerID, "r")
@@ -345,7 +391,7 @@ func TestEventRuleFailuresNameTheirShares(t *testing.T) {
 			case call.Method == "nodes.list":
 				result = []model.Node{{ID: cliSourceID, Name: "source"}, {ID: cliConsumerID, Name: "consumer"}, {ID: otherID, Name: "other"}}
 			case call.Method == model.EventsSubscriptions:
-				result = []model.EventSubscriptionEntry{{EventSubscription: model.EventSubscription{ID: "r", Source: cliSourceID, Share: share, Types: []string{"vpn.up"}, Revision: "s0"}}}
+				result = []model.EventSubscriptionEntry{{EventSubscription: model.EventSubscription{ID: "r", Source: cliSourceID, Share: share, Types: []string{"vpn.up"}, Action: model.EventAction{Capability: "exec.run"}, Revision: "s0"}}}
 			case call.Method == model.EventsShares && call.Target == cliSourceID:
 				result = []model.EventShare{{ID: share, Types: []string{"vpn.up"}, Readers: []string{cliConsumerID}, Revision: "r0"}}
 			default:

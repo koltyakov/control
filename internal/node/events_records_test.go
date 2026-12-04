@@ -412,19 +412,22 @@ func TestPublicationsOfGrantsAreIndependent(t *testing.T) {
 	}
 }
 
-// A withdrawal that comes first decides what the record is, and a failed sync
-// what a crash may leave. An error says both as they are.
+// A withdrawal that comes first decides what the record is, also if a failed sync
+// leaves open what a crash brings back. The error says what it is.
 func TestStandingRecordFencedWriteReportsState(t *testing.T) {
 	failure := errors.New("not durable")
 	for name, kind := range standingKinds(t) {
 		for _, paused := range []bool{false, true} {
-			id, want := "removed", "not in effect, because the record was removed"
+			id, code, want := "removed", "event_"+name+"_not_found", "removed since and is not in effect"
+			if name == "share" {
+				code, want = model.EventStorageFailed, "not in effect, because the record was removed"
+			}
 			withdraw := func() error { _, err := kind.remove(id); return err }
 			if paused {
 				if kind.pause == nil {
 					continue
 				}
-				id, want = "paused", "the record was paused meanwhile"
+				id, code, want = "paused", model.EventSuperseded, "paused since"
 				withdraw = func() error { return kind.pause(id) }
 			}
 			rename, sync := *kind.rename, *kind.sync
@@ -441,8 +444,7 @@ func TestStandingRecordFencedWriteReportsState(t *testing.T) {
 			close(release)
 			err := <-set
 			var rpc *model.RPCError
-			if !errors.As(err, &rpc) || rpc.Code != model.EventStorageFailed || rpc.Outcome != "unknown" || !errors.Is(err, failure) ||
-				!strings.Contains(err.Error(), "stored but may not survive a crash") || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "it is in effect") {
+			if !errors.As(err, &rpc) || rpc.Code != code || rpc.Outcome != "unknown" || !errors.Is(err, failure) || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "it is in effect") {
 				t.Error(name, id, err)
 			}
 			if err := <-withdrawn; err != nil || slices.Contains(kind.reopened(), id) != paused {
@@ -536,7 +538,7 @@ func TestStandingRecordWithdrawalFence(t *testing.T) {
 					}
 				}()
 				release <- struct{}{}
-				if err := <-set; err != nil {
+				if err := <-set; rpcCode(err) != map[string]string{"subscription": "event_subscription_not_found", "monitor": "event_monitor_not_found"}[name] {
 					t.Fatal(err)
 				}
 				<-entered // The removal is not stored yet.
@@ -625,7 +627,7 @@ func TestStandingRecordPrincipalFollowsWriter(t *testing.T) {
 			stored: func() *standingPrincipal { return openEventSubscriptions(dir, n.Identity.ID).records["r"].Principal },
 			admit: func() error {
 				rec := n.eventSubs.records["r"]
-				_, err := n.standingAdmission(t.Context(), standingRule{rec.Owner, rec.Principal, rec.version, rec.admission, &rec.lock}, nil, "reader")
+				_, err := n.standingAdmission(t.Context(), standingRule{rec.Owner, rec.Principal, rec.version, rec.admission, nil, &rec.lock}, nil, "reader")
 				return err
 			},
 			grace: true, local: true,
@@ -638,7 +640,7 @@ func TestStandingRecordPrincipalFollowsWriter(t *testing.T) {
 			stored: func() *standingPrincipal { return openEventMonitors(dir, n.Identity.ID).records["r"].Principal },
 			admit: func() error {
 				rec := n.eventMonitors.records["r"]
-				_, err := n.standingAdmission(t.Context(), standingRule{rec.Owner, rec.Principal, rec.version, t.Context(), &rec.lock}, nil)
+				_, err := n.standingAdmission(t.Context(), standingRule{rec.Owner, rec.Principal, rec.version, t.Context(), nil, &rec.lock}, nil)
 				return err
 			},
 			grace: true, local: true,
