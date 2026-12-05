@@ -33,7 +33,12 @@ type eventCluster struct {
 
 func newEventCluster(t *testing.T, hints bool, names ...string) *eventCluster {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
+	return newEventClusterWithTimeout(t, 90*time.Second, hints, names...)
+}
+
+func newEventClusterWithTimeout(t *testing.T, timeout time.Duration, hints bool, names ...string) *eventCluster {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), timeout)
 	t.Cleanup(cancel)
 	const common, account = "events-worker-key-1234567890123", "events-account-key-1234567890123456"
 	g, err := gateway.New(t.TempDir(), common, gateway.Options{SuperuserKey: account})
@@ -679,8 +684,9 @@ func TestEventsFollowEndsWhenEverythingIsDenied(t *testing.T) {
 func TestEventReadReportsGapsAtTheStart(t *testing.T) {
 	t.Parallel()
 	const beyondRetention = (model.MaxEventReadAgeSeconds + 3600) * time.Second
+	sourceNow := time.Now().UTC()
 	event := func(seq uint64, age time.Duration) model.Event {
-		return model.Event{Seq: seq, ID: fmt.Sprint(seq), Type: "a", Time: time.Now().Add(-age).UTC(), Source: fmt.Sprintf("%064x", 1), Origin: "api"}
+		return model.Event{Seq: seq, ID: fmt.Sprint(seq), Type: "a", Time: sourceNow.Add(-age), Source: fmt.Sprintf("%064x", 1), Origin: "api"}
 	}
 	for name, test := range map[string]struct {
 		retained  []model.Event
@@ -717,7 +723,7 @@ func TestEventReadReportsGapsAtTheStart(t *testing.T) {
 					return page, nil
 				}
 				for _, event := range test.retained {
-					if event.Seq <= position.Seq || q.MaxAgeSeconds != 0 && time.Since(event.Time) > time.Duration(q.MaxAgeSeconds)*time.Second {
+					if event.Seq <= position.Seq || q.MaxAgeSeconds != 0 && sourceNow.Sub(event.Time) > time.Duration(q.MaxAgeSeconds)*time.Second {
 						continue
 					}
 					if len(page.Events) == q.Limit {

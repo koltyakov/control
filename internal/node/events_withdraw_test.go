@@ -701,6 +701,8 @@ func TestClientDoesNotConfirmRemovedRecord(t *testing.T) {
 	}{{name: "plain"}, {name: "paused", disabled: true}, {name: "expiring", expires: new(time.Now().Add(time.Hour).UTC())}} {
 		t.Run(change.name, func(t *testing.T) {
 			f := newConsumer(t)
+			// This fixture never starts the scheduler that normally joins the state writer.
+			t.Cleanup(f.eventMonitors.close)
 			self := f.Identity.ID
 			subRename, monitorRename := f.eventSubs.rename, f.eventMonitors.rename
 			full := func(string, string) error { return errors.New("disk full") }

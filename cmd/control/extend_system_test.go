@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -105,8 +106,12 @@ func TestPrepareSystemCompanionRetainsProfile(t *testing.T) {
 	if err != nil || retained.ID != f.id.ID {
 		t.Fatal("System identity changed", err)
 	}
-	if info, err := os.Stat(filepath.Join(f.dir, "hybrid-bin")); err != nil || info.Mode().Perm() != 0700 {
-		t.Fatal("protected binary directory not created privately", err)
+	info, err := os.Stat(filepath.Join(f.dir, "hybrid-bin"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.IsDir() || runtime.GOOS != "windows" && info.Mode().Perm() != 0700 {
+		t.Fatal("unexpected binary directory mode", info.Mode())
 	}
 }
 

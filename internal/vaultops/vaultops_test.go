@@ -587,6 +587,9 @@ func TestFleetOperationsAndRetainedTunnels(t *testing.T) {
 		if name := info.Name(); name == "service.json" || name == "endpoint.json" {
 			return fmt.Errorf("management file %s published", path)
 		}
+		if info.Size() == 0 {
+			return nil // Includes the runtime's locked, empty service.lock.
+		}
 		data, err := os.ReadFile(path)
 		if err == nil && strings.Contains(string(data), key) {
 			return fmt.Errorf("%s contains the account key", path)

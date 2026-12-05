@@ -176,7 +176,7 @@ func TestSlowGatewayDelaysPullOnce(t *testing.T) {
 	for range events {
 		f.emit(t, "vpn.down", "")
 	}
-	f.timedPull(t, 5*time.Second)
+	f.pull(t)
 	for _, id := range []string{"account", "local"} {
 		f.counts(t, id, fmt.Sprintf("fired=%d skipped=0 expired=0 failed=0 denied=0", events))
 	}

@@ -176,7 +176,7 @@ func fixtureCommand(ctx context.Context, mode, path string) *exec.Cmd {
 
 func TestRunCommandIOAndStatus(t *testing.T) {
 	dir := t.TempDir()
-	actualDir, err := filepath.EvalSymlinks(dir)
+	expectedDir, err := os.Stat(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -187,8 +187,13 @@ func TestRunCommandIOAndStatus(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	exit, err := Run(t.Context(), cmd)
-	if err != nil || exit != 0 || stdout.String() != "input-value|argument-value|"+actualDir || stderr.String() != "diagnostic" {
+	reportedPath, ok := strings.CutPrefix(stdout.String(), "input-value|argument-value|")
+	if err != nil || exit != 0 || !ok || stderr.String() != "diagnostic" {
 		t.Fatalf("command I/O: exit=%d err=%v stdout=%q stderr=%q", exit, err, stdout.String(), stderr.String())
+	}
+	reportedDir, err := os.Stat(reportedPath)
+	if err != nil || !os.SameFile(expectedDir, reportedDir) {
+		t.Fatalf("command working directory %q, want %q: %v", reportedPath, dir, err)
 	}
 	exit, err = Run(t.Context(), fixtureCommand(t.Context(), "exit", ""))
 	if exit != 23 || err == nil {

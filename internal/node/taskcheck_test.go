@@ -353,7 +353,7 @@ func snapshotTaskCheckState(t *testing.T, n *Node) taskCheckState {
 				return err
 			}
 			entry := fmt.Sprint(info.Mode(), info.ModTime().UnixNano())
-			if info.Mode().IsRegular() {
+			if info.Mode().IsRegular() && info.Size() > 0 {
 				data, err := os.ReadFile(path)
 				if err != nil {
 					return err

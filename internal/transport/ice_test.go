@@ -175,6 +175,13 @@ func TestGatewaySTUNDefaultsAndExplicitOptOut(t *testing.T) {
 	}
 	_ = p.Close()
 	// Reconnect with an explicit empty list, as a persisted profile does.
+	waitFor(t, ctx, func() bool {
+		nodes, err := p.Nodes(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(nodes) == 1 && nodes[0].ID == p.IdentityID() && !nodes[0].Online
+	})
 	cfg := p.cfg
 	cfg.ICEServers = []webrtc.ICEServer{}
 	other := New(cfg, nil)

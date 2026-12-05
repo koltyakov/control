@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -84,6 +85,9 @@ func TestProxiedInstallerPinsProxyForEveryStage(t *testing.T) {
 }
 
 func TestProxiedInstallerRejectsHTTPSDowngrade(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("exercises the Unix curl installer; Windows uses PowerShell")
+	}
 	if _, err := exec.LookPath("curl"); err != nil {
 		t.Skip("curl is required to exercise the Unix installer")
 	}

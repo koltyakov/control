@@ -570,8 +570,8 @@ func (n *Node) artifactMethod(ctx context.Context, caller, method string, args j
 			return []model.Artifact{a.Artifact}, nil
 		}
 		dir := filepath.Join(n.Config.DataDir, "artifacts")
-		entries, err := os.ReadDir(dir)
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
+		entries, err := readRecordDir(dir)
+		if err != nil {
 			return nil, err
 		}
 		artifacts, err := listArtifacts(entries, n.artifactOwner(ctx), n.Identity.ID, n.artifactMetadata.reader(dir, entries))

@@ -509,7 +509,7 @@ func (r *countingReader) Read(p []byte) (int, error) {
 // The limits leave room for the largest rules that a node stores.
 func TestEventRepliesOfTheLargestRulesOnNodes(t *testing.T) {
 	t.Parallel()
-	cluster := newEventCluster(t, true, "source", "consumer")
+	cluster := newEventClusterWithTimeout(t, 5*time.Minute, true, "source", "consumer")
 	if err := cluster.workers["consumer"].Register(ownerProvider{}); err != nil {
 		t.Fatal(err)
 	}

@@ -3,7 +3,33 @@ package node
 import (
 	"errors"
 	"os"
+	"slices"
+	"strings"
+	"syscall"
 )
+
+// Record directories are created on the first write. Check the opened handle
+// because Windows ReadDir can report a regular file as a missing directory.
+func readRecordDir(path string) ([]os.DirEntry, error) {
+	dir, err := os.OpenFile(path, directoryReadFlags, 0)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = dir.Close() }()
+	info, err := dir.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() {
+		return nil, &os.PathError{Op: "readdir", Path: path, Err: syscall.ENOTDIR}
+	}
+	entries, err := dir.ReadDir(-1)
+	slices.SortFunc(entries, func(a, b os.DirEntry) int { return strings.Compare(a.Name(), b.Name()) })
+	return entries, err
+}
 
 // openRegularFile checks the opened handle, not a racy pre-open stat. Unix
 // opens are nonblocking so a FIFO cannot hang a file RPC or task completion.

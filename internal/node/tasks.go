@@ -87,8 +87,8 @@ type acceptance struct {
 
 func (n *Node) loadTasks() error {
 	dir := filepath.Join(n.Config.DataDir, "tasks")
-	entries, err := os.ReadDir(dir)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+	entries, err := readRecordDir(dir)
+	if err != nil {
 		return err
 	}
 	taskPaths := make(map[string]string)

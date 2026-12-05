@@ -36,10 +36,7 @@ func (n *Node) deleteArtifactLocked(a storedArtifact) error {
 }
 
 func (n *Node) loadArtifactUsage() error {
-	entries, err := os.ReadDir(filepath.Join(n.Config.DataDir, "artifacts"))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
+	entries, err := readRecordDir(filepath.Join(n.Config.DataDir, "artifacts"))
 	if err != nil {
 		return err
 	}
@@ -167,10 +164,7 @@ func (n *Node) referencedArtifacts() map[string]bool {
 
 func (n *Node) pruneArtifacts(ctx context.Context, now time.Time) error {
 	dir := filepath.Join(n.Config.DataDir, "artifacts")
-	entries, err := os.ReadDir(dir)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
+	entries, err := readRecordDir(dir)
 	if err != nil {
 		return err
 	}
