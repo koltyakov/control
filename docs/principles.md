@@ -18,7 +18,7 @@ Providers operate on the destination machine and use its installed software, fil
 
 The gateway handles enrollment, discovery, signaling, relaying, and administrative software distribution. Scheduling, AI reasoning, and application execution belong outside it. New integrations should fit the provider contract without changing the gateway.
 
-The gateway carries no event content. It may tell a fleet that a node has new [events](events.md), but it never sees, stores or selects them. A lost notice can delay a reader and must not cost an event that the source still retains, or a connection.
+The gateway carries no readable event content. It may tell a fleet that a node has new [events](events.md), and remember for the life of a connection where a node's console shares stand. It may relay a page that the node sealed for one request of the owner's browser. It never decrypts, stores or selects events. A lost notice can delay a reader and must not cost an event that the source still retains, or a connection.
 
 ## Direct and relayed operations have the same meaning
 
@@ -52,7 +52,7 @@ Authenticate peers and enforce access on the node that owns the requested capabi
 
 Fleet membership and a worker's local API credential permit discovery, not independent peer execution. Bind delegation to the orchestrator owner, destination, authenticated worker, and requested instruction. Do not install ambient worker permissions. Check expiry and revocation on existing sessions as well as new connections; cancellation must cover admitted tasks and streams. See [delegation](delegation.md).
 
-An event is data. Nothing in it may choose or change what a receiver runs, and receiving one authorizes nothing. Standing authority is explicit and narrow. An owner creates it on the machine where it applies, for one kind of read or one exact local action. It is durable, so it must be listable and removable by every permitted account client, and every use must be covered by a current check. Only a rule that acts on its own node may use a decision again for a few seconds, or go on without an answer from the gateway for a short fixed time after the gateway itself last allowed it, and never after a refusal. A standing rule must not start work on another machine. See [standing authority](delegation.md#standing-authority-for-events).
+An event is data. Nothing in it may choose or change what a receiver runs, and receiving one authorizes nothing. Standing authority is explicit and narrow. An owner creates it on the machine where it applies, for one kind of read or one exact local action. It is durable, so it must be listable and removable by every permitted account client, and every use must be covered by a current check. For a read by the owner's browser, that check is the browser session. Only a rule that acts on its own node may use a decision again for a few seconds, or go on without an answer from the gateway for a short fixed time after the gateway itself last allowed it, and never after a refusal. A standing rule must not start work on another machine. See [standing authority](delegation.md#standing-authority-for-events).
 
 Preserve the same instruction checks when coordinated work targets its own node. Enforce an artifact token's absolute expiry on its backing access record and active transfers. Methods that can start configured processes or open application sessions require execution authority, even when named discovery.
 

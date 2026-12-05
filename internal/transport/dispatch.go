@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/koltyakov/control/internal/consoleevents"
 	"github.com/koltyakov/control/internal/model"
 	"github.com/koltyakov/control/internal/protocol"
 	"github.com/koltyakov/control/internal/update"
@@ -17,7 +18,7 @@ import (
 // management kind cannot forget the sender check.
 func gatewayOnlyKind(kind string) bool {
 	switch kind {
-	case "proxy.request", "secrets.request", "gateway.drain", "gateway.resume", "gateway.ping",
+	case consoleevents.RequestKind, "proxy.request", "secrets.request", "gateway.drain", "gateway.resume", "gateway.ping",
 		"directory.changed", "machine.state", "wake.request", "startup.request":
 		return true
 	}
@@ -50,6 +51,11 @@ func (p *Peer) receive(msg *protocol.Packet) {
 	case msg.Kind == "secrets.request":
 		if p.secrets != nil && len(msg.Data) <= 12<<10 {
 			p.runBounded(p.secretSlots, func() { p.secrets(msg.Data) })
+		}
+		return
+	case msg.Kind == consoleevents.RequestKind:
+		if p.consoleEvents != nil && len(msg.Data) <= consoleevents.MaxRequestBytes {
+			p.runBounded(p.consoleSlots, func() { p.consoleEvents(msg.Data) })
 		}
 		return
 	case msg.Kind == "gateway.drain" || msg.Kind == "gateway.resume":

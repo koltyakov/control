@@ -90,16 +90,27 @@ func readEventShares(path string) (map[string]storedEventShare, error) {
 	return shares, nil
 }
 
-// access returns the live shares that name a worker and the union of their
-// patterns, when the first of them expires, and a channel closed on the next
-// change. Whether a fleet lock allows them is for sharedEventAccess to ask.
+// access returns the live shares that name a worker. Whether a fleet lock
+// allows them is for sharedEventAccess to ask.
 func (s *eventShares) access(reader string) eventAccess {
+	return s.live(func(share storedEventShare) bool { return share.Covers(reader) })
+}
+
+// console returns the live shares for the fleet owner's browser.
+func (s *eventShares) console() eventAccess {
+	return s.live(func(share storedEventShare) bool { return share.Console })
+}
+
+// live returns the selected shares that have not expired and the union of their
+// patterns, when the first of them expires, and a channel closed on the next
+// change.
+func (s *eventShares) live(selected func(storedEventShare) bool) eventAccess {
 	now := s.now()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	access := eventAccess{changed: s.changed}
 	for _, share := range s.shares {
-		if share.Expired(now) || !share.Covers(reader) {
+		if share.Expired(now) || !selected(share) {
 			continue
 		}
 		access.shares = append(access.shares, share)

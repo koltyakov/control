@@ -91,6 +91,9 @@ func (g *Gateway) status(w http.ResponseWriter, r *http.Request) {
 		if manager {
 			snapshot.ProxyEndpoints = proxyStatuses(entry, result.ObservedAt, proxyDependents[n.ID])
 			snapshot.GatewayProxy = n.GatewayProxy
+			if position := entry.console; n.Online && position != (model.ConsoleEventPosition{}) {
+				snapshot.ConsoleEvents = &position
+			}
 		}
 		if nodeUpdating(n, entry.status, result.ObservedAt, deployment) {
 			snapshot.Status = "update"

@@ -9,6 +9,7 @@
     <link rel="icon" href="/console/static/favicon-32.png" type="image/png" sizes="32x32" />
     <link rel="apple-touch-icon" href="/console/static/apple-touch-icon.png" sizes="180x180" />
     <link rel="stylesheet" href="/console/static/console.css" />
+    <script src="/console/static/events.js" defer></script>
     <script src="/console/static/console.js" defer></script>
   </head>
   <body>
@@ -158,6 +159,9 @@
             <a href="#lock" data-page="lock"
               ><span data-icon="lock"></span>Access lock</a
             >
+            <a href="#events" data-page="events"
+              ><span data-icon="events"></span>Events</a
+            >
             <a href="#activity" data-page="activity"
               ><span data-icon="activity"></span>Activity</a
             >
@@ -180,6 +184,34 @@
             </button>
           </nav>
           <div id="nav-more-menu" class="account-menu nav-menu" popover></div>
+          <button
+            id="bell"
+            class="bell"
+            popovertarget="bell-menu"
+            aria-label="Notifications"
+            aria-expanded="false"
+          >
+            <span data-icon="bell"></span
+            ><span id="bell-count" class="bell-count" hidden></span>
+          </button>
+          <div
+            id="bell-menu"
+            class="account-menu bell-menu"
+            popover
+            role="dialog"
+            aria-label="Recent notifications"
+          >
+            <div class="bell-heading">
+              <h2>Notifications</h2>
+              <button data-action="events-read" class="text-button" hidden>
+                Mark all read
+              </button>
+            </div>
+            <ul id="bell-list"></ul>
+            <div class="bell-footer">
+              <a href="#events" class="text-button">View all</a>
+            </div>
+          </div>
           <button
             id="account-button"
             class="profile"

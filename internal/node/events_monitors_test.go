@@ -199,7 +199,7 @@ func TestMonitorEventContents(t *testing.T) {
 	t.Parallel()
 	f := newMonitorFixture(t)
 	start := f.now
-	f.monitor(t, "owner", eventMonitorFor("m", func(m *model.EventMonitor) { m.StableCount = 2 }))
+	f.monitor(t, "owner", eventMonitorFor("m", func(m *model.EventMonitor) { m.StableCount, m.Title = 2, "Office VPN" }))
 	if status := f.read(t, "m", "a", "a", "b"); status.State != "a" || !status.Since.Equal(start.Add(time.Minute)) {
 		t.Fatalf("%+v", status)
 	}
@@ -208,7 +208,7 @@ func TestMonitorEventContents(t *testing.T) {
 	if len(events) != 1 || events[0].Type != "vpn.state" || events[0].Origin != "monitor:m" || events[0].Source != f.Identity.ID || events[0].Hops != 0 {
 		t.Fatalf("%+v", events)
 	}
-	want := model.JSON(map[string]any{"monitor": "m", "from": "a", "to": "b", "since": start.Add(time.Minute).UTC().Round(0), "detail": 0})
+	want := model.JSON(map[string]any{"monitor": "m", "title": "Office VPN", "from": "a", "to": "b", "since": start.Add(time.Minute).UTC().Round(0), "detail": 0})
 	if !model.SameJSON(events[0].Data, want) {
 		t.Fatalf("%s, want %s", events[0].Data, want)
 	}

@@ -57,6 +57,10 @@ type NodeActivitySnapshot struct {
 	// WakeVia names the online sender the console would use to wake this
 	// offline machine; empty when none has a verified LAN relationship.
 	WakeVia string `json:"wakeVia,omitempty"`
+	// ConsoleEvents is the owner-visible position of the newest event that the
+	// machine shares with the web console; absent when it shares none or is
+	// offline. It holds no event content.
+	ConsoleEvents *ConsoleEventPosition `json:"consoleEvents,omitempty"`
 	// Status is ready for peer activity, summary for fresh owner health,
 	// online for directory-only presence, update during managed updates,
 	// offline, or unavailable.

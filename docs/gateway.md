@@ -169,6 +169,8 @@ The format exports only aggregates for the whole gateway, the same data as the J
 | `control_gateway_relay_overflows_total`, `control_gateway_relay_dropped_packets_total` | counter | Relay sessions closed for a full destination queue, and dropped signaling packets |
 | `control_gateway_event_hints_total` | counter | [Event hints](protocol.md#events) accepted from nodes |
 | `control_gateway_event_hints_rate_dropped_total`, `control_gateway_event_hints_dropped_total` | counter | Event hints above a node connection's rate, and deliveries lost to a full or closed destination queue. Both only delay readers |
+| `control_gateway_console_event_reads_total` | counter | [Event reads](protocol.md#console-events) relayed to nodes for browser sessions |
+| `control_gateway_console_positions_dropped_total` | counter | Console event positions above a node connection's rate. A drop delays the console until the node's next change or repetition |
 
 Counters reset when the gateway restarts. Prometheus `rate()` and `increase()` handle resets, and `control_gateway_start_time_seconds` shows when one happened. The browser console keeps using JSON: its `/console/api/admin/metrics` proxy ignores the format parameter and `Accept`. See [gateway observation](protocol.md#gateway-observation) for negotiation details.
 

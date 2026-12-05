@@ -45,7 +45,8 @@ Group independent read-only checks in the same tool round when supported. Load i
 | `internal/dashboard` | Interactive and plain-text pool activity views |
 | `internal/system` | Periodic, completion-triggered, and requested resource sampling |
 | `internal/update`, `internal/workgate` | Verified binary staging, rollout state, idle maintenance admission, and background work that yields to it |
-| `internal/gateway` | Enrollment, naming directory, presence, signaling, relay, event hint fan-out |
+| `internal/gateway` | Enrollment, naming directory, presence, signaling, relay, event hint fan-out, web console |
+| `internal/consoleevents` | Messages and sealing for event reads by the web console |
 | `internal/identity` | Persistent Ed25519 identity and pinned peer TLS |
 | `internal/transport` | WebRTC/relay connections and multiplexed peer sessions |
 | `internal/node` | Providers, access checks, tasks, artifacts, leases, workflows, event log, shares, subscriptions, monitors |

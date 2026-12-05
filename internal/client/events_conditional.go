@@ -80,7 +80,7 @@ func (c conditionalEvents) writeShare(ctx context.Context, source string, at rec
 		return model.EventShare{}, recordVersion{}, err
 	}
 	next, err := at.replacedBy(stored.Revision)
-	if err == nil && (stored.ID != share.ID || stored.Fleet || !slices.Equal(stored.Readers, share.Readers) || !sameShareGrant(stored, share)) {
+	if err == nil && (stored.ID != share.ID || stored.Fleet || stored.Console || !slices.Equal(stored.Readers, share.Readers) || !sameShareGrant(stored, share)) {
 		err = errors.New("it describes another share")
 	}
 	if err != nil {

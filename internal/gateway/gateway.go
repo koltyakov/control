@@ -22,6 +22,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/gofrs/flock"
+	"github.com/koltyakov/control/internal/consoleevents"
 	"github.com/koltyakov/control/internal/identity"
 	"github.com/koltyakov/control/internal/model"
 	"github.com/koltyakov/control/internal/protocol"
@@ -128,6 +129,9 @@ type connection struct {
 	// eventHints records that this peer asked for other nodes' event hints.
 	eventHints      bool
 	eventHintBucket eventHintBucket // Owned by servePackets.
+	// consolePosition is the node's last reported position; protected by mu.
+	consolePosition model.ConsoleEventPosition
+	consoleBucket   eventHintBucket // Owned by servePackets.
 }
 
 // requestProbe asks the writer to check liveness promptly. It never blocks.
@@ -166,6 +170,7 @@ type Gateway struct {
 	startupChanges   map[string]pendingStartup
 	secretRequests   map[string]pendingSecrets
 	proxyRequests    map[string]pendingProxyManagement
+	consoleReads     map[string]pendingConsoleRead // Browser event reads by request ID.
 	updateCtx        context.Context
 	updateCancel     context.CancelFunc
 	updateWG         sync.WaitGroup
@@ -385,6 +390,7 @@ func (g *Gateway) Handler() http.Handler {
 	g.machineRoutes(mux)
 	g.managedProxyRoutes(mux)
 	g.secretRoutes(mux)
+	g.consoleEventRoutes(mux)
 	g.fleetVaultRoutes(mux)
 	g.consoleRoutes(mux)
 	return g.maintenanceHandler(mux)
@@ -865,6 +871,9 @@ func verifyHello(handshake context.Context, ws *websocket.Conn, client bool) (He
 	if !ed25519.Verify(n.PublicKey, hello.Message(challenge), hello.Signature) {
 		return Hello{}, model.Node{}, "", false
 	}
+	if client && n.ConsoleEvents {
+		return Hello{}, model.Node{}, "", false
+	}
 	if (len(n.SecretManagementKey) != 0 && (client || !secrets.ValidManagementKey(n.SecretManagementKey))) || (n.SecretPolicy && len(n.SecretManagementKey) == 0) {
 		return Hello{}, model.Node{}, "", false
 	}
@@ -956,6 +965,18 @@ func (g *Gateway) servePackets(ctx context.Context, ws *websocket.Conn, c *conne
 		}
 		if p.Kind == "lan.report" && p.To == "" {
 			if client || !n.LANDiscovery || !g.receiveLANReport(n, c, p.Data) {
+				return
+			}
+			continue
+		}
+		if p.Kind == consoleevents.PositionKind && p.To == "" {
+			if client || !g.receiveConsolePosition(n, c, p.Data) {
+				return
+			}
+			continue
+		}
+		if p.Kind == consoleevents.ResultKind && p.To == "" {
+			if client || !g.receiveConsoleEvents(n, c, p.Data) {
 				return
 			}
 			continue

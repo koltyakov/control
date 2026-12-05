@@ -77,6 +77,7 @@ type pendingMonitorChange struct {
 // monitorChange is the data of a monitor's event.
 type monitorChange struct {
 	Monitor string    `json:"monitor"`
+	Title   string    `json:"title,omitempty"`
 	From    string    `json:"from"`
 	To      string    `json:"to"`
 	Since   time.Time `json:"since"` // When From began.

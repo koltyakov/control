@@ -109,7 +109,7 @@ var eventTools = []eventTool{
 	},
 	{
 		name:        "control_event_share",
-		description: "Manage standing permissions for other workers to read node's events: set takes share {types, readers or fleet, id, expires}, remove takes id. IDs starting with sub- belong to subscriptions.",
+		description: "Manage standing permissions to read node's events, for other workers or the owner's web console: set takes share {types, one of readers, fleet or console, id, expires}, remove takes id. IDs starting with sub- belong to subscriptions.",
 		properties: func(text, object map[string]any) map[string]any {
 			return map[string]any{"node": text, "action": map[string]any{"type": "string", "enum": []string{"set", "list", "remove"}}, "id": text, "share": object}
 		},

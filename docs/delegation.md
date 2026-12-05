@@ -67,11 +67,12 @@ At most 4,096 grants are retained per destination. `maxDelegationsPerOwner` defa
 
 ## Standing authority for events
 
-Instruction grants cover work that an orchestrator starts. Reacting to an [event](events.md) happens later, possibly while no orchestrator is online. The gateway does have to be reachable, apart from [an hour of grace and rules made through the local API](events.md#when-the-gateway-is-unreachable). Three kinds of records on the destination permit that and nothing more:
+Instruction grants cover work that an orchestrator starts. Reacting to an [event](events.md) happens later, possibly while no orchestrator is online. The gateway does have to be reachable, apart from [an hour of grace and rules made through the local API](events.md#when-the-gateway-is-unreachable). These records on the destination permit that and nothing more:
 
 | Record | Permits |
 | --- | --- |
 | Share on the source | Named workers, or the whole fleet, to call `events.read` for certain event types. This also works when `allow` is an empty map |
+| Share with the web console | The fleet owner's signed-in browser to read certain event types through the gateway. `allow` has to permit account clients `events.read` as well |
 | Subscription on the consumer | That node itself to start one exact action, on itself, for matching events |
 | Monitor on a node | That node itself to run one exact probe periodically and record an event when its state changes |
 
@@ -87,7 +88,7 @@ They give a worker no way to execute anything on another worker. A task started 
 
 Creating one needs execution authority or an exact grant, or the node's local API, plus `allow` permission for the method. Subscriptions and monitors also need permission for the capability they run. A grant that is revoked after the record was stored does not take the record back. A revocation waits for a record that is being stored under that grant. Once it has returned, no further one takes effect. Pausing or removing a record under a grant that has ended is refused as well.
 
-Each record remembers the access key and owner of the account client that last wrote its definition. While a [fleet lock](console.md#lock-worker-access) is enforced, an allowance of that key has to cover the machines involved at every shared read, action and probe. The destination asks the gateway for every shared read. For a subscription or monitor it uses an allowance for 10 seconds before it asks again. If the gateway does not answer, shared reads are refused, while a subscription or monitor can go on for up to an hour after it was last allowed. A withdrawn allowance therefore reaches these rules within 10 seconds, or within that hour on a node that has lost its gateway. A worker that reads shared events presents no key of its own. Records made through a node's local API have no key. Under a lock, such a share grants nothing, while a subscription or monitor still acts on its own node. See [the fleet lock](events.md#the-fleet-lock).
+Each record remembers the access key and owner of the account client that last wrote its definition. While a [fleet lock](console.md#lock-worker-access) is enforced, an allowance of that key has to cover the machines involved at every read by another worker, action and probe. The owner's browser session itself answers for reads of the [web console](events.md#show-events-in-the-web-console). The destination asks the gateway for every shared read. For a subscription or monitor it uses an allowance for 10 seconds before it asks again. If the gateway does not answer, shared reads are refused, while a subscription or monitor can go on for up to an hour after it was last allowed. A withdrawn allowance therefore reaches these rules within 10 seconds, or within that hour on a node that has lost its gateway. A worker that reads shared events presents no key of its own. Records made through a node's local API have no key. Under a lock, such a share grants nothing, while a subscription or monitor still acts on its own node. See [the fleet lock](events.md#the-fleet-lock).
 
 Revoking or removing an access key does not remove the records created with it. While a lock is enforced, a revoked key fails those checks as soon as the gateway answers one. Without a lock nothing stops them, and tasks and probes continue under their stable owner. After a key was exposed, [list the records on every machine](events.md#standing-records-outlive-their-creator) and remove the ones you do not recognize:
 

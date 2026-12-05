@@ -175,6 +175,8 @@ func gatewayMetricFamilies(m GatewayMetrics, build metricsBuild, started time.Ti
 			value: 1,
 		}}},
 		counter(p+"connects_total", "Node and client connections registered since startup.", m.Connects),
+		counter(p+"console_event_reads_total", "Event reads relayed to nodes for browser sessions.", m.ConsoleEventReads),
+		counter(p+"console_positions_dropped_total", "Console event positions refused by their source connection's rate limit.", m.ConsolePositionsDropped),
 		counter(p+"disconnects_total", "Node and client connections closed since startup.", m.Disconnects),
 		counter(p+"event_hints_dropped_total", "Event hint deliveries lost to a full or closed destination queue.", m.EventHintsDropped),
 		counter(p+"event_hints_rate_dropped_total", "Event hints refused by their source connection's rate limit.", m.EventHintsRateDropped),

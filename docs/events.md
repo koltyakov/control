@@ -9,7 +9,7 @@ An event is data, never an instruction. The worker that records it cannot choose
 | Piece | Lives on | Meaning |
 | --- | --- | --- |
 | Event log | Source | A bounded journal on the disk of every node. The node where an event was recorded is its source |
-| Share | Source | A standing permission for named workers, or the whole fleet, to read events of certain types |
+| Share | Source | A standing permission to read events of certain types, for named workers, the whole fleet or the [web console](#show-events-in-the-web-console) |
 | Subscription | Consumer | A standing rule on the node that reacts: which events, from which source, and the one exact action to run |
 | Hint | Gateway | A notice to the fleet that a source has new events. It carries no event |
 | Monitor | Source | A probe that a node runs periodically, recording an event when the observed state changes |
@@ -136,6 +136,14 @@ control event subscribe notifier '{
 
 Control sends a `POST` with the event as its JSON body. An `http.request` task succeeds with any HTTP response, including an error status, so check `status` in the task's result.
 
+### Show it in the web console
+
+If it is enough to see the event the next time you look, it needs no token, script or subscription. Share the type with the [web console](#show-events-in-the-web-console):
+
+```sh
+control event share gatehouse '{"id":"console","types":["vpn.*"],"console":true}'
+```
+
 ### Remove it again
 
 Subscriptions, shares and monitors stay until you remove them or until their `expires` time:
@@ -204,6 +212,38 @@ The first run has no saved cursor and starts at the current position.
 
 Events come from other machines. `follow` and the other event commands escape control characters before printing, but a script must not evaluate the content.
 
+## Show events in the web console
+
+An event can be a plain notification for you. Nothing has to run for that, so it needs no subscription. Share its type with the fleet owner's [web console](console.md) instead:
+
+```sh
+control event share gatehouse '{"id":"console","types":["vpn.*","notice.*"],"console":true}'
+control event emit notice.backup '{"title":"Backup finished","message":"db1, 42 GB","level":"info"}' --node gatehouse
+```
+
+The bell in the console's header counts unread notifications. The **Events** page lists them with their data. Every machine needs a share of its own. An event outside these shares never reaches the console, and a type can also be shared with workers or start a subscription.
+
+Three optional fields of the event's data decide how it looks. Everything in them is shown as plain text:
+
+| Field | Meaning | Without it |
+| --- | --- | --- |
+| `title` | One line, at most 120 characters | The event type. A monitor puts its own `title` here |
+| `message` | At most 500 characters | For an event of a monitor, the change, such as `ok → fail` |
+| `level` | `error`, `warning` or `info` | `warning` for a monitor that changed to `fail`, otherwise `info` |
+
+A new `error` or `warning` also shows a short message at the bottom of the open console.
+
+The console reads the source's log when you look, so some limits follow:
+
+- **Nothing arrives while no console is open.** Use a [subscription](#send-a-telegram-message-when-a-vpn-drops) that sends a message for anything urgent.
+- **An offline machine shows nothing new.** What it records meanwhile appears after it reconnects, while the log still has it. To hear that a machine lost its connection, let another machine monitor it.
+- History lasts as long as the log, at most 4,096 events, 8 MiB and 168 hours. Removing the share ends access to all of it.
+- Each browser remembers for itself what was read.
+
+The console needs the machine's permission as well as the share: its `allow` rules have to let account clients use `events.read`. The machine must be enabled and reach its gateway over HTTPS, or over loopback HTTP for development. A [fleet lock](#the-fleet-lock) does not apply to these reads. Only the owner's signed-in browser can make them, and no access key can, not even the one that created the share. A System companion of a Hybrid machine needs a share of its own.
+
+The gateway never holds readable events. It knows where each machine's newest shared event stands, and passes on pages that the machine encrypted for one request of one browser. This keeps event content out of the gateway's traffic, storage and logs. It does not protect you from a compromised gateway, which delivers the console's JavaScript. See [the route](protocol.md#events) and [D214](decisions.md#d214-console-shares-and-sealed-browser-reads).
+
 ## Share events with other workers
 
 An account client with permission for `events.read` sees every event on a node, as does that node's local API. Another worker sees nothing until a share on the source covers it. `control event subscribe` creates the share it needs, so manage shares directly only when several consumers use the same events:
@@ -220,10 +260,13 @@ control event unshare gatehouse vpn-status
 | `id` | 1 to 64 letters, digits, `_` or `-`. Generated when omitted |
 | `types` | 1 to 16 exact types, `prefix.*` or `*` |
 | `readers` | 1 to 64 workers. The client turns names into stable machine IDs, so a rename changes nothing, and a replacement machine with the old name gets no access |
-| `fleet` | `true` admits every enrolled worker of the fleet, including later ones. Use exactly one of `readers` and `fleet` |
+| `fleet` | `true` admits every enrolled worker of the fleet, including later ones |
+| `console` | `true` shows the events in the fleet owner's [web console](#show-events-in-the-web-console), and admits no worker |
 | `expires` | Optional absolute time in RFC 3339. There is no idle expiry |
 
-A share permits `events.read` for the listed types and nothing else. It does so even when the node's `allow` rules are empty, like an artifact grant. It never admits a client session.
+Use exactly one of `readers`, `fleet` and `console`.
+
+A share with workers permits `events.read` for the listed types and nothing else. It does so even when the node's `allow` rules are empty, like an artifact grant. It never admits a client session.
 
 A reader sees the type and data of shared events only. It also sees the log's `epoch`, `head` and the sequence numbers, which count all events on that node. It can therefore tell how many events the source recorded and whether the log was replaced, but never the type or data of an event outside its shares.
 
@@ -502,6 +545,7 @@ control monitor remove NODE ID
 | --- | --- | --- |
 | `id` | Generated | 1 to 48 letters, digits, `_` or `-` |
 | `type` | Required | Type of the event to record, outside `control` |
+| `title` | None | Display name for people, such as `Office VPN`. At most 120 printable characters. It is part of the event's data |
 | `probe` | Required | `capability` (`exec.run` or `http.request`), `args` and `timeoutSeconds`, 1 to 300 and at most the interval, default 30 or the interval if that is shorter |
 | `intervalSeconds` | 60 | 10 to 86400 |
 | `state` | By capability | How a result becomes a state, see below |
@@ -527,7 +571,7 @@ The event has the origin `monitor:ID` and this data:
 { "monitor": "vpn", "from": "ok", "to": "fail", "since": "2026-12-04T07:13:20.687985Z", "detail": 1 }
 ```
 
-`since` is when the `from` state began. `detail` is the exit status or HTTP status, when there is one. A response whose body broke off still has its status. No probe output is included, except that a `stdout` state is the output's first line.
+`title` is added if the monitor has one. `since` is when the `from` state began. `detail` is the exit status or HTTP status, when there is one. A response whose body broke off still has its status. No probe output is included, except that a `stdout` state is the output's first line.
 
 To react to both directions, leave out `from` and `to`, choose a neutral type such as `vpn.changed`, and let each subscription select with `"match": {"to": "fail"}` or `"match": {"to": "ok"}`.
 
@@ -614,7 +658,7 @@ A share, subscription or monitor remembers the access key and owner of the accou
 
 A subscription across machines therefore keeps working under a lock if one allowance of the key that you used for `control event subscribe` covers both machines. Two allowances for one machine each are not enough. If no share passes, the reader gets `fleet_vault_denied`, whether or not a share names it. If the gateway gives no decision about one of the shares, the whole read is refused with `fleet_vault_unavailable` and tried again later.
 
-Shares made through a node's local API have no key and grant nothing while the fleet is locked. Subscriptions and monitors made that way act only on their own node and are exempt. Other records lack a key if the gateway did not support lock checks when they were last written, also if an earlier version had one. They work until the fleet is locked and then have to be written again. `lastError` of such a rule says so. An allowance for an earlier version of a rule does not count for a later one, with or without a key.
+Shares with workers made through a node's local API have no key and grant nothing while the fleet is locked. A share with the [web console](#show-events-in-the-web-console) needs no key, because it involves no second machine and only the owner's browser can use it. Subscriptions and monitors made that way act only on their own node and are exempt. Other records lack a key if the gateway did not support lock checks when they were last written, also if an earlier version had one. They work until the fleet is locked and then have to be written again. `lastError` of such a rule says so. An allowance for an earlier version of a rule does not count for a later one, with or without a key.
 
 After you moved to another key, or the old one was revoked, the records still carry the old key. Log in with the new key on the same machine and OS account, so that you remain the owner, and repeat the definition. `control event subscribe` stores the new key in the rule and in its managed share, and reports the share as `rewritten`. `control event share` and `control monitor set` do the same for their records.
 
@@ -644,6 +688,7 @@ After you moved to another key, or the old one was revoked, the records still ca
 | Sources remembered by a `*` subscription | 256 |
 | Events remembered for each rule and source | 128 decisions, the event at which the rule waits and 16 others that wait |
 | Monitors per node | 32, with 4 probes at the same time |
+| One page for the web console | 50 events and 256 KiB; 2 reads at a time per machine, 16 per fleet and 64 per gateway |
 | Machines in one `follow`, poll or push subscription | 256 |
 | Push subscriptions per MCP session | 32 |
 | Hints per node connection at the gateway | Burst of 20, then 2 per second; 512 bytes each |
@@ -657,6 +702,7 @@ These values are fixed and cannot be configured.
 - A node stores at most 32,768 waiting and decided events for all its rules together. Beyond that, the stored copy of some positions keeps only the event at which the rule waits. After a restart, the other waiting events there may not be counted.
 - A monitor can record [a change twice](#monitor-something-periodically) if its node stays down for longer than events are retained.
 - A running probe [holds an execution slot](#monitor-something-periodically), so a task can wait for it.
+- The web console reads numbers in event data as 64-bit floats, so integers beyond 2^53 can look rounded there. `control event read` shows them exactly.
 - A withdrawn allowance can take ten seconds to reach a node's own rules, and [up to an hour](#when-the-gateway-is-unreachable) if the node cannot reach its gateway.
 - With an explicit `--api`, the client gets replies of other machines through the local node. If such a reply is malformed, the local node reports an ordinary error, not `event_reply_invalid`. `unsubscribe` then treats the source like one that is offline: it removes the rule and reports the share as left behind.
 - [Control Vault](vault.md) does not pass on a node's refusal codes. Its broker reports every error of a node as `op_failed` with the node's message, and with outcome `unknown` unless nothing was sent. `subscribe` and `unsubscribe` then stop without cleaning up, and cannot tell a conflict or refusal from a lost reply. `event_step_pending` and `event_superseded` both arrive as such an error, so there is no `note`, and only the message tells whether the change still holds.
@@ -700,6 +746,7 @@ Upgrade the gateway first, then the nodes, then the CLI and the MCP server. Even
 | Older node as source or consumer | `node.describe` has no `events` entry. Commands that need it fail before they change anything. `follow` counts the machine as without event support |
 | Source without `now` in its answers | The consumer uses its own clock for an event's age. Keep the clocks of both machines synchronized until the source is upgraded |
 | Node that reports no `revision` for shares or subscriptions, or the same one again | The client changes no existing subscription there, or stops after the first write, with `event_reply_invalid`, and asks you to upgrade the node |
+| Gateway or node without console events | The console shows no notifications of these machines. A node that predates `console` refuses such a share, and stores nothing |
 | Older client | It has no event commands. The nodes' rules run regardless |
 
 Nodes and followers negotiate hints on every connection to the gateway, so they use them as soon as they reconnect to an upgraded one. An older node version ignores `<dataDir>/events/`. After a downgrade its rules pause, and they continue after the next upgrade.

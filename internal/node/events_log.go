@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/koltyakov/control/internal/consoleevents"
 	"github.com/koltyakov/control/internal/identity"
 	"github.com/koltyakov/control/internal/model"
 	"github.com/koltyakov/control/internal/store"
@@ -605,6 +606,73 @@ func (l *eventLog) read(ctx context.Context, q model.EventReadRequest, access fu
 		default:
 		}
 	}
+}
+
+// latest returns the newest events before q's position that access selects,
+// newest first. A position from another log, or beyond the head of a restored
+// one, means nothing here and gets the newest page; its epoch and head tell the
+// reader. Access is evaluated after the snapshot, as in read.
+func (l *eventLog) latest(q consoleevents.Query, access func() []string) (consoleevents.Page, error) {
+	events, head, now, err := l.snapshot()
+	if err != nil {
+		return consoleevents.Page{}, err
+	}
+	base := head - uint64(len(events))
+	page := consoleevents.Page{Events: []model.Event{}, Epoch: l.epoch, Head: head, Base: base}
+	if q.Before != "" {
+		before, err := model.ParseEventCursor(q.Before)
+		if err != nil {
+			return consoleevents.Page{}, err
+		}
+		switch {
+		case before.Epoch != l.epoch || before.Seq > head:
+		case before.Seq <= base:
+			events = nil
+		default:
+			events = events[:before.Seq-1-base]
+		}
+	}
+	types, size := access(), 0
+	for _, e := range slices.Backward(events) {
+		if eventTooOld(e.event, now) || !model.EventPatternsMatch(types, e.event.Type) {
+			continue
+		}
+		if len(page.Events) == q.Limit || size+e.size > consoleevents.EventBudget {
+			page.Older = model.EventCursor{Epoch: l.epoch, Seq: page.Events[len(page.Events)-1].Seq}.String()
+			break
+		}
+		page.Events = append(page.Events, e.event)
+		size += e.size
+	}
+	page.Now = l.now().UTC().Round(0)
+	return page, nil
+}
+
+// newest returns the sequence number of the newest retained event that one of
+// the patterns selects, or 0.
+func (l *eventLog) newest(types []string) uint64 {
+	events, _, now, err := l.snapshot()
+	if err != nil {
+		return 0
+	}
+	for _, e := range slices.Backward(events) {
+		if !eventTooOld(e.event, now) && model.EventPatternsMatch(types, e.event.Type) {
+			return e.event.Seq
+		}
+	}
+	return 0
+}
+
+// snapshot returns the retained events, which stay readable without mu.
+func (l *eventLog) snapshot() (events []loggedEvent, head uint64, now time.Time, err error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.closed {
+		return nil, 0, time.Time{}, errEventsClosed
+	}
+	now = l.now()
+	l.trimLocked(now)
+	return l.events, l.head, now, nil
 }
 
 // holds reports whether an event with this ID is retained.

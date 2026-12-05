@@ -142,8 +142,10 @@ type Node struct {
 	events       *eventLog
 	eventShares  *eventShares
 	eventHints   eventAnnouncer
-	eventSubs    *eventSubscriptions
-	eventEngine  *eventEngine
+	// consolePositions is nil unless the fleet owner's browser may read events.
+	consolePositions *consoleAnnouncer
+	eventSubs        *eventSubscriptions
+	eventEngine      *eventEngine
 	// eventMonitors are probed by monitorRuns.
 	eventMonitors *eventMonitors
 	monitorRuns   *monitorScheduler
@@ -285,6 +287,7 @@ func New(cfg Config, peerOptions ...transport.Options) (*Node, error) {
 	}, n.handle, peerOptions...)
 	n.fleetVault.enforced, n.fleetVault.check = n.Peer.FleetVaultEnforced, n.Peer.CheckFleetVault
 	n.configureProxyManagement()
+	n.configureConsoleEvents()
 	if err = n.configureSecrets(); err != nil {
 		_ = root.Close()
 		return nil, err
@@ -382,6 +385,10 @@ func (n *Node) Start(ctx context.Context) error {
 	go func() { defer n.wg.Done(); n.runRetention(n.ctx) }()
 	n.wg.Add(1)
 	go func() { defer n.wg.Done(); n.eventHints.run(n.ctx) }()
+	if n.consolePositions != nil {
+		n.wg.Add(1)
+		go func() { defer n.wg.Done(); n.consolePositions.run(n.ctx) }()
+	}
 	n.wg.Add(1)
 	go func() { defer n.wg.Done(); n.eventEngine.run(n.ctx, n.Peer.EventsConnected()) }()
 	n.wg.Add(1)

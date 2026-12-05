@@ -38,6 +38,8 @@
   --header-hover: #212a35;
   --avatar: #fbbf24;
   --avatar-text: #3b2600;
+  --alert: #ed9692;
+  --alert-text: #2b0d0b;
 }
 :root[data-theme="light"] {
   color-scheme: light;
@@ -79,4 +81,6 @@
   --header-hover: #3c4a5f;
   --avatar: #fbbf24;
   --avatar-text: #3b2600;
+  --alert: #d64541;
+  --alert-text: #ffffff;
 }

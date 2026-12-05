@@ -200,7 +200,8 @@ func (e Events) Read(ctx context.Context, node string, q model.EventReadRequest)
 	return result, err
 }
 
-// Share lets other workers read matching events from node until it is removed.
+// Share lets other workers, or the fleet owner's web console, read matching
+// events from node until it is removed.
 func (e Events) Share(ctx context.Context, node string, share model.EventShare) (model.EventShare, error) {
 	if share.ID == "" {
 		share.ID = identity.NewID()

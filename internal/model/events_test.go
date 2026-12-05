@@ -94,6 +94,10 @@ func TestEventShareValidation(t *testing.T) {
 	if err := fleet.Validate(); err != nil || !fleet.Covers(node) {
 		t.Fatal("fleet share", err)
 	}
+	console := EventShare{ID: "console", Types: []string{"*"}, Console: true}
+	if err := console.Validate(); err != nil || console.Covers(node) {
+		t.Fatal("console share", err)
+	}
 	for name, change := range map[string]func(*EventShare){
 		"no ID":            func(s *EventShare) { s.ID = "" },
 		"bad ID":           func(s *EventShare) { s.ID = "a/b" },
@@ -102,6 +106,8 @@ func TestEventShareValidation(t *testing.T) {
 		"too many types":   func(s *EventShare) { s.Types = make([]string, MaxEventShareTypes+1) },
 		"no audience":      func(s *EventShare) { s.Readers = nil },
 		"both audiences":   func(s *EventShare) { s.Fleet = true },
+		"console as well":  func(s *EventShare) { s.Console = true },
+		"all audiences":    func(s *EventShare) { s.Fleet, s.Console = true, true },
 		"reader by name":   func(s *EventShare) { s.Readers = []string{"worker"} },
 		"too many readers": func(s *EventShare) { s.Readers = make([]string, MaxEventShareReaders+1) },
 	} {
@@ -115,6 +121,19 @@ func TestEventShareValidation(t *testing.T) {
 	valid.Expires = &now
 	if !valid.Expired(now) || valid.Expired(now.Add(-1)) || fleet.Expired(now) {
 		t.Fatal("share expiry")
+	}
+}
+
+func TestConsoleEventPositionValidation(t *testing.T) {
+	for _, p := range []ConsoleEventPosition{{}, {Epoch: "e"}, {Epoch: "e", Seq: 3}} {
+		if !p.Valid() {
+			t.Error("refused", p)
+		}
+	}
+	for _, p := range []ConsoleEventPosition{{Seq: 3}, {Epoch: "a:b", Seq: 3}} {
+		if p.Valid() {
+			t.Error("accepted", p)
+		}
 	}
 }
 

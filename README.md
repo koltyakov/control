@@ -223,7 +223,13 @@ control event emit backup.done '{"host":"db1"}'
 control event follow --type 'backup.*'
 ```
 
-No orchestrator has to be online, only the gateway. An event is data, so the machine that records it cannot choose what another one runs. Shares, subscriptions and monitors stay until you remove them, also when the key that created them is revoked. See [events](docs/events.md) for the complete example and what is guaranteed.
+If seeing the event is enough, [share it with the web console](docs/events.md#show-events-in-the-web-console) instead of subscribing:
+
+```sh
+control event share gatehouse '{"id":"console","types":["vpn.*"],"console":true}'
+```
+
+For a subscription no orchestrator has to be online, only the gateway. An event is data, so the machine that records it cannot choose what another one runs. Shares, subscriptions and monitors stay until you remove them, also when the key that created them is revoked. See [events](docs/events.md) for the complete example and what is guaranteed.
 
 ### Watch and manage the fleet
 

@@ -22,6 +22,7 @@ type observation struct {
 	health       *model.NodeHealth
 	healthAt     time.Time
 	status       update.Status
+	console      model.ConsoleEventPosition
 	// extended marks a Hybrid pair whose System was an installed worker.
 	extended bool
 }
@@ -77,7 +78,7 @@ func (g *Gateway) publishObservations(ids ...string) {
 		}
 		publishLANObservation(fleet, previous, &next)
 		if c := g.peers[id]; c != nil {
-			next.health, next.healthAt = c.health, c.healthAt
+			next.health, next.healthAt, next.console = c.health, c.healthAt, c.consolePosition
 		}
 		fleet.nodes[id] = next
 		if !had {
@@ -109,9 +110,9 @@ func (g *Gateway) publishTelemetry(id string) {
 		return
 	}
 	entry.status = g.updateStatus[id]
-	entry.health, entry.healthAt = nil, time.Time{}
+	entry.health, entry.healthAt, entry.console = nil, time.Time{}, model.ConsoleEventPosition{}
 	if c := g.peers[id]; c != nil {
-		entry.health, entry.healthAt = c.health, c.healthAt
+		entry.health, entry.healthAt, entry.console = c.health, c.healthAt, c.consolePosition
 	}
 	fleet.nodes[id] = entry
 }

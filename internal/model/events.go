@@ -210,14 +210,16 @@ type EventReadResult struct {
 	Now time.Time `json:"now,omitzero"`
 }
 
-// EventShare is an owner-created standing permission for other worker nodes to
-// read matching events. Exactly one of Readers and Fleet is set.
+// EventShare is an owner-created standing permission to read matching events,
+// for other worker nodes or for the fleet owner's web console. Exactly one of
+// Readers, Fleet and Console is set.
 type EventShare struct {
 	ID      string     `json:"id"`
 	Owner   string     `json:"owner"`             // Stable owner of the creating account client.
 	Types   []string   `json:"types"`             // Type patterns.
 	Readers []string   `json:"readers,omitempty"` // Node stable IDs.
 	Fleet   bool       `json:"fleet,omitempty"`   // Any enrolled node of this fleet.
+	Console bool       `json:"console,omitempty"` // The fleet owner's browser sessions, and no node.
 	Created time.Time  `json:"created"`
 	Expires *time.Time `json:"expires,omitempty"`
 	// Revision identifies this stored version. The node assigns a new one on
@@ -265,8 +267,14 @@ func (s EventShare) Validate() error {
 	if err := validateEventPatterns(s.Types, 1, MaxEventShareTypes); err != nil {
 		return err
 	}
-	if s.Fleet == (len(s.Readers) != 0) {
-		return errors.New("event share requires exactly one of readers or fleet")
+	audiences := 0
+	for _, set := range []bool{len(s.Readers) != 0, s.Fleet, s.Console} {
+		if set {
+			audiences++
+		}
+	}
+	if audiences != 1 {
+		return errors.New("event share requires exactly one of readers, fleet or console")
 	}
 	if len(s.Readers) > MaxEventShareReaders {
 		return fmt.Errorf("event share accepts at most %d readers", MaxEventShareReaders)
@@ -288,7 +296,8 @@ func (s EventShare) Expired(now time.Time) bool {
 }
 
 // Covers reports whether the share names a node, ignoring expiry. The caller
-// establishes that node is an enrolled member of this fleet.
+// establishes that node is an enrolled member of this fleet. A console share
+// covers no node.
 func (s EventShare) Covers(node string) bool {
 	return s.Fleet || slices.Contains(s.Readers, node)
 }

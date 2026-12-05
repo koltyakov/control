@@ -43,6 +43,10 @@ The result reports the subscription and each share apart, with the source, share
 - When the gateway cannot be asked about the fleet lock, rules on events of their own node and monitors go on for up to one hour after it last allowed them. After that, events wait and can expire, and monitors stop observing. Reading another machine's events has no such grace.
 - Other workers read a node's events only through a share. `control event share NODE '{"types":["vpn.*"],"readers":["consumer"]}'`, `shares` and `unshare`, or `control_event_share`, manage them directly. Prefer named readers to `"fleet":true`.
 
+## Show events to the user
+
+When the user only wants to see that something happened, do not create a subscription. Share the type with the fleet owner's web console, on each machine that records it: `control event share NODE '{"id":"console","types":["notice.*"],"console":true}'`, or `control_event_share`. Then `control event emit notice.backup '{"title":"Backup finished","message":"db1, 42 GB","level":"info"}' --node NODE` appears under the console's bell. `title`, `message` and `level` (`error`, `warning` or `info`) are optional plain text. It reaches nobody while no console is open, and an offline machine shows nothing new until it reconnects. For anything urgent use a subscription that sends a message. Such a share admits no worker, and only the owner's signed-in browser can use it.
+
 ## Monitors
 
 A monitor is a standing probe on one node that emits an event when its observed state changes. The first reading only sets the baseline.
@@ -51,7 +55,7 @@ A monitor is a standing probe on one node that emits an event when its observed 
 control monitor set gatekeeper '{"id":"vpn","type":"vpn.up","probe":{"capability":"exec.run","args":{"command":"/opt/vpn/is-connected"}},"from":"fail","to":"ok","stableCount":2}'
 ```
 
-Fields: `type`, `probe` (`exec.run` or `http.request` with `args` and `timeoutSeconds`), and optionally `id`, `intervalSeconds` (10 to 86400, default 60), `state`, `from` and `to` to emit only when leaving or entering a state, `stableCount` (how many readings must agree), `disabled` and `expires`. `state` selects how a result is read: `exit` gives `ok` or `fail` by exit status, `stdout` gives the first output line, `status` gives `ok` or `fail` by HTTP status.
+Fields: `type`, `probe` (`exec.run` or `http.request` with `args` and `timeoutSeconds`), and optionally `id`, `title` (a display name, included in the event's data), `intervalSeconds` (10 to 86400, default 60), `state`, `from` and `to` to emit only when leaving or entering a state, `stableCount` (how many readings must agree), `disabled` and `expires`. `state` selects how a result is read: `exit` gives `ok` or `fail` by exit status, `stdout` gives the first output line, `status` gives `ok` or `fail` by HTTP status.
 
 With MCP use `control_monitor_set`, `control_monitor_list` and `control_monitor_remove`. A probe runs often, so it must be read-only and cheap.
 

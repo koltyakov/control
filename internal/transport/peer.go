@@ -13,6 +13,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/koltyakov/control/internal/buildinfo"
+	"github.com/koltyakov/control/internal/consoleevents"
 	"github.com/koltyakov/control/internal/gatewayroute"
 	"github.com/koltyakov/control/internal/identity"
 	"github.com/koltyakov/control/internal/model"
@@ -146,6 +147,9 @@ type Peer struct {
 	// fleet cannot displace gateway management requests.
 	eventHint         func(string, model.EventHint)
 	eventHintSlots    chan struct{}
+	consoleEvents     func([]byte)
+	consoleSlots      chan struct{}
+	consoleReads      atomic.Bool // The authenticated gateway advertised support.
 	eventHints        atomic.Bool // The authenticated gateway advertised support.
 	secretSlots       chan struct{}
 	nodeHealth        bool
@@ -181,7 +185,8 @@ func New(cfg Config, handler func(string, net.Conn), options ...Options) *Peer {
 		lanSlots: make(chan struct{}, 4), lanInbound: map[string]time.Time{},
 		secretSlots: make(chan struct{}, 1),
 		proxySlots:  make(chan struct{}, 1), controlSlots: make(chan struct{}, 8), eventHintSlots: make(chan struct{}, 8),
-		links: map[string]*link{}, sessions: map[sessionKey]*peerSession{},
+		consoleSlots: make(chan struct{}, consoleevents.MaxNodeReads),
+		links:        map[string]*link{}, sessions: map[sessionKey]*peerSession{},
 		allSessions: map[string]*peerSession{}, pending: map[sessionKey]*sessionDial{},
 		incomingSetups: map[string]*incomingSetup{}, resolved: map[string]string{},
 		members: map[string]bool{}, memberSeen: map[string]time.Time{}, owners: map[string]string{}, channels: map[string]bool{},
@@ -240,6 +245,13 @@ func (p *Peer) SetSecretsHandler(key []byte, handler func([]byte)) {
 	p.cfg.Node.SecretPolicy = handler != nil && len(key) != 0
 }
 
+// SetConsoleEventsHandler answers event reads that the gateway relays for the
+// fleet owner's browser. Configure it before Start.
+func (p *Peer) SetConsoleEventsHandler(handler func([]byte)) {
+	p.consoleEvents = handler
+	p.cfg.Node.ConsoleEvents = handler != nil
+}
+
 // SetProxyManagementHandler installs the fixed owner-management handler.
 func (p *Peer) SetProxyManagementHandler(handler func([]byte)) {
 	p.proxyManagement = handler
@@ -253,11 +265,12 @@ func (p *Peer) SetProxyEndpoints(endpoints []model.ProxyEndpoint) {
 	p.mu.Unlock()
 }
 
-// SendControl sends a node's report or reply to the gateway. Event hints need
-// the gateway support check in AnnounceEvents, so it refuses their kind.
+// SendControl sends a node's report or reply to the gateway. Event hints and
+// console positions need the gateway support checks in AnnounceEvents and
+// AnnounceConsoleEvents, so it refuses their kinds.
 func (p *Peer) SendControl(ctx context.Context, kind string, data []byte) error {
-	if kind == model.EventHintKind {
-		return errors.New("event hints must be sent with AnnounceEvents")
+	if kind == model.EventHintKind || kind == consoleevents.PositionKind {
+		return errors.New("event announcements must be sent with AnnounceEvents or AnnounceConsoleEvents")
 	}
 	return p.send(ctx, &protocol.Packet{Kind: kind, Data: data})
 }

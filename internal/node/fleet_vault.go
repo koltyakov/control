@@ -319,7 +319,8 @@ func fleetVaultParticipants(method string, params json.RawMessage, depth int) ([
 		_ = json.Unmarshal(params, &q)
 		names = append(names, q.Artifact.Node)
 	case model.EventsShare:
-		// A fleet-wide share names nobody; each read checks its reader.
+		// A fleet-wide share names nobody; each read checks its reader. A console
+		// share involves no other machine.
 		var share model.EventShare
 		if model.DecodeParams(params, &share) != nil {
 			return nil, nil

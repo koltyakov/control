@@ -216,6 +216,21 @@ func TestEventMonitorDefaultsAndValidation(t *testing.T) {
 	}
 }
 
+// A title is shown to people, so it cannot hold text that reads differently from
+// what it says.
+func TestEventMonitorTitle(t *testing.T) {
+	for title, ok := range map[string]bool{
+		"": true, "Office VPN": true, "Büro-VPN 東京": true, strings.Repeat("é", MaxEventTitleCharacters): true,
+		strings.Repeat("é", MaxEventTitleCharacters+1): false, " padded": false, "two\nlines": false, "bell\a": false, "\u202egnp.exe": false, "zero\u200bwidth": false, "\xff": false,
+	} {
+		m := testMonitor()
+		m.Title = title
+		if err := m.Validate(); (err == nil) != ok {
+			t.Errorf("%q: %v", title, err)
+		}
+	}
+}
+
 // Other components decode these records by field name.
 func TestEventRuleJSON(t *testing.T) {
 	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
@@ -228,9 +243,9 @@ func TestEventRuleJSON(t *testing.T) {
 			State:             EventSubscriptionState{Fired: 1, Skipped: 2, Expired: 3, Failed: 4, Denied: 5, LastEventAt: at, LastTaskID: "t", LastError: "e", Cursors: map[string]string{"n": "e:1"}},
 		}, `{"id":"s","owner":"o","source":"*","types":["a"],"match":{"k":1},"action":{"capability":"c","args":{},"timeoutSeconds":1},"maxAgeSeconds":2,"cooldownSeconds":3,"maxPerHour":4,"disabled":true,"created":"2026-01-02T03:04:05Z","expires":"2026-01-02T03:04:05Z","state":{"fired":1,"skipped":2,"expired":3,"failed":4,"denied":5,"lastEventAt":"2026-01-02T03:04:05Z","lastTaskId":"t","lastError":"e","cursors":{"n":"e:1"}}}`},
 		{EventMonitorEntry{
-			EventMonitor: EventMonitor{ID: "m", Owner: "o", Type: "a", IntervalSeconds: 10, Probe: EventAction{Capability: "c"}, State: "stdout", From: "x", To: "y", StableCount: 2, Created: at},
+			EventMonitor: EventMonitor{ID: "m", Owner: "o", Type: "a", Title: "T", IntervalSeconds: 10, Probe: EventAction{Capability: "c"}, State: "stdout", From: "x", To: "y", StableCount: 2, Created: at},
 			Status:       EventMonitorState{State: "x", Since: at, LastProbeAt: at, LastError: "e", Probes: 1, ProbeErrors: 2, Emitted: 3},
-		}, `{"id":"m","owner":"o","type":"a","intervalSeconds":10,"probe":{"capability":"c"},"state":"stdout","from":"x","to":"y","stableCount":2,"created":"2026-01-02T03:04:05Z","status":{"state":"x","since":"2026-01-02T03:04:05Z","lastProbeAt":"2026-01-02T03:04:05Z","lastError":"e","probes":1,"probeErrors":2,"emitted":3}}`},
+		}, `{"id":"m","owner":"o","type":"a","title":"T","intervalSeconds":10,"probe":{"capability":"c"},"state":"stdout","from":"x","to":"y","stableCount":2,"created":"2026-01-02T03:04:05Z","status":{"state":"x","since":"2026-01-02T03:04:05Z","lastProbeAt":"2026-01-02T03:04:05Z","lastError":"e","probes":1,"probeErrors":2,"emitted":3}}`},
 		{EventSubscriptionState{}, `{"fired":0,"skipped":0,"expired":0,"failed":0,"denied":0}`},
 		{EventMonitorState{}, `{"probes":0,"probeErrors":0,"emitted":0}`},
 		{EventPauseRequest{ID: "s", Disabled: new(false)}, `{"id":"s","disabled":false}`},

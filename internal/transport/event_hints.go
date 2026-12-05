@@ -3,6 +3,7 @@ package transport
 import (
 	"context"
 
+	"github.com/koltyakov/control/internal/consoleevents"
 	"github.com/koltyakov/control/internal/model"
 	"github.com/koltyakov/control/internal/protocol"
 	"github.com/koltyakov/control/internal/update"
@@ -42,6 +43,16 @@ func (p *Peer) AnnounceEvents(ctx context.Context, hint model.EventHint) error {
 		return err
 	}
 	return p.sendOn(ctx, ws, &protocol.Packet{Kind: model.EventHintKind, Data: data})
+}
+
+// AnnounceConsoleEvents tells the gateway where this node's console shares
+// stand. Like AnnounceEvents it does nothing for a gateway without support.
+func (p *Peer) AnnounceConsoleEvents(ctx context.Context, position model.ConsoleEventPosition) error {
+	ws := p.gatewayWS.Load()
+	if p.cfg.Client || p.consoleEvents == nil || !p.consoleReads.Load() {
+		return nil
+	}
+	return p.sendOn(ctx, ws, &protocol.Packet{Kind: consoleevents.PositionKind, Data: model.JSON(position)})
 }
 
 func (p *Peer) receiveEventHint(msg *protocol.Packet) {

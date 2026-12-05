@@ -213,7 +213,7 @@ func (e Events) openShare(ctx context.Context, source, consumer, id string) *man
 		if version, err = versionAt(share.Revision); err != nil {
 			return err
 		}
-		if share.Fleet || !slices.Equal(share.Readers, []string{consumer}) {
+		if share.Fleet || share.Console || !slices.Equal(share.Readers, []string{consumer}) {
 			return errors.New("the share does not name exactly this subscription's machine, so it is not managed here")
 		}
 		return share.Validate()

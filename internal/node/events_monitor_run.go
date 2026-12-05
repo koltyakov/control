@@ -378,7 +378,7 @@ func (s *eventMonitors) observe(p *monitorProbe, reading monitorReading) bool {
 		if announces(p.EventMonitor, state.State, state.Candidate) {
 			state.Occurrence++
 			state.Pending = &pendingMonitorChange{Type: p.Type, Since: state.CandidateSince,
-				Change: monitorChange{Monitor: p.ID, From: state.State, To: state.Candidate, Since: state.Since, Detail: reading.detail}}
+				Change: monitorChange{Monitor: p.ID, Title: p.Title, From: state.State, To: state.Candidate, Since: state.Since, Detail: reading.detail}}
 		} else {
 			state.State, state.Since = state.Candidate, state.CandidateSince
 		}

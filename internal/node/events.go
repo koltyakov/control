@@ -24,6 +24,7 @@ func eventsDescription() map[string]any {
 		"methods":           []string{model.EventsEmit, model.EventsRead, model.EventsShare, model.EventsShares, model.EventsUnshare, model.EventsSubscribe, model.EventsSubscriptions, model.EventsUnsubscribe, model.EventsPause, model.MonitorsSet, model.MonitorsList, model.MonitorsRemove, model.MonitorsPause},
 		"maxDataBytes":      model.MaxEventDataBytes,
 		"maxRetainedEvents": model.MaxRetainedEvents,
+		"consoleShares":     true,
 	}
 }
 
@@ -251,6 +252,7 @@ func (n *Node) emitEventWhile(ctx context.Context, live func() (func(), error), 
 func (n *Node) eventCommitted(event model.Event) {
 	hint := model.EventHint{Epoch: n.events.epoch, Seq: event.Seq, Types: []string{event.Type}}
 	n.announceEvents(hint)
+	n.consolePositions.signal()
 	// The gateway does not return a node's own hints.
 	n.eventEngine.hint(n.Identity.ID, hint)
 }

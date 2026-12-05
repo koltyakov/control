@@ -2,7 +2,7 @@
 // this fixture. No saved Control login, real fleet, or desktop profile is used.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, webcrypto } from "node:crypto";
 import { mkdtemp, writeFile, mkdir, readFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -184,6 +184,317 @@ async function assertGatewayProxySetup(page) {
     }
   } finally {
     await page.unroute(endpoint);
+  }
+}
+// Runs one CLI command of the fixture to its end.
+async function cli(args) {
+  const child = spawn(binary, args, {
+    cwd: dir,
+    env: { ...process.env, CONTROL_TOKEN: "", CONTROL_USER_KEY: "", CONTROL_SUPERUSER_KEY: "", CONTROL_HOME: path.join(dir, "home"), CONTROL_CONFIG: path.join(dir, "unused.json") },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let output = "";
+  child.stdout.on("data", (data) => (output += data));
+  child.stderr.on("data", (data) => (output += data));
+  const code = await new Promise((resolve) => child.once("close", resolve));
+  assert.equal(code, 0, `control ${args.join(" ")}: ${output}`);
+  return output;
+}
+const readStates = (page) => page.evaluate(() => JSON.stringify(localStorage));
+const unreadCount = (page) => page.locator("#bell-count").evaluate((badge) => (badge.hidden ? "" : badge.textContent));
+async function untilUnread(page, count) {
+  await until(async () => {
+    await refreshPage(page);
+    return (await unreadCount(page)) === count;
+  }, `The bell did not show ${count || "nothing"} unread`);
+}
+
+// The real path: a worker shares events, the gateway relays what it cannot
+// read, and Web Crypto opens what Go sealed.
+async function assertNotificationsFromWorker(browser, config) {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, colorScheme: "dark", reducedMotion: "reduce" });
+  const page = await context.newPage(),
+    errors = [],
+    bodies = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  page.on("response", async (response) => {
+    if (/\/nodes\/[^/]+\/events\?/.test(response.url())) bodies.push(response.url() + (await response.text().catch(() => "")));
+  });
+  const emit = (type, data) => cli(["--config", config, "event", "emit", type, JSON.stringify(data)]);
+  const local = ["--config", config, "--api", "http://127.0.0.1:" + nodePort, "event"];
+  const title = 'Backup failed <img src=x onerror="alert(1)"> private-title';
+  try {
+    await emit("notice.before", { title: "Recorded before the share" });
+    await login(page, "browser-owner");
+    await pageLink(page, "events");
+    await page.getByText("Choose which events a machine shows here.", { exact: true }).waitFor();
+    assert.match(await page.locator(".notice-setup").innerText(), /control event share browser-worker .*"console":true/);
+    assert.equal(bodies.length, 0, "Without a share nothing is read");
+    await cli([...local, "share", "", '{"id":"console","types":["notice.*","vpn.*"],"console":true}']);
+    await until(async () => {
+      await refreshPage(page);
+      return (await page.locator(".notice-item").count()) === 1;
+    }, "A new share did not show the history it covers");
+    assert.equal(await unreadCount(page), "", "An event from before the first visit is history");
+    await page.locator('.brand[href="#overview"]').click();
+
+    await emit("other.event", { title: "Not shared" });
+    await emit("notice.backup", { title, message: "Line one\nline two \u202egnp.exe", level: "error", database: "orders", exit: 28, nested: { a: 1 }, ok: false });
+    await untilUnread(page, "1");
+    const toast = page.locator("#toast");
+    await toast.filter({ hasText: "private-title on browser-worker" }).waitFor();
+    assert.equal(await page.locator("#toast img, #bell-menu img").count(), 0, "Event text must not become markup");
+    await page.locator("#bell").click();
+    const row = page.locator("#bell-list .bell-notice").first();
+    assert.equal(await row.locator(".notice-title").textContent(), title);
+    assert.equal(await row.locator(".notice-message").textContent(), "Line one line two gnp.exe", "Formatting characters must not reorder text");
+    assert.equal(await page.locator("#bell").getAttribute("aria-label"), "Notifications, 1 unread");
+    // Opening a notice leads to it and leaves it unread until the page is left.
+    await row.click();
+    const open = page.locator(".notice-item.open");
+    await open.waitFor();
+    assert.equal(await page.locator("#page-title").textContent(), "Events");
+    assert.equal(await open.locator(".notice-row").evaluate((element) => element === document.activeElement), true);
+    assert.equal(await unreadCount(page), "1");
+    assert.deepEqual((await open.locator(".notice-facts div").allInnerTexts()).slice(1).map((text) => text.split("\n")), [["database", "orders"], ["exit", "28"], ["ok", "false"]]);
+    await open.getByText("1 more field in JSON", { exact: true }).waitFor();
+    await open.getByRole("button", { name: "Show JSON", exact: true }).click();
+    assert.equal(JSON.parse(await open.locator("pre").textContent()).title, title);
+    assert.match(await open.locator("pre").textContent(), /\\u202egnp/, "JSON must show invisible characters");
+    await refreshPage(page);
+    assert.equal(await open.locator("pre").count(), 1, "Polling must keep open details");
+    assert.equal(await open.getByRole("button", { name: "Hide JSON", exact: true }).evaluate((element) => element === document.activeElement), true, "Polling must keep focus");
+    assert.equal(await page.locator(".notice-item").count(), 2);
+    assert.equal(await page.getByText("Not shared").count(), 0);
+    if (process.env.CONTROL_CONSOLE_SCREENSHOTS) {
+      await mkdir(process.env.CONTROL_CONSOLE_SCREENSHOTS, { recursive: true });
+      await page.screenshot({ path: path.join(process.env.CONTROL_CONSOLE_SCREENSHOTS, "notifications-detail.png") });
+    }
+    assert.equal(await page.locator("img").count(), 0);
+    await page.locator('.brand[href="#overview"]').click();
+    await untilUnread(page, "");
+    await page.reload();
+    await page.locator(".machine-table").waitFor();
+    await refreshPage(page);
+    await untilUnread(page, "");
+
+    assert.ok(bodies.length >= 3);
+    assert.ok(!bodies.some((body) => /private-title|notice\.|orders/.test(body)), "The gateway must only relay sealed events");
+    assert.match(await readStates(page), /control-event-read:user:/);
+    assert.doesNotMatch(await readStates(page), /private-title|notice\.|orders/, "Browser storage must hold no event content");
+
+    // Withdrawing the share ends access to what was loaded.
+    await pageLink(page, "events");
+    await page.locator(".notice-item").first().waitFor();
+    await cli([...local, "unshare", "", "console"]);
+    await until(async () => {
+      await refreshPage(page);
+      return (await page.locator(".notice-item").count()) === 0;
+    }, "Notifications outlived their share");
+    await page.getByText("Choose which events a machine shows here.", { exact: true }).waitFor();
+    assert.deepEqual(errors, []);
+  } finally {
+    await context.close();
+  }
+}
+
+// Seals fixture pages like a worker does.
+async function sealEvents(node, query, page) {
+  const { subtle } = webcrypto,
+    text = new TextEncoder(),
+    protocol = "control-console-events-v1",
+    pair = await subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, false, ["deriveBits"]),
+    browserKey = await subtle.importKey("raw", Buffer.from(query.get("key"), "base64url"), { name: "ECDH", namedCurve: "P-256" }, false, []),
+    material = await subtle.importKey("raw", await subtle.deriveBits({ name: "ECDH", public: browserKey }, pair.privateKey, 256), "HKDF", false, ["deriveKey"]),
+    key = await subtle.deriveKey({ name: "HKDF", hash: "SHA-256", salt: new Uint8Array(), info: text.encode(protocol + "\0" + node) }, material, { name: "AES-GCM", length: 256 }, false, ["encrypt"]),
+    nonce = webcrypto.getRandomValues(new Uint8Array(12)),
+    additionalData = text.encode([protocol, node, query.get("id"), query.get("before") || "", query.get("limit")].join("\0")),
+    ciphertext = await subtle.encrypt({ name: "AES-GCM", iv: nonce, additionalData }, key, text.encode(JSON.stringify(page)));
+  const encode = (data) => Buffer.from(data).toString("base64");
+  return { key: encode(await subtle.exportKey("raw", pair.publicKey)), nonce: encode(nonce), ciphertext: encode(ciphertext) };
+}
+
+// Several machines with logs of their own: paging, gaps, clocks, offline
+// machines, replaced logs and answers that cannot be used.
+async function assertNotificationFixtures(browser) {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, colorScheme: "dark", reducedMotion: "reduce" });
+  const page = await context.newPage(),
+    errors = [],
+    minute = 60000;
+  page.on("pageerror", (error) => errors.push(error.message));
+  const machine = (name, digit, skew = 0) => ({ id: digit.repeat(64), name, skew, online: true, shared: true, epoch: "epoch-1", base: 0, events: [], failure: null, reads: 0 });
+  const alpha = machine("alpha", "a"),
+    beta = machine("beta", "b", 3 * 3600 * 1000),
+    fleet = [alpha, beta];
+  const add = (m, ago, type, data, origin = "api") => {
+    const seq = (m.events[0]?.seq || m.base) + 1;
+    m.events.unshift({ seq, id: m.name + "-" + seq, type, origin, time: new Date(Date.now() - ago + m.skew).toISOString(), ...(data ? { data } : {}) });
+  };
+  let snapshot;
+  await page.route("**/console/api/status", async (route) => {
+    snapshot ??= await (await route.fetch()).json();
+    await route.fulfill({ json: { ...snapshot, observedAt: new Date().toISOString(), nodes: fleet.map((m) => ({
+      ...snapshot.nodes[0], id: m.id, name: m.name, online: m.online, status: m.online ? "summary" : "offline", disabled: false, controlPending: false, labels: {},
+      consoleEvents: m.online && m.shared ? { epoch: m.epoch, seq: m.events[0]?.seq || 0 } : undefined,
+    })) } });
+  });
+  await page.route(/\/console\/api\/fleet\/nodes\/[^/]+\/events\?/, async (route) => {
+    const url = new URL(route.request().url()),
+      m = fleet.find((entry) => entry.id === url.pathname.split("/").at(-2)),
+      query = url.searchParams,
+      [epoch, seq] = (query.get("before") || "").split(":"),
+      candidates = m.events.filter((e) => e.seq > m.base && (epoch !== m.epoch || e.seq < Number(seq))),
+      events = candidates.slice(0, Number(query.get("limit")));
+    m.reads++;
+    if (m.failure?.status) return route.fulfill({ status: m.failure.status, body: m.failure.body });
+    const result = { events, epoch: m.epoch, head: m.events[0]?.seq || 0, base: m.base, now: new Date(Date.now() + m.skew).toISOString(),
+      ...(candidates.length > events.length ? { older: m.epoch + ":" + events.at(-1).seq } : {}), ...(m.failure?.page || {}) };
+    return route.fulfill({ json: await sealEvents(m.failure?.node || m.id, query, result) });
+  });
+  const titles = () => page.locator(".notice-item .notice-title").allTextContents();
+  const settled = async () => {
+    await refreshPage(page);
+    await page.waitForFunction(() => noticeReads === 0 && noticeQueue.size === 0);
+  };
+  try {
+    for (let i = 60; i > 0; i--) add(alpha, i * 10 * minute, "notice.a", { title: "alpha " + i });
+    for (let i = 5; i > 0; i--) add(beta, i * 60 * minute + minute, "notice.b", { title: "beta " + i });
+    await login(page, "browser-owner");
+    await pageLink(page, "events");
+    await page.locator(".notice-item").first().waitFor();
+    await settled();
+    assert.equal(await unreadCount(page), "", "History from before the first visit is not unread");
+    let list = await titles();
+    assert.deepEqual(list.slice(0, 8), ["alpha 1", "alpha 2", "alpha 3", "alpha 4", "alpha 5", "alpha 6", "beta 1", "alpha 7"], "Times are compared by each machine's own clock");
+    assert.equal(list.length, 55);
+    assert.equal(list.at(-1), "alpha 50", "Nothing older is listed before its machine was read back that far");
+    await page.getByRole("button", { name: "Load older", exact: true }).click();
+    await page.getByText("alpha 60", { exact: true }).waitFor();
+    assert.equal((await titles()).length, 65);
+    assert.equal(await page.getByRole("button", { name: "Load older", exact: true }).count(), 0);
+    const reads = alpha.reads;
+    await page.evaluate(() => refresh());
+    await page.waitForFunction(() => !state.busy);
+    assert.equal(alpha.reads, reads, "An unchanged position must not be read again");
+
+    // More new events than one page leave no hidden gap.
+    await page.locator('.brand[href="#overview"]').click();
+    for (let i = 1; i <= 70; i++) add(alpha, 0, "notice.a", { title: "burst " + i });
+    await settled();
+    assert.equal(await unreadCount(page), "50+");
+    await page.locator("#bell").click();
+    assert.equal(await page.locator("#bell-list .bell-notice").count(), 5);
+    await page.keyboard.press("Escape");
+    await page.locator("#bell-menu").waitFor({ state: "hidden" });
+    await settled();
+    assert.equal(await unreadCount(page), "50+", "Showing five of many must not mark the rest read");
+    await pageLink(page, "events");
+    await page.getByRole("button", { name: "Load older", exact: true }).click();
+    await page.getByText("burst 1", { exact: true }).waitFor();
+    list = await titles();
+    assert.deepEqual(list.filter((title) => title.startsWith("burst")), Array.from({ length: 70 }, (_, i) => "burst " + (70 - i)));
+    assert.equal(await unreadCount(page), "70");
+    await page.locator('.brand[href="#overview"]').click();
+    await untilUnread(page, "");
+
+    // Monitors, levels and filters.
+    const since = new Date(Date.now() + beta.skew - 95 * minute).toISOString();
+    add(beta, 0, "vpn.changed", { monitor: "vpn", title: "Office VPN", from: "ok", to: "fail", since, detail: 1 }, "monitor:vpn");
+    add(alpha, 0, "notice.a", { title: "Disk failed", level: "error" });
+    add(alpha, 0, "notice.a", { title: "", from: "ok", to: "fail" });
+    await settled();
+    await page.locator("#toast").filter({ hasText: "2 new alerts from alpha and beta" }).waitFor();
+    await page.locator("#toast a").click();
+    await page.locator(".notice-item").first().waitFor();
+    assert.equal(await page.locator("#toast").isHidden(), true);
+    const vpn = page.locator(".notice-item").filter({ hasText: "Office VPN" });
+    assert.equal(await vpn.locator(".notice-message").textContent(), "ok → fail");
+    assert.equal(await vpn.locator(".notice-icon.warning").count(), 1);
+    await vpn.locator(".notice-row").click();
+    assert.deepEqual((await vpn.locator(".notice-facts div").allInnerTexts()).slice(1).map((text) => text.split("\n")), [["Monitor", "vpn"], ["Was ok for", "1h 35m"], ["Status code", "1"]]);
+    const plain = page.locator(".notice-item").filter({ has: page.locator(".notice-title", { hasText: /^notice\.a$/ }) });
+    assert.equal(await plain.locator(".notice-icon.info").count(), 1, "Only a monitor reports a change of state");
+    assert.equal(await plain.locator(".notice-message").count(), 0);
+    await page.getByRole("button", { name: /^Errors/ }).click();
+    assert.deepEqual(await titles(), ["Disk failed"]);
+    await page.locator("#events-machine").selectOption(beta.id);
+    await page.getByText("No matching notifications", { exact: true }).waitFor();
+    await page.getByRole("button", { name: "Clear filters", exact: true }).click();
+    assert.equal(await page.locator("#events-machine").inputValue(), "");
+    await page.locator("#events-type").selectOption("vpn.changed");
+    assert.deepEqual(await titles(), ["Office VPN"]);
+    await settled();
+    assert.equal(await page.locator("#events-type").inputValue(), "vpn.changed", "Polling must keep filters");
+    await page.locator("#events-type").selectOption("");
+
+    // An offline machine keeps what was loaded and says what may follow.
+    beta.online = false;
+    await settled();
+    await page.locator(".notice-remark").filter({ hasText: "beta is offline. Anything newer recorded there appears after it reconnects." }).waitFor();
+    assert.equal(await vpn.locator(".notice-machine small").textContent(), "Offline");
+    await page.locator('.brand[href="#overview"]').click();
+    add(beta, 0, "notice.b", { title: "Recorded while disconnected" });
+    beta.online = true;
+    await untilUnread(page, "1");
+
+    // A replaced log starts over by time, and says that something may be gone.
+    Object.assign(beta, { epoch: "epoch-2", events: [], base: 0 });
+    add(beta, 20 * minute, "notice.b", { title: "Copied from before" });
+    add(beta, 0, "notice.b", { title: "First of the new log" });
+    await until(async () => { await settled(); return (await page.evaluate(() => noticeSources.size)) === 2 && beta.reads > 0 && (await page.evaluate((id) => noticeSources.get(id).epoch, beta.id)) === "epoch-2"; }, "A replaced log was not read");
+    assert.equal(await unreadCount(page), "1");
+    await pageLink(page, "events");
+    await page.locator(".notice-remark").filter({ hasText: "Some older notifications from beta may be missing" }).waitFor();
+    await page.getByRole("button", { name: "Mark all read", exact: true }).click();
+    assert.equal(await unreadCount(page), "");
+    assert.equal(await page.locator(".notice-remark").count(), 0);
+
+    // Answers that cannot be used change nothing and are retried more slowly.
+    const before = await titles();
+    for (const failure of [
+      { status: 504, body: "the machine did not answer" },
+      { node: "c".repeat(64) },
+      { page: { events: [{ seq: 1, id: {}, type: [], time: "x", origin: null }] } },
+      { page: { events: "none" } },
+    ]) {
+      alpha.failure = failure;
+      add(alpha, 0, "notice.a", { title: "Behind a failure" });
+      await settled();
+      await page.locator(".notice-remark").filter({ hasText: "Could not read alpha" }).waitFor();
+      assert.deepEqual(await titles(), before);
+      const failed = alpha.reads;
+      await page.evaluate(() => refresh());
+      await page.waitForFunction(() => !state.busy);
+      assert.equal(alpha.reads, failed, "A failed read must wait before the next try");
+    }
+    alpha.failure = null;
+    await settled();
+    assert.equal(await page.getByText("Behind a failure", { exact: true }).count(), 4);
+
+    for (const width of [1280, 768, 390, 320]) {
+      await page.setViewportSize({ width, height: 844 });
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth && document.querySelector("#app").scrollWidth <= innerWidth &&
+        document.querySelector(".content-scroll").scrollWidth <= document.querySelector(".content-scroll").clientWidth), `Notifications overflow at ${width}px`);
+      await page.locator("#bell").click();
+      const box = await page.locator("#bell-menu").boundingBox();
+      assert.ok(box && box.x >= 0 && box.x + box.width <= width && box.y + box.height <= 844, `The bell's menu leaves the viewport at ${width}px`);
+      if (process.env.CONTROL_CONSOLE_SCREENSHOTS) {
+        await mkdir(process.env.CONTROL_CONSOLE_SCREENSHOTS, { recursive: true });
+        await page.screenshot({ path: path.join(process.env.CONTROL_CONSOLE_SCREENSHOTS, `notifications-bell-${width}.png`) });
+      }
+      await page.keyboard.press("Escape");
+      if (process.env.CONTROL_CONSOLE_SCREENSHOTS)
+        await page.screenshot({ path: path.join(process.env.CONTROL_CONSOLE_SCREENSHOTS, `notifications-${width}.png`) });
+    }
+    await page.setViewportSize({ width: 1280, height: 900 });
+
+    // Signing out forgets every notice and keeps only read positions.
+    await page.evaluate(async () => { await api("logout", "POST"); showLogin(); });
+    assert.deepEqual(await page.evaluate(() => [noticeSources.size, document.querySelector("#bell-list").textContent.includes("alpha"), pendingAlerts.size]), [0, false, 0]);
+    assert.doesNotMatch(await readStates(page), /Office VPN|burst|notice\./);
+    assert.deepEqual(errors, []);
+  } finally {
+    await context.close();
   }
 }
 const gatewayPort = await freePort();
@@ -1170,6 +1481,7 @@ async function pageLink(page, hash) {
       keys: "Access keys",
       lock: "Access lock",
       activity: "Activity",
+      events: "Events",
       invitations: "Invitations",
       users: "Accounts",
       updates: "Updates",
@@ -2844,7 +3156,7 @@ try {
       workDir: "node-work",
       listen: "127.0.0.1:" + nodePort,
       labels: { zone: "lab", gpu: "none" },
-      allow: { "@orchestrator": ["secrets.manage"] },
+      allow: { "@orchestrator": ["secrets.manage", "events.read"] },
     }),
   );
   start(["node", "--config", config]);
@@ -2883,6 +3195,8 @@ try {
   await assertAccessLockFixtures(browser);
   await assertOperatorLockFixtures(browser);
   await assertPageBoundsAndLastUsed();
+  await assertNotificationsFromWorker(browser, config);
+  await assertNotificationFixtures(browser);
   await assertBrandAssets(page);
   await page
     .getByRole("button", { name: "browser-worker", exact: true })
@@ -3547,7 +3861,7 @@ try {
   await page.getByText("Selected version", { exact: true }).waitFor();
   assert.deepEqual(errors, []);
   console.log(
-    "Console browser smoke passed: login, fleet isolation, search, machine context menus, confirmed lifecycle actions, rename, owner labels, escaped keys, enrollment commands, confirmed invitation replacement, access lock and allowances, orchestrator keys, stale views, themes, mobile layout, password change, logout, and operator pages.",
+    "Console browser smoke passed: login, fleet isolation, search, machine context menus, confirmed lifecycle actions, rename, owner labels, escaped keys, enrollment commands, confirmed invitation replacement, access lock and allowances, orchestrator keys, stale views, themes, mobile layout, notifications, password change, logout, and operator pages.",
   );
 } catch (error) {
   console.error(logs.join(""));

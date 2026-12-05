@@ -51,6 +51,7 @@
  * @property {string} [wakeVia]
  * @property {ProxyEndpointStatus[]} [proxyEndpoints] Owner-visible advertised gateway proxies.
  * @property {GatewayProxy} [gatewayProxy] Configured gateway route, independent of connectivity.
+ * @property {EventPosition} [consoleEvents] Newest event shared with the console; absent without a share or connection.
  * @property {Machine[]} [contexts] Presentation-only grouping, never sent to the API.
  * @property {string} [targetName]
  * @typedef {Machine & {contexts: Machine[]}} MachineGroup
@@ -128,7 +129,7 @@
  * @typedef {Record<`fleet/nodes/${string}/proxy`, ProxySetup>} PutAPI
  * @typedef {{set?: Record<string, string>, remove?: string[], reset?: string[]}} LabelPatch
  * @typedef {Record<`fleet/nodes/${string}`, {name?: string, force?: boolean, disabled?: boolean, labels?: LabelPatch}> & Record<`fleet/keys/${string}`, {name: string}>} PatchBody
- * @typedef {{session: ConsoleSession, status: FleetSnapshot, 'fleet/installations': Invitation[], 'fleet/keys': FleetKey[], 'admin/users': FleetUser[], 'admin/updates': UpdateResult, 'fleet/vault': FleetLock, 'admin/vault': GlobalLock} & Record<`audit?${string}`, AuditPage> & Record<`fleet/nodes/${string}/secrets`, SecretList> & Record<`fleet/nodes/${string}/proxy`, ProxySetup>} GetAPI
+ * @typedef {{session: ConsoleSession, status: FleetSnapshot, 'fleet/installations': Invitation[], 'fleet/keys': FleetKey[], 'admin/users': FleetUser[], 'admin/updates': UpdateResult, 'fleet/vault': FleetLock, 'admin/vault': GlobalLock} & Record<`audit?${string}`, AuditPage> & Record<`fleet/nodes/${string}/secrets`, SecretList> & Record<`fleet/nodes/${string}/proxy`, ProxySetup> & Record<`fleet/nodes/${string}/events?${string}`, SealedEvents>} GetAPI
  * @typedef {{login: ConsoleSession, logout: null, 'fleet/installations': InstallationLink, 'fleet/keys/issue': IssuedKey, 'fleet/account-key': IssuedKey, 'admin/users': IssuedKey, 'admin/updates/check': unknown, 'fleet/vault/allowances': unknown} & Record<`fleet/nodes/${string}/startup`, StartupResult> & Record<`fleet/nodes/${string}/wake`, {source: string}> & Record<`fleet/keys/${string}/reactivate`, null>} PostAPI
  * @typedef {{'fleet/installations': ClearResult} & Record<`audit${string}`, ClearResult> & Record<`fleet/nodes/${string}` | `fleet/keys/${string}` | `fleet/installations/${string}` | `admin/users/${string}`, unknown>} DeleteAPI
  * @typedef {Record<`fleet/vault/allowances/${string}`, {revision: number}>} DeleteBody
@@ -250,6 +251,11 @@ const icons = {
     '<circle cx="12" cy="12" r="3"/><path d="M3 12h6m6 0h6M12 3v6m0 6v6"/>',
   tunnel: '<path d="M4 20V11a8 8 0 0 1 16 0v9M9 20v-5a3 3 0 0 1 6 0v5"/>',
   activity: '<path d="M3 12h4l3-8 4 16 3-8h4"/>',
+  events: '<path d="M13 3 5 14h6l-1 7 8-11h-6z"/>',
+  bell: '<path d="M6 9a6 6 0 0 1 12 0c0 6 2 7 2 8H4c0-1 2-2 2-8m4 12h4"/>',
+  error: '<circle cx="12" cy="12" r="9"/><path d="m9 9 6 6m0-6-6 6"/>',
+  warning: '<path d="M12 4 2.5 20h19zM12 10v4m0 3h.01"/>',
+  info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/>',
   lock: '<rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 4v3"/>',
   unlock: '<rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 7.75-1.4M12 14v3"/>',
   logout:
@@ -293,6 +299,7 @@ const pages = {
   keys: "Access keys",
   lock: "Access lock",
   account: "Account",
+  events: "Events",
   activity: "Activity",
   users: "Accounts",
   updates: "Updates",
@@ -497,6 +504,7 @@ function showLogin() {
   closeRowMenu();
   state.session = null;
   state.snapshot = null;
+  resetNotices();
   state.auxiliary = null;
   state.invitation = null;
   state.contexts.clear();
@@ -536,6 +544,7 @@ function showApp(session) {
     .slice(0, 1)
     .toUpperCase();
   $("#operator-nav").hidden = session.role !== "superuser";
+  startNotices();
   fitNav();
   history.replaceState(null, "", "/console" + (location.hash || "#overview"));
   navigate();
@@ -2391,6 +2400,7 @@ function render() {
       }
     }
   }
+  if (state.page === "events") renderEventsPage(content);
   if (state.page === "account") content.innerHTML = renderAccount();
   if (["invitations", "keys", "users", "updates", "lock"].includes(state.page)) {
     const auxiliary = state.auxiliary;
@@ -2446,6 +2456,7 @@ async function refresh(manual = false) {
     const snapshot = await api("status");
     if (session !== state.session) return;
     state.snapshot = snapshot;
+    syncNotices(manual);
     updateInstallationProxies();
     $("#nav-count").textContent = String(groupedMachines(snapshot.nodes).length);
     /** @type {Auxiliary | null} */
@@ -2507,6 +2518,7 @@ function navigate() {
     (["users", "updates"].includes(page) && state.session.role !== "superuser")
   )
     page = "overview";
+  if (state.page === "events" && page !== "events") leaveEventsPage();
   state.page = page;
   auditGeneration++;
   state.auxiliary = null;
@@ -2906,10 +2918,19 @@ function enhanceSelects(root) {
 
 /** @type {ReturnType<typeof setTimeout> | undefined} */
 let toastTimer;
-/** @param {string} message @returns {void} */
-function toast(message) {
+/** @param {string} message @param {string} [view] Page of the View link. @returns {void} */
+function toast(message, view = "") {
   clearTimeout(toastTimer);
   $("#toast").textContent = message;
+  if (view) {
+    const link = document.createElement("a");
+    link.href = view;
+    link.textContent = "View";
+    link.addEventListener("click", () => {
+      $("#toast").hidden = true;
+    });
+    $("#toast").append(link);
+  }
   $("#toast").hidden = false;
   toastTimer = setTimeout(() => {
     $("#toast").hidden = true;

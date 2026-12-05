@@ -33,6 +33,9 @@ type counters struct {
 	eventHints            atomic.Int64
 	eventHintsRateDropped atomic.Int64
 	eventHintsDropped     atomic.Int64
+	// Browser event reads sent to nodes, and positions refused by a node's rate.
+	consoleEventReads       atomic.Int64
+	consolePositionsDropped atomic.Int64
 }
 
 // GatewayMetrics is the superuser diagnostic snapshot.
@@ -68,6 +71,11 @@ type GatewayMetrics struct {
 	// EventHintsDropped counts deliveries lost to a full or closed destination
 	// queue. The destination's gateway connection stays open.
 	EventHintsDropped int64 `json:"eventHintsDropped"`
+	// ConsoleEventReads counts event reads relayed for browsers.
+	ConsoleEventReads int64 `json:"consoleEventReads"`
+	// ConsolePositionsDropped counts console event positions over their source
+	// connection's rate limit.
+	ConsolePositionsDropped int64 `json:"consolePositionsDropped"`
 }
 
 func (g *Gateway) metricsHandler(w http.ResponseWriter, r *http.Request) {
@@ -96,6 +104,7 @@ func (g *Gateway) metricsSnapshot() GatewayMetrics {
 		RelayDropped: g.counters.relayDropped.Load(),
 		EventHints:   g.counters.eventHints.Load(), EventHintsRateDropped: g.counters.eventHintsRateDropped.Load(),
 		EventHintsDropped: g.counters.eventHintsDropped.Load(),
+		ConsoleEventReads: g.counters.consoleEventReads.Load(), ConsolePositionsDropped: g.counters.consolePositionsDropped.Load(),
 	}
 	a := g.admission
 	a.mu.Lock()

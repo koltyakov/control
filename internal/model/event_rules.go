@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -46,6 +47,7 @@ const (
 	DefaultEventProbeTimeoutSeconds    = 30
 	MaxEventProbeTimeoutSeconds        = 300
 	MaxEventMonitorStableCount         = 10
+	MaxEventTitleCharacters            = 120
 	// MaxEventMonitorStateBytes bounds one observed stdout state.
 	MaxEventMonitorStateBytes = 128
 
@@ -412,7 +414,8 @@ type EventSubscriptionEntry struct {
 type EventMonitor struct {
 	ID              string      `json:"id"`
 	Owner           string      `json:"owner"`
-	Type            string      `json:"type"` // Event type to emit.
+	Type            string      `json:"type"`            // Event type to emit.
+	Title           string      `json:"title,omitempty"` // Display name, included in the event's data.
 	IntervalSeconds int         `json:"intervalSeconds"`
 	Probe           EventAction `json:"probe"`
 	State           string      `json:"state,omitempty"` // How a probe result becomes a state.
@@ -456,6 +459,9 @@ func (m EventMonitor) Validate() error {
 	if !ValidEventType(m.Type) || ReservedEventType(m.Type) {
 		return errors.New("monitor type must be a valid event type outside control")
 	}
+	if !validEventTitle(m.Title) {
+		return fmt.Errorf("monitor title must be at most %d printable characters without surrounding spaces", MaxEventTitleCharacters)
+	}
 	if err := ValidateEventProbeCapability(m.Probe.Capability); err != nil {
 		return err
 	}
@@ -485,6 +491,13 @@ func (m EventMonitor) Validate() error {
 		eventRange("stableCount", m.StableCount, 1, MaxEventMonitorStableCount),
 		validateEventExpiry(m.Expires),
 	)
+}
+
+// validEventTitle accepts an absent title. Formatting characters are refused
+// because they can make text read differently from what it says.
+func validEventTitle(title string) bool {
+	return utf8.ValidString(title) && utf8.RuneCountInString(title) <= MaxEventTitleCharacters && strings.TrimSpace(title) == title &&
+		!strings.ContainsFunc(title, func(r rune) bool { return !unicode.IsPrint(r) })
 }
 
 // Observes reports whether a probe of this monitor can produce state.

@@ -61,6 +61,9 @@ type Node struct {
 	// SecretPolicy accepts policy-bearing envelopes and listings. Older
 	// workers omit it, and clients never send them a policy they would ignore.
 	SecretPolicy bool `json:"secretPolicy,omitempty"`
+	// ConsoleEvents means this worker answers sealed event reads that its
+	// gateway relays for the fleet owner's browser. Older workers omit it.
+	ConsoleEvents bool `json:"consoleEvents,omitempty"`
 	// LargePackets advertises that this receiver accepts 64 KiB carrier packets.
 	LargePackets bool `json:"largePackets,omitempty"`
 	// ExecutionAuthority is assigned by the gateway, never by enrollment metadata.

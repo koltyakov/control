@@ -505,6 +505,7 @@ func (e *eventEngine) run(ctx context.Context, connected <-chan struct{}) {
 			if epoch, head := e.node.eventPosition(); head > 0 {
 				e.node.announceEvents(model.EventHint{Epoch: epoch, Seq: head})
 			}
+			e.node.consolePositions.signal()
 			e.reconcile(true)
 		case <-reconcile.C:
 			e.reconcile(false)

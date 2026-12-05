@@ -69,6 +69,7 @@ func (p *Peer) connect(ctx context.Context) (*websocket.Conn, error) {
 		TelemetryLiveness bool     `json:"telemetryLiveness"`
 		RelayDrain        bool     `json:"relayDrain"`
 		EventHints        bool     `json:"eventHints"`
+		ConsoleEvents     bool     `json:"consoleEvents"`
 		GatewayProtocol   int      `json:"gatewayProtocol"`
 		TrickleICE        bool     `json:"trickleICE"`
 		STUNServers       []string `json:"stunServers"`
@@ -114,6 +115,9 @@ func (p *Peer) connect(ctx context.Context) (*websocket.Conn, error) {
 	p.telemetryLiveness.Store(scope.TelemetryLiveness && scope.GatewayHeartbeat && !p.cfg.Client)
 	p.gatewayHeartbeat.Store(scope.GatewayHeartbeat)
 	p.eventHints.Store(scope.EventHints)
+	// The gateway takes positions only from a node that registered support,
+	// which it reads from the exact signed bytes.
+	p.consoleReads.Store(scope.ConsoleEvents && scope.NodeBytes)
 	p.clientSessions = scope.ClientSessions
 	p.cfg.Node.UserID = scope.UserID
 	// Negotiate this optional signed field so new machines still connect to old
@@ -183,6 +187,7 @@ func (p *Peer) connect(ctx context.Context) (*websocket.Conn, error) {
 			hello.Node.GatewayProxyManagement = false
 			hello.Node.SecretManagementKey = nil
 			hello.Node.SecretPolicy = false
+			hello.Node.ConsoleEvents = false
 			hello.Node.FleetVaultCheck = false
 			hello.Node.Software.Runtime = ""
 			hello.Node.Software.GatewayProtocol = 0

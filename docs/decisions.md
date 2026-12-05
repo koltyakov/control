@@ -1804,6 +1804,8 @@ Pion's `SetInterfaceFilter` and `SetIPFilter` would be simpler, but setting eith
 
 ## D210: Events as data pulled by their consumers
 
+Refined by [D214](#d214-console-shares-and-sealed-browser-reads) for reads by the owner's browser.
+
 Work on a worker needed an orchestrator at that moment. A machine that noticed a lost VPN could not make another machine send a message. A worker credential confers no execution ([D045](#d045-account-client-authority-and-instruction-bound-worker-delegation)), and an instruction grant cannot be prepared for an event that has not happened and disappears on restart.
 
 Split the two halves between their destinations. The source records events in its own bounded, synced log and cannot influence what others do with them. An owner-created share on the source is standing authority for named workers, or the fleet, to call `events.read` for certain types and nothing else. An owner-created subscription on the consumer is standing authority for one exact action on that same node. The consumer reads the source and starts its own stored action as a tracked task under the rule's owner. The event reaches that action only as stdin, fixed environment variables or an omitted HTTP body. No part of the action is a template.
@@ -1846,6 +1848,8 @@ This refines D045 by adding a second, narrower kind of destination-owned authori
 
 ## D211: Payload-free event hints through the gateway
 
+Refined by [D215](#d215-console-event-positions-in-gateway-memory), which lets the gateway remember one position per connection.
+
 Consumers need to know when to read. A standing stream from every consumer to every source would need a session per pair, keep idle peer links and gateway relays open, and stand in the way of relay drains and gateway restarts ([D114](#d114-independent-node-rollouts-and-relay-safe-gateway-restarts)). Polling alone is slow or wasteful.
 
 The gateway already reaches every machine of a fleet and has a precedent for notices without content: `directory.changed` ([D043a](#d043a-owner-selected-machine-routing-aliases)) and `machine.state` ([D111](#d111-gateway-hinted-machine-state-with-a-slower-poll)). A source now sends an `events.available` packet, and the gateway copies it to the peers of the same fleet that asked for hints. Unlike those two, this packet originates at a node. The gateway sets the sender and the fleet from the authenticated connection, and accepts the packet from nodes only.
@@ -1881,3 +1885,33 @@ The Go SDK, pinned in [D206](#d206-serve-the-packaged-skill-on-regular-mcp-conne
 Webhook delivery is not implemented. It would need a service that outlives the MCP process, stores callback URLs and secrets, and sends from somewhere. A [subscription](events.md#call-a-webhook-instead) with an `http.request` action already does that on a worker.
 
 The extension needs MCP revision 2026-07-28, so the server hides it from hosts that use the older initialization. A host subscription lives as long as its session and runs with the orchestrator's login. Reactions that must work unattended belong into a subscription on a worker. See [the orchestrator side](events.md#events-on-the-orchestrator-side).
+
+## D214: Console shares and sealed browser reads
+
+Some events are only meant to be seen. A subscription would need an action, a target service and often a credential for that. The web console is open already, but it opens no peer connections and the gateway must not hold event content.
+
+A share gets a third audience, `console`, next to named readers and the fleet. The browser is a reader, so nothing has to run and no new kind of record is needed. The share is also the owner's choice of what is worth showing. Without it, every event of a busy log would be a notification. It admits no worker, and one share never has more than one audience.
+
+The browser reads the source's log through one fixed route. It sends a public key that exists for this request only, the node seals the page to it, and the gateway relays the ciphertext. This follows [D116](#d116-encrypted-owner-managed-worker-secrets) in the other direction, with a label of its own in key derivation and authenticated data. The same limit applies. It keeps content out of relay traffic, storage and logs, but a compromised gateway serves the JavaScript that decrypts, and could seal a page of its own. Signing pages with the node's identity would not change that, because the browser learns that identity from the gateway.
+
+Three things have to agree: a browser session that owns the machine, the node's `allow` rules for account clients, and a live console share. The share does not replace the `allow` rules here as it does for a worker. A worker has no rules of its own for this read, while an owner who forbade account clients to read events meant the console as well. No bearer key can use the route, since an orchestrator can ask the node directly.
+
+A fleet lock is not asked about the key that created a console share. For a read by another worker that key stands in for the missing caller. Here the caller is the owner, whose session can change the lock itself, and no second machine is involved. The cost is that a share made with a key that was revoked since keeps working until someone removes it, as it does in a fleet without a lock. It can only show events to the owner.
+
+Pages run backwards from the newest event. `events.read` runs forward, so showing the latest notifications could have meant reading a whole log. The browser merges pages that overlap, and otherwise starts over with the new page, as on Activity, so that no gap is hidden. It reads the route with GET, because a gateway restart waits for other methods, and an open console must not hold one up.
+
+Read positions are kept per browser. Syncing them would need gateway state about events. Nothing is copied to another worker either. A copy would keep history readable while its source is offline, but an event recorded while the source is disconnected could not be copied sooner. It would need rules, retention and deduplication of its own, and can be added without changing this route.
+
+The optional `title`, `message` and `level` in an event's data are conventions of the console. They are text from a machine and never markup, links or instructions. A monitor can have a `title` because it writes its event's data itself.
+
+## D215: Console event positions in gateway memory
+
+The console has to know when to read. Asking every machine every few seconds would keep the whole fleet busy for events that rarely happen. A hint ([D211](#d211-payload-free-event-hints-through-the-gateway)) passes through once and reaches peers, not a page that asks later.
+
+A node therefore also reports where its console shares stand: the log's epoch and the newest retained event that one of them covers. The gateway keeps the latest report on the connection and shows it to the fleet's managers in the status snapshot that the console polls anyway. It is gone with the connection. Nothing is stored, audited or sent to peers, and the directory and its ETag do not change. This refines D211, whose gateway remembers nothing.
+
+The position of a hint was not reused. It moves with every event, so an open console would read machines whose events it may not see, and it does not move when a share is added. It would also have told nothing about a machine that shares nothing. A hint has no room for a second position either: the largest one takes 509 of its 512 bytes. The report says less than a hint. It has no types, and counts only what its owner may read.
+
+The node computes the position from the log and its shares each time instead of updating it. Events and changes of shares can then arrive in any order. A report is best effort. The node sends at most one a second and repeats the last one about every five minutes, which covers one that the gateway dropped for its rate. A lost report delays the console and costs no event.
+
+Nodes send reports only to a gateway that advertises `consoleEvents`, and the gateway accepts them only from a node that registered support in its exact signed bytes, for the reasons in D211.

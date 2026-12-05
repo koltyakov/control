@@ -784,7 +784,7 @@ Environment: CONTROL_API, CONTROL_TOKEN
   event follow [--node NAME]... [--type PATTERN]... [--cursor C] [--json]
                                        Print events as they happen, then the cursor to continue from;
                                        without --node up to 256 machines, never System companions
-  event share NODE JSON|@file          Let other workers read NODE's events until removed or expired
+  event share NODE JSON|@file          Let workers or the web console read NODE's events until removed or expired
   event subscribe NODE JSON|@file [--no-share]  Run one exact action on NODE for each matching event
   event shares|subscriptions NODE      List standing shares or subscriptions
   event unshare|unsubscribe|pause|resume NODE ID
