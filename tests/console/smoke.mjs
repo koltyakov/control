@@ -256,14 +256,15 @@ async function assertNotificationsFromWorker(browser, config) {
     assert.equal(await page.locator("#page-title").textContent(), "Events");
     assert.equal(await open.locator(".notice-row").evaluate((element) => element === document.activeElement), true);
     assert.equal(await unreadCount(page), "1");
-    assert.deepEqual((await open.locator(".notice-facts div:has(dt)").allInnerTexts()).slice(1, -1).map((text) => text.split("\n")), [["database", "orders"], ["exit", "28"], ["ok", "false"]]);
-    await open.getByText("1 more field in JSON", { exact: true }).waitFor();
-    await open.getByRole("button", { name: "Show JSON", exact: true }).click();
-    assert.equal(JSON.parse(await open.locator("pre").textContent()).title, title);
+    assert.deepEqual(await page.locator(".notice-head").innerText().then((text) => text.split(/\s+/)), ["Notification", "Machine", "Type", "Time"]);
+    const json = JSON.parse(await open.locator("pre").textContent());
+    assert.equal(json.title, title);
+    assert.deepEqual([json.database, json.exit, json.ok, json.nested], ["orders", 28, false, { a: 1 }]);
     assert.match(await open.locator("pre").textContent(), /\\u202egnp/, "JSON must show invisible characters");
+    await open.getByRole("button", { name: "Copy JSON", exact: true }).focus();
     await refreshPage(page);
     assert.equal(await open.locator("pre").count(), 1, "Polling must keep open details");
-    assert.equal(await open.getByRole("button", { name: "Hide JSON", exact: true }).evaluate((element) => element === document.activeElement), true, "Polling must keep focus");
+    assert.equal(await open.getByRole("button", { name: "Copy JSON", exact: true }).evaluate((element) => element === document.activeElement), true, "Polling must keep focus");
     assert.equal(await page.locator(".notice-item").count(), 2);
     assert.equal(await page.getByText("Not shared").count(), 0);
     if (process.env.CONTROL_CONSOLE_SCREENSHOTS) {
@@ -417,7 +418,7 @@ async function assertNotificationFixtures(browser) {
     assert.equal(await vpn.locator(".notice-message").textContent(), "ok → fail");
     assert.equal(await vpn.locator(".notice-icon.warning").count(), 1);
     await vpn.locator(".notice-row").click();
-    assert.deepEqual((await vpn.locator(".notice-facts div:has(dt)").allInnerTexts()).slice(1, -1).map((text) => text.split("\n")), [["Monitor", "vpn"], ["Was ok for", "1h 35m"], ["Status code", "1"]]);
+    assert.deepEqual(JSON.parse(await vpn.locator("pre").textContent()), { monitor: "vpn", title: "Office VPN", from: "ok", to: "fail", since, detail: 1 });
     const plain = page.locator(".notice-item").filter({ has: page.locator(".notice-title", { hasText: /^notice\.a$/ }) });
     assert.equal(await plain.locator(".notice-icon.info").count(), 1, "Only a monitor reports a change of state");
     assert.equal(await plain.locator(".notice-message").count(), 0);
@@ -433,11 +434,12 @@ async function assertNotificationFixtures(browser) {
     assert.equal(await page.locator("#events-type").inputValue(), "vpn.changed", "Polling must keep filters");
     await page.locator("#events-type").selectOption("");
 
-    // An offline machine keeps what was loaded and says what may follow.
+    // An offline machine keeps what was loaded and is marked on its rows only.
     beta.online = false;
     await settled();
-    await page.locator(".notice-remark").filter({ hasText: "beta is offline. Anything newer recorded there appears after it reconnects." }).waitFor();
-    assert.equal(await vpn.locator(".notice-machine small").textContent(), "Offline");
+    await vpn.locator('.notice-machine.offline[title="Offline"]').waitFor();
+    assert.equal(await vpn.locator(".notice-machine").evaluate((element) => element.offsetHeight), await page.locator(".notice-machine:not(.offline)").first().evaluate((element) => element.offsetHeight), "Offline must not add a line");
+    assert.equal(await page.locator(".notice-remark").count(), 0, "Offline is shown on the rows, not as a remark");
     await page.locator('.brand[href="#overview"]').click();
     add(beta, 0, "notice.b", { title: "Recorded while disconnected" });
     beta.online = true;
@@ -476,6 +478,23 @@ async function assertNotificationFixtures(browser) {
     alpha.failure = null;
     await settled();
     assert.equal(await page.getByText("Behind a failure", { exact: true }).count(), 4);
+
+    // The longest toolbar has a loaded-and-unread count beside a vertical
+    // scrollbar. At 768px it used to overflow by 2px. It must fit at the
+    // widths around the 760px and 650px breakpoints too, wrapped or not.
+    assert.match(await page.locator(".notice-tools .result-count").textContent(), /^\d+ loaded · \d+\+? unread$/);
+    for (const width of [1280, 1024, 900, 820, 800, 780, 768, 761, 760, 700, 651, 650, 600, 390, 320]) {
+      await page.setViewportSize({ width, height: 844 });
+      const fit = await page.evaluate(() => {
+        const scroll = /** @type {HTMLElement} */ (document.querySelector(".content-scroll")),
+          tools = /** @type {HTMLElement} */ (document.querySelector(".notice-tools")),
+          count = /** @type {HTMLElement} */ (document.querySelector(".notice-tools .result-count")),
+          edge = tools.getBoundingClientRect().right - parseFloat(getComputedStyle(tools).paddingRight);
+        return { scrollbar: scroll.offsetWidth - scroll.clientWidth, scroll: scroll.scrollWidth - scroll.clientWidth, tools: tools.scrollWidth - tools.clientWidth, count: count.getBoundingClientRect().right - edge, clipped: count.scrollWidth - count.clientWidth };
+      });
+      assert.ok(fit.scrollbar > 0, `The check needs a vertical scrollbar at ${width}px`);
+      assert.deepEqual([fit.scroll <= 0, fit.tools <= 0, fit.count <= 0.5, fit.clipped <= 0], [true, true, true, true], `The notification toolbar overflows at ${width}px: ${JSON.stringify(fit)}`);
+    }
 
     for (const width of [1280, 768, 390, 320]) {
       await page.setViewportSize({ width, height: 844 });
@@ -633,7 +652,7 @@ async function assertClearedNotifications(browser) {
       await page.setViewportSize({ width, height: 900 });
       await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
       assert.deepEqual(await page.evaluate(() =>
-        [".content-scroll", ".notices", ".panel-heading", ".notice-tools", ".notice-item", ".notice-row", ".notice-detail", ".notice-facts", ".notice-settings"].flatMap((selector) =>
+        [".content-scroll", ".notices", ".panel-heading", ".notice-tools", ".notice-head", ".notice-item", ".notice-row", ".notice-detail", ".notice-json", ".notice-settings"].flatMap((selector) =>
           [...document.querySelectorAll(selector)].filter((e) => e.scrollWidth > e.clientWidth + 1).map((e) => `${selector} ${e.scrollWidth} > ${e.clientWidth}`))),
       [], `Open notifications overflow at ${width}px`);
       await screenshot(`notifications-open-${width}.png`);
@@ -1001,10 +1020,20 @@ async function assertDrawerRefresh(page, token) {
       d.scrollTop = d.scrollHeight;
       return d.scrollTop;
     });
-    // Unchanged snapshots leave the drawer's nodes in place.
-    const kept = await page.locator("#dialog .drawer-section").first().elementHandle();
-    await page.evaluate(() => refresh(true));
-    assert.ok(await kept.evaluate((node) => node.isConnected), "An unchanged refresh replaced the drawer");
+    // Unchanged snapshots leave the drawer's nodes in place. The worker samples
+    // its resources every 15 seconds, so the snapshot is held still for this:
+    // a live one can legitimately differ from the one the drawer was opened with.
+    const frozen = await (await page.request.get(base + "/console/api/status")).json();
+    const still = (route) => route.fulfill({ json: frozen });
+    await page.route("**/console/api/status", still);
+    try {
+      await refreshPage(page);
+      const kept = await page.locator("#dialog .drawer-section").first().elementHandle();
+      await refreshPage(page);
+      assert.ok(await kept.evaluate((node) => node.isConnected), "An unchanged refresh replaced the drawer");
+    } finally {
+      await page.unroute("**/console/api/status", still);
+    }
 
     await setLabels({ set: { cli: "1" } });
     await refreshUntil(async () => (await chips()).includes("cli=1owner"), "Open drawer did not show a label set through the API");

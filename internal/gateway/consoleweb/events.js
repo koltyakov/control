@@ -58,7 +58,6 @@ const eventPageLimit = 50,
   eventReadLimit = 4,
   eventBellRows = 5,
   eventKeepLimit = 500,
-  eventFactLimit = 8,
   eventRetryMin = 5000,
   eventRetryMax = 300000,
   readStateInterval = 60000,
@@ -71,8 +70,6 @@ const noticeSources = new Map();
 const noticeQueue = new Set();
 /** @type {Set<string>} */
 const openNotices = new Set();
-/** @type {Set<string>} */
-const jsonNotices = new Set();
 /** @type {Set<string>} */
 const pendingAlerts = new Set();
 /** @type {ReadState} */
@@ -197,7 +194,6 @@ function resetNotices() {
   noticeSources.clear();
   noticeQueue.clear();
   openNotices.clear();
-  jsonNotices.clear();
   pendingAlerts.clear();
   readState = { since: 0, nodes: {} };
   clearedEvents = {};
@@ -854,30 +850,9 @@ function fillBell() {
 }
 
 /** @param {Notice} n @returns {string} */
+// The open part is the event's data as JSON, with a copy button in its corner.
 function noticeDetail(n) {
-  const data = n.event.data || {},
-    showJSON = jsonNotices.has(n.key),
-    simple = /** @param {unknown} value */ (value) => ["string", "number", "boolean"].includes(typeof value),
-    /** @type {[string, string][]} */
-    facts = [["Recorded", date(new Date(n.at).toISOString())]];
-  let hidden = 0;
-  if (isStateChange(n.event)) {
-    facts.push(["Monitor", noticeText(data.monitor, 64) || noticeText(n.event.origin.slice(8), 64)]);
-    const since = typeof data.since === "string" ? Date.parse(data.since) : NaN,
-      lasted = Date.parse(n.event.time) - since;
-    if (lasted >= 0) facts.push([`Was ${noticeText(data.from, 24)} for`, age(new Date(Date.now() - lasted).toISOString())]);
-    if (typeof data.detail === "number") facts.push(["Status code", String(data.detail)]);
-  } else {
-    const fields = Object.entries(data).filter(([name]) => !["title", "message", "level"].includes(name)),
-      shown = fields.filter(([name, value]) => simple(value) && noticeText(name, 40)).slice(0, eventFactLimit);
-    hidden = fields.length - shown.length;
-    facts.push(...shown.map(([name, value]) => /** @type {[string, string]} */ ([noticeText(name, 40), noticeText(String(value), 160) || "—"])));
-  }
-  facts.push(["Event ID", noticeText(n.event.id, 64)]);
-  const actions = n.event.data
-    ? `<div class="notice-actions"><button class="secondary compact" data-action="event-json" data-id="${esc(n.key)}" aria-expanded="${showJSON}">${icon("code")}${showJSON ? "Hide JSON" : "Show JSON"}</button><button class="icon-button" data-action="event-copy" data-id="${esc(n.key)}" aria-label="Copy JSON" title="Copy JSON">${icon("copy")}</button></div>`
-    : "";
-  return `<div class="notice-detail"><dl class="notice-facts">${facts.map(([name, value], i) => `<div><dt>${esc(name)}</dt><dd${i === facts.length - 1 ? ' class="mono"' : ""}>${esc(value)}</dd></div>`).join("")}${hidden && !showJSON ? `<div class="muted">${plural(hidden, "more field")} in JSON</div>` : ""}</dl>${actions}${showJSON ? `<pre>${esc(noticeJSON(data))}</pre>` : ""}</div>`;
+  return `<div class="notice-detail"><div class="notice-json"><pre>${esc(noticeJSON(n.event.data || {}))}</pre><button class="icon-button notice-copy" data-action="event-copy" data-id="${esc(n.key)}" aria-label="Copy JSON" title="Copy JSON">${icon("copy")}</button></div></div>`;
 }
 /** @param {string[]} names @returns {string} */
 function machineList(names) {
@@ -885,13 +860,12 @@ function machineList(names) {
 }
 /** @returns {string} */
 function noticeRemarks() {
+  // An offline machine is marked on its own rows, so it needs no remark here.
   const nodes = state.snapshot?.nodes || [],
-    offline = nodes.filter((n) => !n.online && (noticeSources.has(n.id) || readState.nodes[n.id])).map((n) => n.name),
     failed = nodes.filter((n) => sharesNotices(n) && noticeSources.get(n.id)?.error),
     dropped = nodes.filter((n) => noticeSources.get(n.id)?.dropped).map((n) => n.name),
     /** @type {string[]} */
     remarks = [];
-  if (offline.length) remarks.push(`${machineList(offline)} ${offline.length === 1 ? "is" : "are"} offline. Anything newer recorded there appears after it reconnects.`);
   if (failed.length) remarks.push(`Could not read ${machineList(failed.map((n) => n.name))}: ${esc(noticeText(noticeSources.get(failed[0].id)?.error, 200))}`);
   if (dropped.length) remarks.push(`Some older notifications from ${machineList(dropped)} may be missing because its event log no longer holds them.`);
   return remarks.map((text) => `<p class="notice-remark">${icon("info")}<span>${text}</span></p>`).join("");
@@ -932,10 +906,12 @@ function renderNotices() {
     machines.set(noticeFilter.node, state.snapshot?.nodes.find((n) => n.id === noticeFilter.node)?.name || "Removed machine");
   const rows = list.map((n) => {
     const open = openNotices.has(n.key);
-    return `<li class="notice-item${n.unread ? " unread" : ""}${open ? " open" : ""}" data-notice="${esc(n.key)}"><button class="notice-row" data-action="event-toggle" data-id="${esc(n.key)}" aria-expanded="${open}">${noticeIcon(n)}<span class="notice-text"><span class="notice-title">${esc(n.title)}</span>${n.message ? `<span class="notice-message">${esc(n.message)}</span>` : ""}</span><span class="notice-machine">${esc(n.machine)}${n.online ? "" : "<small>Offline</small>"}</span><span class="notice-type mono">${esc(noticeText(n.event.type, 96))}</span><span class="notice-time" title="${esc(date(new Date(n.at).toISOString()))}">${esc(noticeAge(n))}</span><span class="${n.unread ? "unread-dot" : ""}">${n.unread ? '<span class="sr-only">Unread</span>' : ""}</span><span class="notice-chevron">${icon("chevron")}</span></button><button class="icon-button notice-clear" data-action="notice-clear" data-id="${esc(n.key)}" aria-label="Clear ${esc(n.title)}" title="Clear">${icon("close")}</button>${open ? noticeDetail(n) : ""}</li>`;
+    return `<li class="notice-item${n.unread ? " unread" : ""}${open ? " open" : ""}" data-notice="${esc(n.key)}"><button class="notice-row" data-action="event-toggle" data-id="${esc(n.key)}" aria-expanded="${open}">${noticeIcon(n)}<span class="notice-text"><span class="notice-title">${esc(n.title)}</span>${n.message ? `<span class="notice-message">${esc(n.message)}</span>` : ""}</span>${n.online ? `<span class="notice-machine">${esc(n.machine)}</span>` : `<span class="notice-machine offline" title="Offline">${esc(n.machine)}<span class="sr-only"> (offline)</span></span>`}<span class="notice-type mono">${esc(noticeText(n.event.type, 96))}</span><span class="notice-time" title="${esc(date(new Date(n.at).toISOString()))}">${esc(noticeAge(n))}</span><span class="${n.unread ? "unread-dot" : ""}">${n.unread ? '<span class="sr-only">Unread</span>' : ""}</span><span class="notice-chevron">${icon("chevron")}</span></button><button class="icon-button notice-clear" data-action="notice-clear" data-id="${esc(n.key)}" aria-label="Clear ${esc(n.title)}" title="Clear">${icon("close")}</button>${open ? noticeDetail(n) : ""}</li>`;
   }).join("");
+  // The header is visual only: each row is one button that reads as a sentence.
+  const head = `<div class="notice-head" aria-hidden="true"><span></span><span>Notification</span><span>Machine</span><span>Type</span><span class="notice-time">Time</span></div>`;
   const body = rows
-    ? `<ul class="notice-list">${rows}</ul>`
+    ? `${head}<ul class="notice-list">${rows}</ul>`
     : all.length
       ? empty("No matching notifications", older ? "Change the filters, or load older notifications." : "Change the filters.", '<button class="secondary" data-action="events-unfilter">Clear filters</button>')
       : emptyNotices();
@@ -1067,14 +1043,13 @@ document.addEventListener("click", async (event) => {
     case "events-unfilter": Object.assign(noticeFilter, { level: "", node: "", type: "" }); render(); break;
     case "events-older": await loadOlderNotices(); break;
     case "event-toggle": toggleNotice(openNotices, id); break;
-    case "event-json": toggleNotice(jsonNotices, id); break;
     case "event-copy": {
       const notice = notices().find((n) => n.key === id);
       try {
         await navigator.clipboard.writeText(noticeJSON(notice?.event.data || {}));
         toast("Copied to clipboard");
       } catch {
-        toast("Clipboard unavailable. Show the JSON and copy it.");
+        toast("Clipboard unavailable. Select the JSON and copy it.");
       }
     }
   }

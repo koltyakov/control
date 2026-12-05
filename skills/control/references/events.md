@@ -6,6 +6,14 @@ Every node keeps a durable, bounded log of events: something happened, described
 
 Check `events.methods` in the node's description first. An older node does not list them; report that it needs an upgrade.
 
+## Notification registry
+
+Keep `notifications.md` in the source node's `workDir`. Use one row per alert: event type and state, trigger, interval or “on event”, action and destination, and IDs to inspect. Include OS-triggered alerts; omit passive observers and credentials.
+
+After a verified alert change, add, update or remove its row. Read before editing, preserve unrelated edits and verify the write. If it fails, report the registry failure without repeating the alert change.
+
+To list alerts, read `control call NODE files.read '{"path":"notifications.md","encoding":"text"}'`. If missing or stale, check source monitors and shares, consumer subscriptions and known OS triggers. Report what you could verify; listing is read-only.
+
 ## Emit and read
 
 - `control event emit TYPE '{"host":"db1"}'` records an event on this machine's own node. Add `--node NAME`, or use MCP `control_event_emit`, for another machine. After an uncertain result the error names the event's ID. Read the node's recent events and look at the tasks they started before deciding. Repeating with the same ID is only harmless while the node still retains the original; after that it is a new event and subscriptions act again. For the same reason an ID that is no longer listed does not prove that the event was never stored.

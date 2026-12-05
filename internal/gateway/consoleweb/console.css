@@ -2229,11 +2229,25 @@ dialog.secrets-drawer {
   width: 14px;
   height: 14px;
 }
+.notice-head,
 .notice-row {
   display: grid;
   grid-template-columns: 16px minmax(0, 1fr) minmax(0, 150px) minmax(0, 170px) 64px 8px 16px;
   gap: 16px;
   align-items: center;
+}
+/* Matches the table headers elsewhere. The right padding also covers the
+   clear button beside each row: 32px wide with 12px after it. */
+.notice-head {
+  height: 36px;
+  padding: 0 52px 0 20px;
+  border-bottom: 1px solid var(--border);
+  background: var(--table-head);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+.notice-row {
   width: 100%;
   padding: 12px 8px 12px 20px;
   background: transparent;
@@ -2244,10 +2258,9 @@ dialog.secrets-drawer {
   font-size: 13px;
   overflow-wrap: anywhere;
 }
-.notice-machine small {
-  display: block;
-  color: var(--muted);
-  font-size: 11px;
+/* Offline stays on one line: the name is muted, with a tooltip saying why. */
+.notice-machine.offline {
+  color: var(--subtle);
 }
 .notice-type,
 .notice-time {
@@ -2264,60 +2277,35 @@ dialog.secrets-drawer {
 .open .notice-chevron {
   transform: rotate(180deg);
 }
-/* The open part is a quiet strip under its row: facts in columns, what can be
-   done with them on the right, and JSON below both when asked for. */
+/* The open part is a quiet strip under its row holding the event's JSON,
+   indented to the title column, with a copy button in the corner. */
 .notice-detail {
-  display: grid;
   grid-column: 1 / -1;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 14px 24px;
-  align-items: start;
-  padding: 14px 20px 14px 52px;
+  padding: 12px 52px 14px 52px;
   border-top: 1px solid var(--border);
   background: var(--table-head);
 }
-.notice-facts {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr));
-  gap: 8px 32px;
-  margin: 0;
-  /* Lines up with the buttons beside a single row of facts. */
-  padding-block: 5px;
-  font-size: 13px;
-}
-.notice-facts > div {
-  display: flex;
-  gap: 12px;
-  min-width: 0;
-}
-.notice-facts dt {
-  flex: 0 0 84px;
-  color: var(--muted);
-  overflow-wrap: anywhere;
-}
-.notice-facts dd {
-  min-width: 0;
-  margin: 0;
-  font-variant-numeric: tabular-nums;
-  overflow-wrap: anywhere;
-}
-.notice-facts .mono {
-  line-height: 20px;
-}
-.notice-actions {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
-.notice-actions .icon {
-  width: 14px;
-  height: 14px;
+.notice-json {
+  position: relative;
 }
 .notice-detail pre {
-  grid-column: 1 / -1;
   max-height: 420px;
   margin: 0;
+  /* Room for the copy button over the first line. */
+  padding-right: 48px;
   overflow-y: auto;
+}
+.notice-copy {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  min-width: 28px;
+  min-height: 28px;
+  padding: 6px;
+}
+.notice-copy .icon {
+  width: 14px;
+  height: 14px;
 }
 .notice-detail pre,
 .notice-setup pre {
@@ -2337,6 +2325,12 @@ dialog.secrets-drawer {
 .notice-read {
   display: flex;
   gap: 8px;
+}
+/* Filters and the loaded/unread count can be wider than the panel above the
+   narrow layout, such as at 768px with a scrollbar. The count then moves to
+   its own line, still right-aligned, instead of overflowing. */
+.notice-tools {
+  flex-wrap: wrap;
 }
 .notice-settings {
   display: flex;
@@ -2851,10 +2845,6 @@ dialog.secrets-drawer {
     color: var(--muted);
     font-size: 12px;
   }
-  .notice-machine small {
-    display: inline;
-    margin-left: 6px;
-  }
   .notice-type,
   .notice-row > .unread-dot,
   .notice-row > span:empty {
@@ -2877,12 +2867,12 @@ dialog.secrets-drawer {
   .notice-clear {
     margin: 5px 4px 0 0;
   }
-  .notice-detail {
-    grid-template-columns: minmax(0, 1fr);
-    padding: 12px 16px 12px 42px;
+  /* Rows stack their columns on narrow screens, so headings would not match. */
+  .notice-head {
+    display: none;
   }
-  .notice-facts {
-    padding-block: 0;
+  .notice-detail {
+    padding: 12px 16px 12px 42px;
   }
   .notice-settings {
     padding-inline: 16px;

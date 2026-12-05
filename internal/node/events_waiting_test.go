@@ -199,8 +199,14 @@ func TestWaitingRuleBackoff(t *testing.T) {
 	}
 	f.fleetVault.check = outage
 	f.emit(t, "vpn.down", "")
-	delay := func(result eventPull, err error) time.Duration {
+	// The rule stamps its retry with the clock during the pull, and the store at
+	// the end of the pull can take long on a busy machine. So the delay is
+	// measured from just before the pull: it may exceed want by at most the
+	// time that the pull and finish took.
+	delay := func(fresh bool, want time.Duration) {
 		t.Helper()
+		start := time.Now()
+		result, err := f.eventEngine.pull(t.Context(), eventTestSource, eventLogState{}, fresh)
 		e, s := f.eventEngine, &eventSource{running: true}
 		e.sources[eventTestSource] = s
 		e.pulling++
@@ -208,20 +214,18 @@ func TestWaitingRuleBackoff(t *testing.T) {
 		if s.failures != 0 || e.sources[eventTestSource] != s {
 			t.Fatal("a waiting rule counts as a failure of its source", s.failures)
 		}
-		return time.Until(s.due).Round(time.Second)
+		if got, took := s.due.Sub(start), time.Since(start); got < want || got > want+took {
+			t.Fatal("retry after", got, "want", want, "within", took)
+		}
 	}
 	for _, want := range []time.Duration{5, 10, 20, 40, 80, 160, 300, 300} {
-		if got := delay(f.eventEngine.pull(t.Context(), eventTestSource, eventLogState{}, true)); got != want*time.Second {
-			t.Fatal("retry after", got, "want", want)
-		}
+		delay(true, want*time.Second)
 		if page := nextPage(f.eventSubs); len(page.readers) != 0 {
 			t.Fatal("tried again before its time")
 		}
 	}
 	f.subscribeLocked(t, eventSub("vpn", func(s *model.EventSubscription) { s.MaxPerHour = 7 }))
-	if got := delay(f.eventEngine.pull(t.Context(), eventTestSource, eventLogState{}, false)); got != 5*time.Second {
-		t.Fatal("the backoff of an earlier definition", got)
-	}
+	delay(false, 5*time.Second) // The backoff of an earlier definition does not count.
 	f.fleetVault.check = check
 	f.pull(t)
 	if retry, _ := f.eventSubs.retry(eventTestSource); !retry.IsZero() || f.state(t, "vpn").Fired != 1 || len(f.eventSubs.waitingFor("")) != 0 {
