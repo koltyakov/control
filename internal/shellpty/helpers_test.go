@@ -4,8 +4,8 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"regexp"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -49,14 +49,19 @@ func (r *recorder) String() string {
 // waitFor polls until output contains want, then returns the output.
 func (r *recorder) waitFor(t *testing.T, want string) string {
 	t.Helper()
+	return r.waitForMatch(t, regexp.MustCompile(regexp.QuoteMeta(want)))
+}
+
+func (r *recorder) waitForMatch(t *testing.T, want *regexp.Regexp) string {
+	t.Helper()
 	deadline := time.Now().Add(20 * time.Second)
 	for time.Now().Before(deadline) {
-		if out := r.String(); strings.Contains(out, want) {
+		if out := r.String(); want.MatchString(out) {
 			return out
 		}
 		select {
 		case <-r.done:
-			if out := r.String(); strings.Contains(out, want) {
+			if out := r.String(); want.MatchString(out) {
 				return out
 			}
 			t.Fatalf("output ended (%v) before %q:\n%s", r.err, want, r.String())

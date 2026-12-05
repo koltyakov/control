@@ -164,7 +164,7 @@ const startChild = "$p = Start-Process -PassThru -NoNewWindow -FilePath ping.exe
 func TestExitTerminatesJobDescendants(t *testing.T) {
 	tty, out := startShell(t, context.Background(), "powershell", 80, 24, "", "")
 	send(t, tty, startChild)
-	got := out.waitFor(t, ">\r")
+	got := out.waitForMatch(t, pidPattern)
 	send(t, tty, "exit 0")
 	out.eof(t)
 	requireExited(t, got)
@@ -178,7 +178,7 @@ func TestContextCancellationTerminatesJob(t *testing.T) {
 	defer cancel(nil)
 	tty, out := startShell(t, ctx, "powershell", 80, 24, "", "")
 	send(t, tty, startChild)
-	got := out.waitFor(t, ">\r")
+	got := out.waitForMatch(t, pidPattern)
 	cause := errors.New("client disconnected")
 	cancel(cause)
 	out.eof(t)

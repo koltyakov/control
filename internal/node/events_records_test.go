@@ -608,6 +608,7 @@ func TestStandingRecordRemovalDuringWrite(t *testing.T) {
 func TestStandingRecordPrincipalFollowsWriter(t *testing.T) {
 	t.Parallel()
 	n := localNode(t, nil)
+	t.Cleanup(n.eventMonitors.close)
 	vault := &fakeFleetVault{key: "key", owner: "account", enforced: true, allowances: [][]string{{n.Identity.ID, "reader"}}}
 	vault.install(n)
 	proven, outage := &standingPrincipal{KeyID: "key", OwnerID: "account"}, errors.New("gateway unreachable")
