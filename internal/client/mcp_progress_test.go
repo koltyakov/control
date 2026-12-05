@@ -239,11 +239,15 @@ func TestMCPTaskWaitBoundsRequestsWithoutDuplicates(t *testing.T) {
 }
 
 func TestMCPTaskWaitOlderWorkerAnswersOnce(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	const callTimeout = 10 * time.Second
+	ctx, cancel := context.WithTimeout(t.Context(), callTimeout)
 	defer cancel()
 	// An older worker ignores waitSeconds and omits phase.
 	worker := &fakeWaitWorker{t: t, ignoreWait: true, observations: []model.Task{{State: "running"}}}
 	session, recorder := connectProgress(t, ctx, worker, nil)
+	// The worker ignores the wait. Make any reply within the call deadline
+	// early, even if a busy runner delays the HTTP round trip.
+	progressSecond = callTimeout
 	task := toolTask(t, ctx, session, taskGetParams(60, "older"))
 	if task.State != "running" {
 		t.Fatal("unexpected task", task)

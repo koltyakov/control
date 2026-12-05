@@ -288,6 +288,9 @@ func TestEventRedeliveryDoesNotRunTwice(t *testing.T) {
 	f.pull(t)
 	f.counts(t, "vpn", "fired=1 skipped=1 expired=0 failed=0 denied=0")
 	first := f.wait(t, f.state(t, "vpn").LastTaskID)
+	// Replay takes the cooldown from the retained task's creation time.
+	// Keep the fixture clock inside that cooldown regardless of setup time.
+	f.now = first.Created
 
 	restore := func() {
 		t.Helper()

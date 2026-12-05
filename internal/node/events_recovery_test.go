@@ -288,6 +288,7 @@ func TestEventDirectoryIsDurableFirst(t *testing.T) {
 		},
 		"monitor": func(t *testing.T, dir string, use func(**eventDirectory)) func() error {
 			s := openEventMonitors(dir, eventTestSource)
+			t.Cleanup(s.close)
 			use(&s.directory)
 			return func() error { _, err := s.set(t.Context(), "owner", nil, eventMonitorFor("a")); return err }
 		},
