@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/koltyakov/control/internal/model"
@@ -171,6 +172,10 @@ func allowAfter(delay time.Duration) func(context.Context) (model.FleetVaultDeci
 
 // A slow gateway delays a pull once for each rule and not for each event.
 func TestSlowGatewayDelaysPullOnce(t *testing.T) {
+	synctest.Test(t, testSlowGatewayDelaysPullOnce)
+}
+
+func testSlowGatewayDelaysPullOnce(t *testing.T) {
 	f := newLockFixture(t, allowAfter(900*time.Millisecond))
 	const events = 50
 	for range events {
@@ -188,6 +193,10 @@ func TestSlowGatewayDelaysPullOnce(t *testing.T) {
 // An answer that comes after the pull stopped waiting refreshes the rule's memory.
 // The next try uses it, without asking and whatever event it is for.
 func TestLateAnswerRefreshesMemory(t *testing.T) {
+	synctest.Test(t, testLateAnswerRefreshesMemory)
+}
+
+func testLateAnswerRefreshesMemory(t *testing.T) {
 	f := newLockFixture(t, allowAfter(1500*time.Millisecond))
 	f.emit(t, "vpn.down", "")
 	f.emit(t, "vpn.up", "")

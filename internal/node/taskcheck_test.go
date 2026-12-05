@@ -344,11 +344,11 @@ func snapshotTaskCheckState(t *testing.T, n *Node) taskCheckState {
 	t.Helper()
 	s := taskCheckState{Files: map[string]string{}, TaskIDs: map[string]string{}, Delegations: map[string]string{}}
 	for _, root := range []string{n.Config.DataDir, n.Config.WorkDir} {
-		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		err := filepath.WalkDir(root, func(path string, _ fs.DirEntry, err error) error {
 			if err != nil {
 				return err
 			}
-			info, err := d.Info()
+			info, err := os.Lstat(path)
 			if err != nil {
 				return err
 			}
