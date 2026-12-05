@@ -39,6 +39,7 @@ func fromStart(n *Node) model.EventReadRequest {
 // A share admits a worker to events.read and nothing else. It needs no allow
 // rule, and an instruction-only destination honours it too.
 func TestSharedEventReadIsTheOnlyWorkerAdmission(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ relay, system bool }{{true, false}, {false, false}, {true, true}} {
 		t.Run(fmt.Sprintf("relay=%v/system=%v", tc.relay, tc.system), func(t *testing.T) {
 			t.Parallel()
@@ -122,6 +123,7 @@ func TestSharedEventReadIsTheOnlyWorkerAdmission(t *testing.T) {
 
 // Clients never use shares, whether or not their key or owner is known.
 func TestEventSharesDoNotAdmitClients(t *testing.T) {
+	t.Parallel()
 	_, worker, _ := cluster(t, true, nil)
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
@@ -176,6 +178,7 @@ func TestEventSharesDoNotAdmitClients(t *testing.T) {
 }
 
 func TestEventAccountAuthorityAndShareOwnership(t *testing.T) {
+	t.Parallel()
 	source, worker, consumer := cluster(t, true, func(i int, cfg *Config) {
 		if i == 1 {
 			cfg.Allow = map[string][]string{"source": {"events.*"}, "consumer": {model.EventsRead, model.EventsShare, model.EventsUnshare, model.EventsShares}}
@@ -278,6 +281,7 @@ func TestEventAccountAuthorityAndShareOwnership(t *testing.T) {
 
 // Exact grants let a worker emit or read once, with the grant owner's identity.
 func TestEventInstructionGrants(t *testing.T) {
+	t.Parallel()
 	source, worker, _ := cluster(t, true, nil)
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
@@ -313,6 +317,7 @@ func TestEventInstructionGrants(t *testing.T) {
 // Grant matching and dispatch must read the same instruction from the same
 // bytes, whatever duplicate keys or nulls it contains.
 func TestEventGrantsBindCanonicalParams(t *testing.T) {
+	t.Parallel()
 	source, worker, _ := cluster(t, true, nil)
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
@@ -354,6 +359,7 @@ func TestEventGrantsBindCanonicalParams(t *testing.T) {
 
 // A grant that is revoked while its share waits for the writer stores nothing.
 func TestRevokedGrantCannotPublishShare(t *testing.T) {
+	t.Parallel()
 	source, worker, _ := cluster(t, true, nil)
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
@@ -380,6 +386,7 @@ func TestRevokedGrantCannotPublishShare(t *testing.T) {
 // Under a fleet lock the orchestrator that shared the events answers for a read
 // by another worker. Every share counts for itself.
 func TestSharedEventReadHonoursFleetLock(t *testing.T) {
+	t.Parallel()
 	f := newFleetVaultFixture(t, true)
 	source, reader := f.second, f.first
 	for _, typ := range []string{"vpn.down", "disk.full", "host.up"} {
@@ -475,6 +482,7 @@ func TestSharedEventReadHonoursFleetLock(t *testing.T) {
 // A read is decided after it has seen the log: a decision from its admission does
 // not cover events that were stored once the allowance had been withdrawn.
 func TestFirstSharedReadDecidesAfterSnapshot(t *testing.T) {
+	t.Parallel()
 	f := newFleetVaultFixture(t, true)
 	source, reader := f.second, f.first
 	f.allow([]*Node{source, reader})
@@ -514,6 +522,7 @@ func TestFirstSharedReadDecidesAfterSnapshot(t *testing.T) {
 // A waiting read asks again on every event. When the lock was changed meanwhile
 // it is refused at its end, whether or not something was stored.
 func TestWaitingSharedEventReadHonoursFleetLock(t *testing.T) {
+	t.Parallel()
 	f := newFleetVaultFixture(t, true)
 	source, reader := f.second, f.first
 	f.allow([]*Node{source, reader})
@@ -638,6 +647,7 @@ func lockFleet(t *testing.T, gateway string) *consoleSession {
 // The whole path against the real gateway's decisions: an event is shared, read
 // and acted on by another worker while the fleet is locked.
 func TestSharedEventsInLockedFleet(t *testing.T) {
+	t.Parallel()
 	client, source, consumer := cluster(t, true, nil)
 	ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
 	defer cancel()
@@ -691,6 +701,7 @@ func TestSharedEventsInLockedFleet(t *testing.T) {
 // Naming a reader extends an allowance to it, so one allowance must cover the
 // source and every reader, directly and through a grant.
 func TestEventShareCreationHonoursFleetLock(t *testing.T) {
+	t.Parallel()
 	f := newFleetVaultFixture(t, true)
 	share := model.EventShare{ID: "named", Types: []string{"*"}, Readers: []string{f.second.Identity.ID, f.third.Identity.ID}}
 	create := func(share model.EventShare) error {
@@ -810,6 +821,7 @@ func TestEventReadIsObservational(t *testing.T) {
 }
 
 func TestEventStateSurvivesNodeRestart(t *testing.T) {
+	t.Parallel()
 	n := localNode(t, nil)
 	first, err := n.emitEvent(t.Context(), "vpn.down", nil, "", "monitor:vpn", 1)
 	if err != nil {
@@ -848,6 +860,7 @@ func TestEventStateSurvivesNodeRestart(t *testing.T) {
 }
 
 func TestEmitAnnouncesOnlyStoredEvents(t *testing.T) {
+	t.Parallel()
 	n := localNode(t, nil)
 	if _, err := n.emitEvent(t.Context(), "before", nil, "", "api", 0); err != nil {
 		t.Fatal("emit without an announcer", err)
@@ -885,6 +898,7 @@ func TestEmitAnnouncesOnlyStoredEvents(t *testing.T) {
 }
 
 func TestEventShareLimitsAndPersistenceFailure(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "events", "shares.json")
 	s := openEventShares(path)
 	now := time.Now()
@@ -941,6 +955,7 @@ func TestEventShareLimitsAndPersistenceFailure(t *testing.T) {
 }
 
 func TestUnreadableEventSharesGrantNothing(t *testing.T) {
+	t.Parallel()
 	for name, content := range map[string]string{
 		"syntax":  "{",
 		"invalid": `[{"id":"ok","owner":"o","types":["*"],"fleet":true},{"id":"bad","owner":"o","types":[],"fleet":true}]`,

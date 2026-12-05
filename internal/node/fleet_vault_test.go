@@ -247,6 +247,7 @@ func TestFleetVaultDirectAdmission(t *testing.T) {
 // Status reads, log reads, cancellation, lease release and grant revocation
 // are new requests and need a live allowance. Admitted work continues.
 func TestFleetVaultRevocationGatesReadsAndCancels(t *testing.T) {
+	t.Parallel()
 	f := newFleetVaultFixture(t, true)
 	f.allow([]*Node{f.first, f.second})
 	var lease model.Lease
@@ -301,6 +302,7 @@ func TestFleetVaultRevocationGatesReadsAndCancels(t *testing.T) {
 }
 
 func TestFleetVaultDelegationCoversEveryWorker(t *testing.T) {
+	t.Parallel()
 	f := newFleetVaultFixture(t, true)
 	call := func() error {
 		return f.client.Call(f.ctx, "first", "peers.call", map[string]any{"target": "second", "method": "test.vault", "params": map[string]any{}}, nil)
@@ -355,6 +357,7 @@ func TestFleetVaultDelegationCoversEveryWorker(t *testing.T) {
 // A workflow on first targeting second and third needs one allowance for all
 // three before the coordinator admits it.
 func TestFleetVaultWorkflowScopeIsAllOrNothing(t *testing.T) {
+	t.Parallel()
 	f := newFleetVaultFixture(t, true)
 	workflow := model.TaskSpec{ID: "vault-workflow", Capability: "workflow.run", Args: model.JSON(map[string]any{
 		"steps": []model.WorkflowStep{
@@ -399,6 +402,7 @@ func TestFleetVaultWorkflowScopeIsAllOrNothing(t *testing.T) {
 }
 
 func TestFleetVaultConnectionTestNamesTarget(t *testing.T) {
+	t.Parallel()
 	f := newFleetVaultFixture(t, true)
 	f.allow([]*Node{f.first, f.second})
 	if err := f.client.Call(f.ctx, "first", model.ConnectionTestMethod, map[string]any{"target": "second", "bytes": 1024, "samples": 1}, nil); err != nil {
@@ -415,6 +419,7 @@ func TestFleetVaultConnectionTestNamesTarget(t *testing.T) {
 }
 
 func TestFleetVaultArtifactDeliveryChecksBothWorkers(t *testing.T) {
+	t.Parallel()
 	f := newFleetVaultFixture(t, false)
 	pair := sortedIDs(f.first, f.second)
 	f.allow([]*Node{f.first, f.second})
@@ -455,6 +460,7 @@ func TestFleetVaultArtifactDeliveryChecksBothWorkers(t *testing.T) {
 }
 
 func TestFleetVaultWorkerDiscoveryHasNoIssuer(t *testing.T) {
+	t.Parallel()
 	f := newFleetVaultFixture(t, true)
 	f.allow()
 	var described map[string]any
@@ -473,6 +479,7 @@ func TestFleetVaultWorkerDiscoveryHasNoIssuer(t *testing.T) {
 }
 
 func TestFleetVaultGrantBeforeEnforcementIsRefused(t *testing.T) {
+	t.Parallel()
 	f := newFleetVaultFixture(t, true)
 	spec := model.TaskSpec{ID: "vault-task", Capability: "test.vault", Args: model.JSON(map[string]any{})}
 	var grant model.Delegation
@@ -567,6 +574,7 @@ func (f *fleetVaultFixture) stopThird(t *testing.T) {
 // The named wake target is a participant: an allowance for the sender alone
 // sends no packet, directly or through a task or workflow.
 func TestFleetVaultWakeTargetIsImplicated(t *testing.T) {
+	t.Parallel()
 	f := newFleetVaultFixture(t, true)
 	f.stopThird(t)
 	wake := map[string]string{"target": "third"}
@@ -603,6 +611,7 @@ func TestFleetVaultWakeTargetIsImplicated(t *testing.T) {
 // A target ID resolved at send time outside the admitted set is checked live
 // with the same principal; local API wakes keep their boundary.
 func TestFleetVaultWakeBindsResolvedTarget(t *testing.T) {
+	t.Parallel()
 	f := newFleetVaultFixture(t, true)
 	f.stopThird(t)
 	f.allow([]*Node{f.first, f.second})

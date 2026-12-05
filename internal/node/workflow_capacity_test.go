@@ -116,6 +116,7 @@ func TestWorkflowReadyLookaheadAndCapacityBounds(t *testing.T) {
 }
 
 func TestWorkflowIdleDestinationNotBlockedByQueuedSteps(t *testing.T) {
+	t.Parallel()
 	for _, relay := range []bool{false, true} {
 		t.Run(fmt.Sprintf("relay=%v", relay), func(t *testing.T) {
 			source, worker, consumer := cluster(t, relay, func(i int, cfg *Config) { cfg.MaxOperations = 1 }, transporttest.Loopback())
@@ -294,6 +295,7 @@ func TestWorkflowRefillsBeyondReadyLookahead(t *testing.T) {
 }
 
 func TestWorkflowDeniedCapacityDiscoveryIsAdvisory(t *testing.T) {
+	t.Parallel()
 	source, worker, _ := cluster(t, true, func(i int, cfg *Config) {
 		if i == 1 {
 			cfg.Allow = map[string][]string{"@orchestrator": {"*"}}

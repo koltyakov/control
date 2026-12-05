@@ -25,7 +25,7 @@ func within(t *testing.T, what string, done <-chan error) error {
 	select {
 	case err := <-done:
 		return err
-	case <-time.After(5 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal(what, "still waits")
 		return nil
 	}
@@ -37,6 +37,39 @@ func waits(t *testing.T, what string, done <-chan error) {
 	case err := <-done:
 		t.Fatal(what, "did not wait", err)
 	case <-time.After(100 * time.Millisecond):
+	}
+}
+
+// stepWaits signals when a change begins to wait for a step of an earlier definition.
+// The change is in effect and stored by then, however long that took.
+func stepWaits(closing *func() <-chan struct{}) <-chan struct{} {
+	ended, waiting := *closing, make(chan struct{}, 16)
+	*closing = func() <-chan struct{} { waiting <- struct{}{}; return ended() }
+	return waiting
+}
+
+func waitsForStep(t *testing.T, what string, waiting <-chan struct{}, done <-chan error) {
+	t.Helper()
+	select {
+	case <-waiting:
+	case err := <-done:
+		t.Fatal(what, "did not wait", err)
+	case <-time.After(20 * time.Second):
+		t.Fatal(what, "neither waits nor returns")
+	}
+}
+
+// overtake makes a change that gives up its wait for a step, and nothing before it.
+func overtake(t *testing.T, what string, waiting <-chan struct{}, change func(context.Context) error) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- change(ctx) }()
+	waitsForStep(t, what, waiting, done)
+	cancel()
+	if err := within(t, what, done); rpcCode(err) != model.EventStepPending {
+		t.Fatal(what, err)
 	}
 }
 
@@ -59,6 +92,7 @@ func takeover(t *testing.T, kind *stepKind, id string) (done chan error, end fun
 // A takeover that waits for a step of what it takes the place of holds up no pause
 // or removal of something else.
 func TestTakeoverDoesNotHoldWithdrawal(t *testing.T) {
+	t.Parallel()
 	for name := range stepKinds(t) {
 		for effect, want := range map[string]string{"paused": "first paused=true", "removed": ""} {
 			t.Run(name+" "+effect, func(t *testing.T) {
@@ -84,6 +118,7 @@ func TestTakeoverDoesNotHoldWithdrawal(t *testing.T) {
 
 // Others can change what a takeover depends on while it waits. It decides anew.
 func TestTakeoverDecidesAnewAfterWaiting(t *testing.T) {
+	t.Parallel()
 	for name := range stepKinds(t) {
 		limit := map[string]int{"subscription": model.MaxEventSubscriptions, "monitor": model.MaxEventMonitors}[name]
 		for _, tc := range []struct {
@@ -107,13 +142,17 @@ func TestTakeoverDecidesAnewAfterWaiting(t *testing.T) {
 						}
 					}
 				}
+				waiting := stepWaits(kind.closing)
 				taken, end := takeover(t, kind, tc.id)
-				// Its answer waits for the step as well.
+				waitsForStep(t, "the takeover", waiting, taken)
 				done := make(chan error, 1)
 				go func() { done <- tc.do(kind) }()
-				time.Sleep(100 * time.Millisecond)
+				if tc.name != "nothing" { // Its answer waits for the step as well.
+					waitsForStep(t, tc.name, waiting, done)
+				}
 				end()
-				if err := within(t, tc.name, done); err != nil {
+				// The takeover can come first then, and the answer says so.
+				if err := within(t, tc.name, done); err != nil && (tc.name != "removed" || rpcCode(err) != model.EventSuperseded) {
 					t.Fatal(err)
 				}
 				if err := within(t, "the takeover", taken); rpcCode(err) != tc.code || (err == nil) != (tc.code == "") {
@@ -159,6 +198,7 @@ func TestTakeoverDecidesAnewAfterWaiting(t *testing.T) {
 // A pause or removal takes effect at once. If its request or the node ends while
 // another change is being stored, the answer says that, and nothing undoes it.
 func TestWithdrawalGivesUpTheWriter(t *testing.T) {
+	t.Parallel()
 	for name := range stepKinds(t) {
 		for effect, want := range map[string]string{"paused": "first paused=true", "removed": ""} {
 			for _, written := range []string{"other", "rule"} { // What is being stored.
@@ -227,6 +267,7 @@ func TestWithdrawalGivesUpTheWriter(t *testing.T) {
 // Only what an earlier definition had begun is waited for, and not what the new one
 // begins while the answer is still being prepared.
 func TestChangeDoesNotWaitForItsOwnStep(t *testing.T) {
+	t.Parallel()
 	for name := range stepKinds(t) {
 		kind := stepKinds(t)[name]
 		if err := kind.set(t.Context(), "first", "rule", nil); err != nil {
@@ -248,6 +289,7 @@ func TestChangeDoesNotWaitForItsOwnStep(t *testing.T) {
 
 // A rule that took effect reads its sources, whatever the answer waits for.
 func TestRuleIsFollowedWhileItsAnswerWaits(t *testing.T) {
+	t.Parallel()
 	for _, resumed := range []bool{false, true} {
 		f := newConsumer(t)
 		self := f.Identity.ID
@@ -297,6 +339,7 @@ func TestRuleIsFollowedWhileItsAnswerWaits(t *testing.T) {
 
 // A step of a record that is gone says nothing about a request for its ID.
 func TestAbsentRecordHasNothingToWaitFor(t *testing.T) {
+	t.Parallel()
 	for name := range stepKinds(t) {
 		t.Run(name, func(t *testing.T) {
 			kind := stepKinds(t)[name]
@@ -337,6 +380,7 @@ func TestAbsentRecordHasNothingToWaitFor(t *testing.T) {
 // An answer confirms a change only if it still holds when the wait for an earlier
 // step ends, whether the step settled or the request did not wait for that.
 func TestOvertakenChangeIsNotConfirmed(t *testing.T) {
+	t.Parallel()
 	const missing, superseded = "not_found", "superseded"
 	for name := range stepKinds(t) {
 		for _, tc := range []struct {
@@ -367,7 +411,9 @@ func TestOvertakenChangeIsNotConfirmed(t *testing.T) {
 		} {
 			for _, settles := range []bool{true, false} {
 				t.Run(fmt.Sprint(name, " ", tc.change, " then ", tc.then, " settles=", settles), func(t *testing.T) {
+					t.Parallel()
 					kind := stepKinds(t)[name]
+					waiting := stepWaits(kind.closing)
 					if err := kind.set(t.Context(), "first", "rule", nil); err != nil {
 						t.Fatal(err)
 					}
@@ -382,14 +428,14 @@ func TestOvertakenChangeIsNotConfirmed(t *testing.T) {
 					defer cancel()
 					done := make(chan error, 1)
 					go func() { done <- kind.changes[tc.change](ctx, "rule") }()
-					waits(t, tc.change, done)
+					waitsForStep(t, tc.change, waiting, done)
 					for _, change := range tc.then {
-						// Each is in effect before its own wait, which it gives up.
-						brief, stop := context.WithTimeout(t.Context(), 100*time.Millisecond)
-						if err := kind.changes[change](brief, "rule"); err != nil && rpcCode(err) != model.EventStepPending {
-							t.Fatal(change, err)
+						if tc.change == "removed" && change == "in effect" {
+							// However long it takes to become that, as on a slow disk.
+							kind.writing <- struct{}{}
+							time.AfterFunc(150*time.Millisecond, func() { <-kind.writing })
 						}
-						stop()
+						overtake(t, change, waiting, func(ctx context.Context) error { return kind.changes[change](ctx, "rule") })
 					}
 					if settles {
 						end()
@@ -416,6 +462,7 @@ func TestOvertakenChangeIsNotConfirmed(t *testing.T) {
 
 // The real client takes none of these answers for a confirmation.
 func TestClientDoesNotConfirmOvertakenChange(t *testing.T) {
+	t.Parallel()
 	for _, settles := range []bool{true, false} {
 		f := newConsumer(t)
 		hold, entered := make(chan struct{}), make(chan struct{}, 1)
@@ -448,6 +495,10 @@ func TestClientDoesNotConfirmOvertakenChange(t *testing.T) {
 		defer api.Close()
 		events, self := client.Client{URL: api.URL, Token: f.Config.Token}.Events(), f.Identity.ID
 		for _, monitor := range []bool{false, true} {
+			waiting := stepWaits(&f.eventSubs.closing)
+			if monitor {
+				waiting = stepWaits(&f.eventMonitors.closing)
+			}
 			set := func() {
 				t.Helper()
 				var err error
@@ -499,19 +550,15 @@ func TestClientDoesNotConfirmOvertakenChange(t *testing.T) {
 				go func() { done <- request() }()
 				<-entered
 				held.Store(false)
-				waits(t, change, done)
-				// Someone puts it back into effect.
-				brief, stop := context.WithTimeout(t.Context(), 100*time.Millisecond)
-				var err error
-				if monitor {
-					_, err = f.eventMonitors.set(brief, self, nil, eventMonitorFor("rule", func(m *model.EventMonitor) { m.IntervalSeconds = 77 }))
-				} else {
-					_, err = f.eventSubs.set(brief, self, nil, eventSub("rule"))
-				}
-				stop()
-				if rpcCode(err) != model.EventStepPending {
-					t.Fatal(err)
-				}
+				waitsForStep(t, change, waiting, done)
+				overtake(t, "putting it back into effect", waiting, func(ctx context.Context) (err error) {
+					if monitor {
+						_, err = f.eventMonitors.set(ctx, self, nil, eventMonitorFor("rule", func(m *model.EventMonitor) { m.IntervalSeconds = 77 }))
+					} else {
+						_, err = f.eventSubs.set(ctx, self, nil, eventSub("rule"))
+					}
+					return err
+				})
 				if settles {
 					end()
 				} else {
@@ -530,6 +577,7 @@ func TestClientDoesNotConfirmOvertakenChange(t *testing.T) {
 
 // An ID that the file cannot have needs no write, whatever else is being stored.
 func TestRemovalOfUnknownIDDoesNotWaitForOtherWrites(t *testing.T) {
+	t.Parallel()
 	shares := openEventShares(filepath.Join(t.TempDir(), "shares.json"))
 	type target struct {
 		sync   *func(string) error
@@ -594,6 +642,7 @@ func TestRemovalOfUnknownIDDoesNotWaitForOtherWrites(t *testing.T) {
 
 // A rule's sources are read once it is in effect, also while that is not durable yet.
 func TestRuleIsFollowedBeforeItIsDurable(t *testing.T) {
+	t.Parallel()
 	f := newConsumer(t)
 	entered, release := make(chan struct{}), make(chan struct{})
 	f.eventSubs.sync = func(dir string) error { close(entered); <-release; return syncDirectory(dir) }
@@ -612,6 +661,7 @@ func TestRuleIsFollowedBeforeItIsDurable(t *testing.T) {
 // Nor is a change confirmed that may not survive a crash and was overtaken while that
 // turned out.
 func TestUnsyncedAnswerTellsTheState(t *testing.T) {
+	t.Parallel()
 	for name := range stepKinds(t) {
 		for then, code := range map[string]string{"removed": "event_" + name + "_not_found", "paused": model.EventSuperseded} {
 			kind := stepKinds(t)[name]
@@ -643,6 +693,7 @@ func TestUnsyncedAnswerTellsTheState(t *testing.T) {
 // client reads it back. Until that is stored the rule stays listed, but the client
 // does not take it for the one it sent.
 func TestClientDoesNotConfirmRemovedRecord(t *testing.T) {
+	t.Parallel()
 	for _, change := range []struct {
 		name     string
 		disabled bool

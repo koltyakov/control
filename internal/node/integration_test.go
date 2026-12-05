@@ -195,6 +195,7 @@ func TestThreeNodeExecutionAndDelivery(t *testing.T) {
 }
 
 func TestFallbackCancellationAndOwnership(t *testing.T) {
+	t.Parallel()
 	source, worker, consumer := cluster(t, false, func(i int, cfg *Config) {
 		if i == 1 {
 			cfg.RelayOnly = true
@@ -221,6 +222,7 @@ func TestFallbackCancellationAndOwnership(t *testing.T) {
 }
 
 func TestArtifactResumeGrantAndFilesystemBoundary(t *testing.T) {
+	t.Parallel()
 	source, worker, consumer := cluster(t, true, func(i int, cfg *Config) {
 		if i == 0 {
 			cfg.Allow = map[string][]string{}
@@ -285,6 +287,7 @@ func TestArtifactResumeGrantAndFilesystemBoundary(t *testing.T) {
 }
 
 func TestProvidersHTTPAndTCP(t *testing.T) {
+	t.Parallel()
 	providerCmd, agentCmd := executable(t, "provider"), executable(t, "agent")
 	source, _, _ := cluster(t, true, func(i int, cfg *Config) {
 		if i == 1 {
@@ -346,6 +349,7 @@ func TestProvidersHTTPAndTCP(t *testing.T) {
 }
 
 func TestMCPProxyAndDurableRestart(t *testing.T) {
+	t.Parallel()
 	server := mcp.NewServer(&mcp.Implementation{Name: "fixture", Version: "1"}, nil)
 	mcp.AddTool(server, &mcp.Tool{Name: "echo", Description: "Echo a value"}, func(ctx context.Context, req *mcp.CallToolRequest, args struct {
 		Value string `json:"value"`

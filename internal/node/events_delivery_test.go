@@ -17,6 +17,7 @@ import (
 // TestEventActionProcess is the command event tests run: it prints what an
 // exec.run action receives.
 func TestEventActionProcess(t *testing.T) {
+	t.Parallel()
 	if os.Getenv("CONTROL_TEST_EVENT_ACTION") == "" {
 		return
 	}
@@ -64,6 +65,7 @@ func eventOutput(t *testing.T, result json.RawMessage) (eventActionOutput, event
 // Whatever an event contains, it reaches exec.run only on stdin and in fixed
 // variables, and reading it again builds the same task.
 func TestEventDeliveryToCommand(t *testing.T) {
+	t.Parallel()
 	n := localNode(t, nil)
 	setTestSecret(t, n, "domain.admin.password", "private-token")
 	args := eventExecArgs(t)
@@ -121,6 +123,7 @@ func TestEventDeliveryToCommand(t *testing.T) {
 }
 
 func TestEventDeliveryToHTTP(t *testing.T) {
+	t.Parallel()
 	event := model.Event{Seq: 1, ID: "evt", Type: "vpn.down", Time: time.Now(), Source: eventTestSource, Data: json.RawMessage(`{"url":"http://evil"}`), Origin: "api"}
 	for _, tc := range []struct{ args, want string }{
 		{`{"url":"http://x"}`, `{"body":"EVENT","headers":{"Content-Type":"application/json"},"method":"POST","url":"http://x"}`},
@@ -158,6 +161,7 @@ func TestEventDeliveryToHTTP(t *testing.T) {
 }
 
 func TestEventSubscriptionRefusals(t *testing.T) {
+	t.Parallel()
 	n := localNode(t, nil)
 	subscribe := func(capability, args string) error {
 		sub := eventSub("x", func(s *model.EventSubscription) {

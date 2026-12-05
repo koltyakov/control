@@ -15,6 +15,7 @@ import (
 )
 
 func TestCaseFoldedTaskIDsKeepOwnersAndRecoverySeparate(t *testing.T) {
+	t.Parallel()
 	n := localNode(t, func(cfg *Config) { cfg.TaskRetentionHours = 1 })
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
@@ -96,6 +97,7 @@ func TestCaseFoldedTaskIDsKeepOwnersAndRecoverySeparate(t *testing.T) {
 }
 
 func TestCaseFoldedTaskIDsCoverPendingAcceptance(t *testing.T) {
+	t.Parallel()
 	n := localNode(t, nil)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
@@ -218,6 +220,7 @@ func TestStartupRejectsCaseFoldedTaskHistoryWithoutChangingFiles(t *testing.T) {
 }
 
 func TestCaseFoldedTaskIDsExpireWithCompletedTombstones(t *testing.T) {
+	t.Parallel()
 	n := localNode(t, nil)
 	cfg := n.Config
 	if err := n.Close(); err != nil {

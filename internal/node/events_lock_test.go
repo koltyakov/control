@@ -87,6 +87,10 @@ func TestStandingMemory(t *testing.T) {
 		}
 	}
 	memory.age(standingFresh, standingFresh)
+	// A clock can be too coarse to tell which of these was the first.
+	oldest := string(model.JSON([]string{"0"}))
+	at := memory.allowed[oldest]
+	memory.allowed[oldest] = standingAllowance{awake: at.awake.Add(-time.Second), wall: at.wall.Add(-time.Second)}
 	if err := admit("7"); err != nil || len(memory.allowed) != model.MaxEventSubscriptionSources {
 		t.Fatal("refreshed", len(memory.allowed), err)
 	}

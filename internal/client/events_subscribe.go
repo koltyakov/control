@@ -75,6 +75,7 @@ const (
 	eventSeenPrepared  = "before the subscription was sent"
 	eventSeenAnswered  = "when the node answered"
 	eventSeenAfterward = "after the subscription was changed"
+	eventSeenRefused   = "after the subscription was refused"
 )
 
 // EventShareReport is what is known about one share on a source node.
@@ -190,8 +191,9 @@ type managedShare struct {
 	found    *model.EventShare // As last read or written; nil when absent.
 	version  recordVersion     // Of found. Usable only without readErr.
 	readErr  error
-	created  bool // By this call.
-	effect   bool // Something this call did to it remains.
+	former   *model.EventShare // What this call widened.
+	created  bool              // By this call.
+	effect   bool              // Something this call did to it remains.
 }
 
 // openShare reads the current share. A failure is kept for the step that needs
@@ -329,11 +331,38 @@ func (s *managedShare) prepare(ctx context.Context, want model.EventShare) error
 	if s.found == nil {
 		return s.write(ctx, want, EventShareCreated, eventSeenPrepared)
 	}
-	union, state := unionShare(*s.found, want), EventShareWidened
-	if sameShareGrant(union, *s.found) {
-		state = EventShareRewritten
+	union, former := unionShare(*s.found, want), s.found
+	if sameShareGrant(union, *former) {
+		return s.write(ctx, union, EventShareRewritten, eventSeenPrepared)
 	}
-	return s.write(ctx, union, state, eventSeenPrepared)
+	err := s.write(ctx, union, EventShareWidened, eventSeenPrepared)
+	if err == nil {
+		s.former = former
+	}
+	return err
+}
+
+// restore takes back what prepare did for a definition that the node refused. One
+// expiry holds for all types of a share, so a widened one can let the node read the
+// new types for longer than the refused definition asked for. Like remove, it
+// returns only a conflict or a reply that confirms nothing.
+func (s *managedShare) restore(ctx context.Context) error {
+	switch {
+	case s == nil || s.former == nil && !s.created:
+		return nil
+	case s.created || s.former.Expired(time.Now()):
+		return s.remove(ctx) // It granted nothing before.
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), eventShareTimeout)
+	defer cancel()
+	err := s.write(ctx, *s.former, EventShareRewritten, eventSeenRefused)
+	if err != nil {
+		s.report.Detail = fmt.Sprintf("it may keep the types and the expiry added here, because it was not restored: %v; check it, and repeat the intended subscription to narrow it", err)
+	}
+	if eventConflict(err) || eventReplyUnconfirmed(err) {
+		return err
+	}
+	return nil
 }
 
 // settle reduces the share to want once the subscription needs no more. It
@@ -363,7 +392,7 @@ func (s *managedShare) left(reason string) {
 	case s.created:
 		s.report.Detail = fmt.Sprintf("left in place, %s; run %s unless the current subscription uses it", reason, s.unshareCommand())
 	case s.report.State == EventShareWidened:
-		s.report.Detail = fmt.Sprintf("it keeps the types added here, %s; repeat the intended subscription to narrow it", reason)
+		s.report.Detail = fmt.Sprintf("it keeps the types and the expiry added here, %s; repeat the intended subscription to narrow it", reason)
 	}
 }
 
@@ -526,13 +555,10 @@ func (e Events) Subscribe(ctx context.Context, q EventSubscribeRequest) (EventSu
 			f.report.State = EventRuleUnknown
 			return f.fail(err, "the subscription may have been stored. No share was taken back; list the node's subscriptions and these shares before deciding what to keep")
 		}
-		if share != nil && share.created {
-			// This was the last step. Whatever else goes wrong is in the share's report.
-			if cleanup := share.remove(ctx); eventReplyUnconfirmed(cleanup) {
-				return f.fail(cleanup, fmt.Sprintf("the subscription was not accepted (%v), and its share is not known to be removed", err))
-			}
+		// This is the last step. Whatever else goes wrong is in the share's report.
+		if cleanup := share.restore(ctx); eventReplyUnconfirmed(cleanup) {
+			return f.fail(cleanup, fmt.Sprintf("the subscription was not accepted (%v), and its share is not known to be as it was before", err))
 		}
-		share.left("although the subscription was refused")
 		return f.fail(err, "the subscription was not accepted")
 	}
 	f.report.State, f.report.Observed, f.report.Subscription = done, eventSeenAnswered, &stored

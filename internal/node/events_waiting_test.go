@@ -103,6 +103,7 @@ func TestWaitingRuleDelaysNoOther(t *testing.T) {
 // More events than one read returns lie between a waiting rule and the others.
 // When its decision arrives it runs all of them in order.
 func TestWaitingRuleFarBehind(t *testing.T) {
+	t.Parallel()
 	f := newWaitingFixture(t)
 	f.emit(t, 1)
 	eventually(t, f.ctx, func() bool { return f.state(t, "account").LastError != "" })
@@ -163,6 +164,7 @@ func TestWaitingRuleAndHangingGateway(t *testing.T) {
 // What this node refuses to every rule keeps events waiting as long as it lasts,
 // without reading the source all the time.
 func TestRulesContinueAfterLease(t *testing.T) {
+	t.Parallel()
 	f := newWaitingFixture(t)
 	f.decide(model.FleetVaultDecision{Allowed: true}, nil)
 	value, err := f.leaseMethod("owner", "leases.acquire", model.JSON(map[string]int{"ttlSeconds": 600}))
@@ -187,6 +189,7 @@ func TestRulesContinueAfterLease(t *testing.T) {
 
 // The backoff is the rule's own. It ends with the wait or with the definition.
 func TestWaitingRuleBackoff(t *testing.T) {
+	t.Parallel()
 	f := newConsumer(t)
 	f.subscribeLocked(t, eventSub("vpn"))
 	f.pull(t)
@@ -229,6 +232,7 @@ func TestWaitingRuleBackoff(t *testing.T) {
 // A rule that catches up from far behind takes turns with those at the end of the
 // log, within the bounds of one pull.
 func TestCatchingUpRuleTakesTurns(t *testing.T) {
+	t.Parallel()
 	f := newConsumer(t)
 	f.log.appendFile = func(string, []byte) error { return nil }
 	f.subscribeLocked(t, eventSub("behind", func(s *model.EventSubscription) { s.MaxPerHour = 1 }))
@@ -285,6 +289,7 @@ func TestCatchingUpRuleTakesTurns(t *testing.T) {
 // Rules at two positions find out about one restart of the source's log, which
 // must not look like two.
 func TestLogRestartWithWaitingRule(t *testing.T) {
+	t.Parallel()
 	f := newConsumer(t)
 	f.subscribeLocked(t, eventSub("account"))
 	f.subscribe(t, f.Identity.ID, eventSub("local"))
@@ -312,6 +317,7 @@ func TestLogRestartWithWaitingRule(t *testing.T) {
 // A log that was restored to an older copy can still have the position at which a
 // read begins. That read is not for a rule that was further.
 func TestRestoredLogWithRulesAtTwoPositions(t *testing.T) {
+	t.Parallel()
 	f := newConsumer(t)
 	f.subscribeLocked(t, eventSub("behind", func(s *model.EventSubscription) { s.MaxPerHour = 1 }))
 	f.subscribe(t, f.Identity.ID, eventSub("ahead", func(s *model.EventSubscription) { s.Types = []string{"none"} }))
@@ -349,7 +355,7 @@ func TestRestoredLogWithRulesAtTwoPositions(t *testing.T) {
 	f.subscribe(t, f.Identity.ID, eventSub("ahead", func(s *model.EventSubscription) { s.Types = []string{"disk.*"} }))
 	f.fleetVault.check = check
 	s := f.eventSubs
-	progress := &pullProgress{started: time.Now(), forced: true, pages: 1, lock: standingPull{answers: map[*standingMemory]standingAnswer{}, late: &f.eventEngine.late}}
+	progress := &pullProgress{forced: true, pages: 1, lock: standingPull{answers: map[*standingMemory]standingAnswer{}, late: &f.eventEngine.late}}
 	s.mu.Lock()
 	behind := s.records["behind"].state.Sources[eventTestSource]
 	behind.Used = time.Time{}
@@ -384,6 +390,7 @@ func TestRestoredLogWithRulesAtTwoPositions(t *testing.T) {
 // An event that waited until it was too old counts as expired, once, although its
 // source does not send it any more.
 func TestWaitingEventExpiresOnce(t *testing.T) {
+	t.Parallel()
 	f := newConsumer(t)
 	f.subscribe(t, "owner", eventSub("vpn", func(s *model.EventSubscription) { s.MaxAgeSeconds = 60 }))
 	f.pull(t)
@@ -423,6 +430,7 @@ func TestWaitingEventExpiresOnce(t *testing.T) {
 // While positions cannot be stored nothing else is read, so that what exists only
 // in memory stays as it is.
 func TestUnstoredPositionsHoldBackEvents(t *testing.T) {
+	t.Parallel()
 	f := newConsumer(t)
 	f.subscribe(t, "owner", eventSub("vpn", func(s *model.EventSubscription) { s.MaxPerHour = 1000 }))
 	f.pull(t)
@@ -489,6 +497,7 @@ func TestLateStorageErrorIsFinal(t *testing.T) {
 // Another owner takes over an expired rule the way a client does: with the
 // revision that the listing shows.
 func TestReclaimExpiredSubscriptionByRevision(t *testing.T) {
+	t.Parallel()
 	f := newConsumer(t)
 	expires := f.now.Add(time.Hour).UTC()
 	first := f.subscribe(t, "owner", eventSub("vpn", expiring(expires)))

@@ -64,6 +64,7 @@ func TestRecentTaskIndexBoundsMetadataAndMergesOperations(t *testing.T) {
 }
 
 func TestRecentTaskIndexLoadsInterruptedTasksAndRefillsAfterPrune(t *testing.T) {
+	t.Parallel()
 	n := localNode(t, func(cfg *Config) { cfg.TaskRetentionHours = 1; cfg.MaxRetainedTasks = -1 })
 	now := time.Now().UTC()
 	// The newest 64 are old enough to prune. One older task is protected by
@@ -99,6 +100,7 @@ func TestRecentTaskIndexLoadsInterruptedTasksAndRefillsAfterPrune(t *testing.T) 
 }
 
 func TestRecentTaskPublicationConcurrentWithSnapshots(t *testing.T) {
+	t.Parallel()
 	n := localNode(t, nil)
 	now := time.Now().UTC()
 	n.mu.Lock()

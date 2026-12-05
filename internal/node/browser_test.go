@@ -29,6 +29,13 @@ func TestMain(m *testing.M) {
 		browserFixture(mode)
 		os.Exit(0)
 	}
+	// Many tests start this executable as a command. With the race detector, each of
+	// them would sleep for a second when it exits.
+	if options := os.Getenv("GORACE"); !strings.Contains(options, "atexit_sleep_ms") {
+		if err := os.Setenv("GORACE", strings.TrimSpace(options+" atexit_sleep_ms=0")); err != nil {
+			panic(err)
+		}
+	}
 	os.Exit(m.Run())
 }
 

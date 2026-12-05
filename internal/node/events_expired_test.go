@@ -94,6 +94,7 @@ func reclaimKinds(t *testing.T) map[string]*reclaimKind {
 
 // An expired record stays as it is until what takes its place is published.
 func TestFailedTakeoverKeepsExpiredRecord(t *testing.T) {
+	t.Parallel()
 	same := func(a, b []json.RawMessage) bool {
 		return slices.EqualFunc(a, b, func(a, b json.RawMessage) bool { return string(a) == string(b) })
 	}
@@ -190,6 +191,7 @@ func TestFailedTakeoverKeepsExpiredRecord(t *testing.T) {
 
 // The place of an expired record can be taken by another ID when there is no other.
 func TestFailedWriteAtLimitKeepsExpiredRecord(t *testing.T) {
+	t.Parallel()
 	for name, kind := range reclaimKinds(t) {
 		t.Run(name, func(t *testing.T) {
 			limit := map[string]int{"subscription": model.MaxEventSubscriptions, "monitor": model.MaxEventMonitors}[name]
@@ -224,6 +226,7 @@ func TestFailedWriteAtLimitKeepsExpiredRecord(t *testing.T) {
 // written. The expired one is then in effect once more until that is published, and
 // what it begins has settled when the request returns.
 func TestTakeoverWaitsForStepBegunDuringWrite(t *testing.T) {
+	t.Parallel()
 	for name, kind := range reclaimKinds(t) {
 		t.Run(name, func(t *testing.T) {
 			expires := time.Now().UTC().Add(time.Hour)
@@ -270,6 +273,7 @@ func TestTakeoverWaitsForStepBegunDuringWrite(t *testing.T) {
 // A takeover waits for what it replaced, also if that may not survive a crash. When
 // nothing was replaced, there is nothing to wait for.
 func TestFailedTakeoverDoesNotWaitForStep(t *testing.T) {
+	t.Parallel()
 	failure := errors.New("disk full")
 	for _, tc := range []struct {
 		name    string
@@ -348,6 +352,7 @@ func TestFailedTakeoverDoesNotWaitForStep(t *testing.T) {
 
 // Only as many expired subscriptions make way as a new one needs places.
 func TestSubscriptionTakesOnlyThePlaceItNeeds(t *testing.T) {
+	t.Parallel()
 	s := openEventSubscriptions(t.TempDir(), strings.Repeat("f", 64))
 	now := time.Now().UTC()
 	s.now = func() time.Time { return now }
@@ -396,6 +401,7 @@ func TestSubscriptionTakesOnlyThePlaceItNeeds(t *testing.T) {
 // What an expired rule did, and what an expired monitor observed, survives a failed
 // takeover, the next write of everything else and a restart.
 func TestFailedTakeoverKeepsState(t *testing.T) {
+	t.Parallel()
 	fail := func(rename *func(from, to string) error, takeOver func() error) {
 		t.Helper()
 		original := *rename
@@ -504,6 +510,7 @@ func briefSub(s *model.EventSubscription) { s.MaxAgeSeconds = 60 }
 // The source does not send an event any more that became too old while its rule
 // waited, but it sends later ones. The event still counts as expired, once.
 func TestWaitingEventExpiresBeforeLaterOnes(t *testing.T) {
+	t.Parallel()
 	end := func(f *consumerFixture) string {
 		epoch, head := f.log.position()
 		return fmt.Sprintf("%s:%d", epoch, head)
@@ -665,6 +672,7 @@ func TestWaitingEventExpiresBeforeLaterOnes(t *testing.T) {
 
 // A wait belongs to one rule and one source.
 func TestWaitingEventExpiresForItsRuleAndSource(t *testing.T) {
+	t.Parallel()
 	f := newConsumer(t)
 	other := strings.Repeat("6", 64)
 	otherLog := openEventLog(filepath.Join(t.TempDir(), "log.jsonl"), other)
@@ -717,6 +725,7 @@ func TestWaitingEventExpiresForItsRuleAndSource(t *testing.T) {
 // A page that is also for a rule with more events can end before the event that
 // another rule waits with. That wait, and what was decided before it, stay.
 func TestPageEndsBeforeWaitingEvent(t *testing.T) {
+	t.Parallel()
 	f := newConsumer(t)
 	f.subscribe(t, "owner", eventSub("vpn", briefSub))
 	ahead := func(types string) {
@@ -758,6 +767,7 @@ func TestPageEndsBeforeWaitingEvent(t *testing.T) {
 // The same when the event becomes too old between the two pages, so that the second
 // does not have it.
 func TestWaitingEventExpiresBetweenPages(t *testing.T) {
+	t.Parallel()
 	f := newConsumer(t)
 	f.subscribe(t, "owner", eventSub("vpn", briefSub))
 	f.subscribe(t, "owner", eventSub("ahead", briefSub, func(s *model.EventSubscription) { s.Types = []string{"none"} }))
@@ -794,6 +804,7 @@ func TestWaitingEventExpiresBetweenPages(t *testing.T) {
 // A restored log can end before an event that a rule waits with. The rule does not
 // wait for it any longer, and looks at what gets its number.
 func TestRestoredLogWithoutWaitingEvent(t *testing.T) {
+	t.Parallel()
 	f := newConsumer(t)
 	f.subscribe(t, "owner", eventSub("vpn", briefSub))
 	f.pull(t)
@@ -821,6 +832,7 @@ func TestRestoredLogWithoutWaitingEvent(t *testing.T) {
 // The log can have got new events since it was restored, before the rule reads it
 // again. They have the numbers of events that were decided or waited before.
 func TestRestoredLogWithFreshEvents(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		elapse  time.Duration

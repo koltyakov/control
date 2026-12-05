@@ -65,6 +65,7 @@ func (f *consumerFixture) at(t *testing.T, id string) string {
 // A restored log can have grown to exactly the event a rule waits with. The event
 // that is there now is another one.
 func TestRestoredLogReplacesWaitingEvent(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		elapse  time.Duration
@@ -108,6 +109,7 @@ func TestRestoredLogReplacesWaitingEvent(t *testing.T) {
 
 // The log can go back to an event that was decided. It is still the same one.
 func TestRestoredLogKeepsDecisions(t *testing.T) {
+	t.Parallel()
 	t.Run("unfinished page", func(t *testing.T) {
 		f := newConsumer(t)
 		f.emit(t, "vpn.down", "") // Before the rule, and recent enough to be sent.
@@ -171,6 +173,7 @@ func (f *consumerFixture) shown(visible func(seq uint64) bool) {
 
 // An earlier event can appear while a later one waits, when the source shares more.
 func TestEarlierEventAppearsWhileWaiting(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		last func(*testing.T, *consumerFixture, func())
@@ -216,6 +219,7 @@ func TestEarlierEventAppearsWhileWaiting(t *testing.T) {
 // A source that shows ever earlier events makes a rule remember only so many. The
 // oldest that it only accounts for ends then.
 func TestWaitingEventsAreBounded(t *testing.T) {
+	t.Parallel()
 	const events = maxWaitingEvents + 3
 	f := newConsumer(t)
 	f.subscribe(t, "owner", eventSub("vpn", briefSub))
@@ -258,6 +262,7 @@ func TestWaitingEventsAreBounded(t *testing.T) {
 // The state file holds what is known about unfinished pages within its limit, and
 // one without that still loads.
 func TestEventStateFileLimits(t *testing.T) {
+	t.Parallel()
 	long := func(prefix string, i int) string { return fmt.Sprintf("%s%0*d", prefix, 64-len(prefix), i) }
 	states, now := map[string]storedEventState{}, time.Now()
 	for i := range model.MaxEventSubscriptions {
@@ -343,6 +348,7 @@ func TestEventStateFileLimits(t *testing.T) {
 // A wait without its time would end at once, and a decision without an outcome would
 // hide its event. Only these are dropped, and their events are decided again.
 func TestIncompleteEventStateIsDropped(t *testing.T) {
+	t.Parallel()
 	f := newConsumer(t)
 	f.subscribe(t, "owner", eventSub("vpn", func(s *model.EventSubscription) { s.CooldownSeconds = 3600 }))
 	f.subscribe(t, "owner", eventSub("other"))
@@ -405,6 +411,7 @@ func TestIncompleteEventStateIsDropped(t *testing.T) {
 // A source with an event that waits keeps its place. Without another one, a new
 // source stays out until a wait ends.
 func TestWaitingSourceIsNotEvicted(t *testing.T) {
+	t.Parallel()
 	f := newConsumer(t)
 	f.subscribe(t, "owner", eventSub("all", briefSub, func(s *model.EventSubscription) { s.Source = model.EventSourceAny }))
 	f.emit(t, "vpn.down", "")
@@ -459,6 +466,7 @@ func TestWaitingSourceIsNotEvicted(t *testing.T) {
 // A rule for every source goes on with its unfinished events after it was paused or
 // replaced, without another hint.
 func TestRuleForEverySourceGoesOnWithWaits(t *testing.T) {
+	t.Parallel()
 	for _, replaced := range []bool{false, true} {
 		f := newConsumer(t)
 		all := func(s *model.EventSubscription) { s.Source = model.EventSourceAny }
@@ -491,6 +499,7 @@ func TestRuleForEverySourceGoesOnWithWaits(t *testing.T) {
 // Counts that were shown stay when a rule is replaced, and the same outcome of the
 // same event is counted once. The new definition still decides for itself.
 func TestReplacedRuleKeepsCounts(t *testing.T) {
+	t.Parallel()
 	f := newConsumer(t)
 	f.subscribe(t, "owner", eventSub("vpn", func(s *model.EventSubscription) { s.MaxPerHour, s.Types = 1, []string{"*"} }))
 	for range 3 {

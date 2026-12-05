@@ -125,6 +125,7 @@ func TestDesktopCLIFullCommandSurface(t *testing.T) {
 }
 
 func TestDesktopCLIFailuresAndText(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"native-failure", "exit-failure", "batch-failure", "batch-success", "array", "help", "text-failure", "oversized", "binary", "sleep"} {
 		t.Run(mode, func(t *testing.T) {
 			n := desktopCLINode(t)
@@ -192,6 +193,7 @@ func TestDesktopCLIBatchOutcome(t *testing.T) {
 }
 
 func TestDesktopCLITaskArtifactsAndReconciliation(t *testing.T) {
+	t.Parallel()
 	n := desktopCLINode(t)
 	setTestSecret(t, n, "app.password", desktopCredential)
 	spec := model.TaskSpec{ID: "cli-screenshot", Capability: "desktop.run", Outputs: []string{"screen.png"}, Args: model.JSON(map[string]any{"command": "cli", "args": desktopCLIArgs("screenshot")})}
@@ -216,6 +218,7 @@ func TestDesktopCLITaskArtifactsAndReconciliation(t *testing.T) {
 }
 
 func TestDesktopCLIPeerAuthorizationAndDurability(t *testing.T) {
+	t.Parallel()
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)

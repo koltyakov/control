@@ -871,11 +871,10 @@ var errEventLogRestarted = errors.New("source restarted its event log again befo
 
 // pullProgress is what one pull has done so far.
 type pullProgress struct {
-	started time.Time
-	forced  bool
-	pages   int
-	ends    []string // Positions at which nothing was left to read.
-	lock    standingPull
+	forced bool
+	pages  int
+	ends   []string // Positions at which nothing was left to read.
+	lock   standingPull
 }
 
 // pull reads source until nothing is left for the rules that do not have to wait,
@@ -887,7 +886,7 @@ type pullProgress struct {
 // happen once until this node has caught up; after that the source backs off.
 // Rules at several positions find out about the same restart one by one.
 func (e *eventEngine) pull(ctx context.Context, source string, restarted eventLogState, forced bool) (result eventPull, err error) {
-	progress := &pullProgress{started: time.Now(), forced: forced, lock: standingPull{answers: map[*standingMemory]standingAnswer{}, late: &e.late}}
+	progress := &pullProgress{forced: forced, lock: standingPull{answers: map[*standingMemory]standingAnswer{}, late: &e.late}}
 	defer func() {
 		e.subs.release(source)
 		if ctx.Err() == nil && (err != nil || progress.pages != 0) {
@@ -1001,11 +1000,11 @@ func (e *eventEngine) process(ctx context.Context, page *eventPage, result model
 			}
 		}
 	}
-	name := e.sourceName(page.source)
 	if !e.node.acceptingWork() {
-		return errNotAcceptingWork // Reserved or disabled since the read began.
+		// Reserved or disabled since the read began. No position moves.
+		return cmp.Or(e.subs.commit(ctx, page, model.EventCursor{}, ""), errNotAcceptingWork)
 	}
-	return e.subs.commit(ctx, page, end, name)
+	return e.subs.commit(ctx, page, end, e.sourceName(page.source))
 }
 
 // decide gives one event its outcome for one subscription, or notes why it has to
@@ -1103,6 +1102,7 @@ type eventPage struct {
 	stopped  map[*eventSubscription]bool   // Changed, ended or had to wait within the page.
 	revision uint64
 	progress *pullProgress
+	waited   bool // A reader has to wait with another event than before.
 	// received and sourceNow are one moment by this node's clock and the
 	// source's.
 	received, sourceNow time.Time
@@ -1280,7 +1280,7 @@ func (p eventSourceState) ready(rule string, progress *pullProgress, now time.Ti
 	switch {
 	case !p.waits(rule):
 		return true
-	case !r.since.IsZero() && !r.since.Before(progress.started):
+	case r.pull == progress:
 		return false
 	case progress.forced:
 		return true
@@ -1302,7 +1302,7 @@ func (s *eventSubscriptions) postpone(page *eventPage, rec *eventSubscription, o
 	}
 	position := rec.state.Sources[page.source]
 	now := time.Now()
-	retry := eventRetry{failures: position.retry.failures, renewed: position.retry.renewed, since: now, node: node,
+	retry := eventRetry{failures: position.retry.failures, renewed: position.retry.renewed, since: now, pull: page.progress, node: node,
 		text: printable(fmt.Sprintf("event %s (sequence %d) waits: %s", o.ID, o.Seq, waitReason(err)), maxEventErrorBytes)}
 	switch {
 	case errors.Is(err, errAskAgain) && !retry.renewed:
@@ -1315,6 +1315,7 @@ func (s *eventSubscriptions) postpone(page *eventPage, rec *eventSubscription, o
 	}
 	position.retry = retry
 	o.Happened, _ = page.tooOld(rec, o.Time, s.now())
+	page.waited = page.waited || !slices.ContainsFunc(position.Waiting, o.same)
 	for _, dropped := range position.wait(o) {
 		rec.expireLocked(&position, dropped, s.now())
 	}
@@ -1529,11 +1530,18 @@ func (s *eventSubscriptions) name(ctx context.Context, page *eventPage, name str
 }
 
 // commit moves every reader that followed a page to its end, together with what
-// the page did. An empty name keeps the one stored before. What cannot be stored
-// is left to flush.
+// the page did. An empty name keeps the one stored before. An event that a reader
+// began to wait with is stored even if nobody moves: after a crash nothing else
+// tells a rule for every source to read this one again. With a zero end there is
+// only that to store. What cannot be stored is left to flush.
 func (s *eventSubscriptions) commit(ctx context.Context, page *eventPage, end model.EventCursor, name string) error {
 	c := eventCheckpoint{page, end, name}
-	err := s.saveStates(ctx, func() func(*eventSubscription, *storedEventState) { return s.moveLocked(c) })
+	err := s.saveStates(ctx, func() func(*eventSubscription, *storedEventState) {
+		if move := s.moveLocked(c); move != nil || !page.waited {
+			return move
+		}
+		return keepStates()
+	})
 	if errors.As(err, new(eventStateError)) {
 		s.mu.Lock()
 		s.unstored = append(s.unstored, c)
@@ -1542,20 +1550,22 @@ func (s *eventSubscriptions) commit(ctx context.Context, page *eventPage, end mo
 	return err
 }
 
-// flush stores what commit could not. It succeeds only if the file can be written
-// again, even if nothing is left to change.
+// flush stores what commit could not, and tries whether the file can be written
+// again after any other failure. It succeeds only if it can, even if nothing is left
+// to change.
 func (s *eventSubscriptions) flush(ctx context.Context) error {
 	s.mu.Lock()
-	stored := len(s.unstored) == 0
+	stored := !s.holdsBackLocked()
 	s.mu.Unlock()
 	if stored {
 		return nil
 	}
 	var flushed []eventCheckpoint
 	err := s.saveStates(ctx, func() func(*eventSubscription, *storedEventState) {
-		if flushed = slices.Clone(s.unstored); len(flushed) == 0 {
-			return nil
+		if !s.holdsBackLocked() {
+			return nil // Another pull was faster.
 		}
+		flushed = slices.Clone(s.unstored)
 		var moves []func(*eventSubscription, *storedEventState)
 		for _, c := range flushed {
 			if move := s.moveLocked(c); move != nil {
@@ -1580,6 +1590,9 @@ func (s *eventSubscriptions) flush(ctx context.Context) error {
 // moveLocked returns the change that a finished page makes, or nil. Caller holds
 // mu.
 func (s *eventSubscriptions) moveLocked(c eventCheckpoint) func(*eventSubscription, *storedEventState) {
+	if c.end == (model.EventCursor{}) {
+		return nil
+	}
 	source := c.page.source
 	positions := map[*eventSubscription]eventSourceState{}
 	for _, rec := range c.page.readers {
@@ -1625,7 +1638,7 @@ func (s *eventSubscriptions) consider(page *eventPage, rec *eventSubscription, o
 	defer s.mu.Unlock()
 	position, ok := rec.state.Sources[page.source]
 	// Once a position could not be stored, nothing else is begun for any source.
-	if !ok || len(s.unstored) != 0 || !s.currentLocked(page, rec) {
+	if !ok || s.holdsBackLocked() || !s.currentLocked(page, rec) {
 		page.stopped[rec] = true
 		return nil
 	}

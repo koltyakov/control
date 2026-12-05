@@ -77,6 +77,7 @@ func seqs(events []model.Event) string {
 }
 
 func TestEventLogRestartKeepsEventsAndSequence(t *testing.T) {
+	t.Parallel()
 	l := testEventLog(t)
 	first := logEvent(t, l, "vpn.down", "one", map[string]any{"link": "<a&b>", "n": 12345678901234567})
 	logEvent(t, l, "vpn.up", "", nil)
@@ -104,6 +105,7 @@ func TestEventLogRestartKeepsEventsAndSequence(t *testing.T) {
 }
 
 func TestEventLogTornTailIsTruncated(t *testing.T) {
+	t.Parallel()
 	for name, tail := range map[string]string{
 		"partial record":  `{"seq":3,"id":"torn","ty`,
 		"missing newline": `{"seq":3,"id":"torn","type":"a","time":"2026-01-02T03:04:05Z","source":"source","origin":"api"}`,
@@ -134,6 +136,7 @@ func TestEventLogTornTailIsTruncated(t *testing.T) {
 }
 
 func TestUnreadableEventLogStartsNewEpoch(t *testing.T) {
+	t.Parallel()
 	// Each of these damages the last record, which was acknowledged.
 	last := func(old, new string) func([]byte) []byte {
 		return func(b []byte) []byte {
@@ -195,6 +198,7 @@ func TestUnreadableEventLogStartsNewEpoch(t *testing.T) {
 }
 
 func TestEventLogCountBoundAndCompaction(t *testing.T) {
+	t.Parallel()
 	l := fastEventLog(t)
 	const total = model.MaxRetainedEvents + eventLogSlackEvents + 10
 	compactions := 0
@@ -227,6 +231,7 @@ func TestEventLogCountBoundAndCompaction(t *testing.T) {
 }
 
 func TestEventLogByteBoundAndResponseCap(t *testing.T) {
+	t.Parallel()
 	l := fastEventLog(t)
 	// Escaping makes each stored record about six times its data limit.
 	data := map[string]string{"v": strings.Repeat("<", model.MaxEventDataBytes-8)}
@@ -255,6 +260,7 @@ func TestEventLogByteBoundAndResponseCap(t *testing.T) {
 }
 
 func TestEventLogAgeBound(t *testing.T) {
+	t.Parallel()
 	l := testEventLog(t)
 	now := time.Now()
 	l.now = func() time.Time { return now }
@@ -288,6 +294,7 @@ func TestEventLogAgeBound(t *testing.T) {
 }
 
 func TestEventReadPositionsAndFilters(t *testing.T) {
+	t.Parallel()
 	l := testEventLog(t)
 	now := time.Now()
 	l.now = func() time.Time { return now }
@@ -338,6 +345,7 @@ func TestEventReadPositionsAndFilters(t *testing.T) {
 }
 
 func TestEventEmitIdempotencyAndRateLimit(t *testing.T) {
+	t.Parallel()
 	l := testEventLog(t)
 	now := time.Now()
 	l.now = func() time.Time { return now }
@@ -387,6 +395,7 @@ func TestEventEmitIdempotencyAndRateLimit(t *testing.T) {
 
 // A failed write leaves no event behind and nothing follows torn bytes.
 func TestEventLogWriteFailureRecovers(t *testing.T) {
+	t.Parallel()
 	l := testEventLog(t)
 	logEvent(t, l, "a", "", nil)
 	appendFile, writeFile := l.appendFile, l.writeFile
@@ -476,6 +485,7 @@ func TestEventLogWaiters(t *testing.T) {
 }
 
 func TestEventWaitTimesOutWithAdvancedCursor(t *testing.T) {
+	t.Parallel()
 	l := testEventLog(t)
 	logEvent(t, l, "other", "", nil)
 	began := time.Now()
@@ -488,6 +498,7 @@ func TestEventWaitTimesOutWithAdvancedCursor(t *testing.T) {
 // Whether or not an event is stored after access ends, a waiting reader gets
 // the same refusal, and promptly. Otherwise its answer would reveal appends.
 func TestEventWaitersSeeAccessEnd(t *testing.T) {
+	t.Parallel()
 	denied := errors.New("denied")
 	for _, how := range []string{"withdrawn", "expired"} {
 		for _, appended := range []bool{false, true} {
@@ -552,6 +563,7 @@ func TestEventWaitersSeeAccessEnd(t *testing.T) {
 }
 
 func TestEventLogSurvivesWrongClocks(t *testing.T) {
+	t.Parallel()
 	l := testEventLog(t)
 	real := time.Now()
 	now := real
@@ -584,6 +596,7 @@ func TestEventLogSurvivesWrongClocks(t *testing.T) {
 }
 
 func TestEventLogReleasesDroppedPayloads(t *testing.T) {
+	t.Parallel()
 	l := testEventLog(t)
 	now := time.Now()
 	l.now = func() time.Time { return now }
@@ -608,6 +621,7 @@ func TestEventLogReleasesDroppedPayloads(t *testing.T) {
 }
 
 func TestEventsAreCommittedInOrder(t *testing.T) {
+	t.Parallel()
 	l := testEventLog(t)
 	var committed []model.Event // Guarded by the log's writer.
 	l.committed = func(event model.Event) { committed = append(committed, event) }
@@ -633,6 +647,7 @@ func TestEventsAreCommittedInOrder(t *testing.T) {
 }
 
 func TestEventLogConcurrentEmitAndRead(t *testing.T) {
+	t.Parallel()
 	l := testEventLog(t)
 	var wg sync.WaitGroup
 	for i := range 8 {
@@ -666,6 +681,7 @@ func TestEventLogConcurrentEmitAndRead(t *testing.T) {
 }
 
 func TestEventAnnouncementsCoalesce(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		a := eventAnnouncer{wake: make(chan struct{}, 1)}

@@ -631,7 +631,11 @@ func (s *eventMonitors) writeLocked() {
 	w := s.beginWriteLocked()
 	go func() {
 		for w != nil {
-			w = s.finishWrite(w, s.writeFile(s.statePath, w.states))
+			err := s.directory.ensure()
+			if err == nil {
+				err = s.writeFile(s.statePath, w.states)
+			}
+			w = s.finishWrite(w, err)
 		}
 	}()
 }

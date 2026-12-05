@@ -28,6 +28,7 @@ func subscriptionState(t *testing.T, n *Node, id string) model.EventSubscription
 // An event on one worker runs the authorized command on another: announced by a
 // hint, admitted by a share, delivered on stdin and in the environment.
 func TestEventRunsSubscribedAction(t *testing.T) {
+	t.Parallel()
 	for _, relay := range []bool{true, false} {
 		t.Run(map[bool]string{true: "relay", false: "webrtc"}[relay], func(t *testing.T) {
 			t.Parallel()
@@ -86,6 +87,7 @@ func TestEventRunsSubscribedAction(t *testing.T) {
 // A subscription to any source learns of it from a hint alone, and a webhook
 // receives the event as its body.
 func TestEventHintsReachAnySourceSubscription(t *testing.T) {
+	t.Parallel()
 	type received struct {
 		method, contentType string
 		envelope            eventEnvelope
@@ -143,6 +145,7 @@ func TestEventHintsReachAnySourceSubscription(t *testing.T) {
 // Only an account client, its exact grant or the local API creates a
 // subscription, with the authority a task of the same capability needs.
 func TestEventSubscriptionAuthority(t *testing.T) {
+	t.Parallel()
 	client, worker, other := cluster(t, true, func(i int, cfg *Config) {
 		if i == 1 {
 			cfg.Allow = map[string][]string{"source": {"*"}, "consumer": {"events.*", "access.grant", "files.read"}}
@@ -208,6 +211,7 @@ func TestEventSubscriptionAuthority(t *testing.T) {
 // A reconnect replaces the hints that were lost while disconnected, without
 // waiting for the next reconciliation.
 func TestEventsReconcileAfterReconnect(t *testing.T) {
+	t.Parallel()
 	f := newLifetimeFixture(t, true, false, nil)
 	consumer, source := f.first, f.second
 	local(t, f.ctx, source, model.EventsShare, model.EventShare{ID: "all", Types: []string{"*"}, Fleet: true}, nil)
@@ -246,6 +250,7 @@ func TestEventsReconcileAfterReconnect(t *testing.T) {
 // Reading events is not work: it does not delay maintenance, and a reservation
 // leaves the event unread until the node accepts tasks again.
 func TestEventReadsDoNotBlockMaintenance(t *testing.T) {
+	t.Parallel()
 	f := newLifetimeFixture(t, true, false, nil)
 	consumer, source := f.first, f.second
 	local(t, f.ctx, source, model.EventsShare, model.EventShare{ID: "all", Types: []string{"*"}, Fleet: true}, nil)
@@ -281,6 +286,7 @@ func TestEventReadsDoNotBlockMaintenance(t *testing.T) {
 // The fleet lock is asked again for every action, with the principal that
 // created the subscription, for this node and the source together.
 func TestEventActionsHonourFleetLock(t *testing.T) {
+	t.Parallel()
 	f := newFleetVaultFixture(t, true)
 	consumer, source := f.first, f.second
 	if _, err := source.eventShares.set(f.ctx, "owner", &standingPrincipal{KeyID: "key-1", OwnerID: "owner-1"}, model.EventShare{ID: "all", Types: []string{"*"}, Fleet: true}); err != nil {

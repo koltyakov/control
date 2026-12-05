@@ -41,6 +41,7 @@ func TestExclusiveLeasesAndQueue(t *testing.T) {
 }
 
 func TestWorkflowLocalStepDoesNotDeadlock(t *testing.T) {
+	t.Parallel()
 	source, _, _ := cluster(t, true, func(i int, cfg *Config) { cfg.MaxTasks = 1 })
 	steps := []WorkflowStep{
 		{Name: "remote", Target: "worker", Needs: []string{"local"}, Task: model.TaskSpec{Capability: "files.list", Args: json.RawMessage(`{}`)}},
@@ -136,6 +137,7 @@ func TestTaskSurvivesSubmitterDisconnect(t *testing.T) {
 }
 
 func TestNamedAndGlobalPermissionsCombine(t *testing.T) {
+	t.Parallel()
 	_, worker, consumer := cluster(t, true, func(i int, cfg *Config) {
 		if i == 0 {
 			cfg.Allow = map[string][]string{"*": {"node.describe"}, "worker": {"files.list"}}

@@ -149,6 +149,7 @@ func (c *endingContext) Err() error {
 // Replacing the file is the commit point. Authority that ended before it leaves
 // nothing behind, and authority that ends afterwards changes nothing.
 func TestStandingRecordCommitPoint(t *testing.T) {
+	t.Parallel()
 	for name, kind := range standingKinds(t) {
 		t.Run(name, func(t *testing.T) {
 			rename, want := *kind.rename, []string{"kept"}
@@ -268,6 +269,7 @@ func grantNode(t *testing.T) (n *Node, grant func() (context.Context, *delegatio
 // Nothing is published under a grant once its revocation has returned or it has
 // expired, whether or not anything noticed yet. What was published before stays.
 func TestStandingRecordPublicationGuard(t *testing.T) {
+	t.Parallel()
 	for name, kind := range standingKinds(t) {
 		t.Run(name, func(t *testing.T) {
 			n, grant, revoke := grantNode(t)
@@ -369,6 +371,7 @@ func TestStandingRecordPublicationGuard(t *testing.T) {
 
 // A slow rename under one grant does not hold up any other.
 func TestPublicationsOfGrantsAreIndependent(t *testing.T) {
+	t.Parallel()
 	n, grant, revoke := grantNode(t)
 	kinds := standingKinds(t)
 	slow, quick := kinds["share"], kinds["subscription"]
@@ -415,6 +418,7 @@ func TestPublicationsOfGrantsAreIndependent(t *testing.T) {
 // A withdrawal that comes first decides what the record is, also if a failed sync
 // leaves open what a crash brings back. The error says what it is.
 func TestStandingRecordFencedWriteReportsState(t *testing.T) {
+	t.Parallel()
 	failure := errors.New("not durable")
 	for name, kind := range standingKinds(t) {
 		for _, paused := range []bool{false, true} {
@@ -457,6 +461,7 @@ func TestStandingRecordFencedWriteReportsState(t *testing.T) {
 // When the file cannot be read back after a failed write, it is not known what a
 // restart finds. A new definition has no effect then and a withdrawal has.
 func TestStandingRecordUnknownOutcome(t *testing.T) {
+	t.Parallel()
 	for name, kind := range standingKinds(t) {
 		t.Run(name, func(t *testing.T) {
 			if err := kind.set(t.Context(), "old"); err != nil {
@@ -501,6 +506,7 @@ func TestStandingRecordUnknownOutcome(t *testing.T) {
 // A definition that is withdrawn while it is being written never has an effect,
 // not even before the withdrawal is stored.
 func TestStandingRecordWithdrawalFence(t *testing.T) {
+	t.Parallel()
 	for name, kind := range standingKinds(t) {
 		if kind.halting == nil {
 			continue
@@ -564,6 +570,7 @@ func TestStandingRecordWithdrawalFence(t *testing.T) {
 // Removal does not wait for a write in progress, and what that write publishes
 // is removed as well.
 func TestStandingRecordRemovalDuringWrite(t *testing.T) {
+	t.Parallel()
 	for name, kind := range standingKinds(t) {
 		t.Run(name, func(t *testing.T) {
 			for _, id := range []string{"a", "b"} {
@@ -599,6 +606,7 @@ func TestStandingRecordRemovalDuringWrite(t *testing.T) {
 // as before. After a writer who proved no principal nobody does, and what the
 // gateway allowed for the earlier one is not used any more.
 func TestStandingRecordPrincipalFollowsWriter(t *testing.T) {
+	t.Parallel()
 	n := localNode(t, nil)
 	vault := &fakeFleetVault{key: "key", owner: "account", enforced: true, allowances: [][]string{{n.Identity.ID, "reader"}}}
 	vault.install(n)
@@ -690,6 +698,7 @@ func TestStandingRecordPrincipalFollowsWriter(t *testing.T) {
 }
 
 func TestEventShareRevisions(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	path := filepath.Join(t.TempDir(), "shares.json")
 	if err := store.Bytes(path, []byte(`[{"id":"old","owner":"owner","types":["a"],"fleet":true,"created":"2026-01-02T03:04:05Z"}]`), 0600); err != nil {
@@ -774,6 +783,7 @@ func TestEventShareRevisions(t *testing.T) {
 
 // Every refusal before anything is stored says so, with a code.
 func TestEventRefusalsAreTyped(t *testing.T) {
+	t.Parallel()
 	client, worker, limited := cluster(t, true, func(i int, cfg *Config) {
 		if i == 1 {
 			cfg.Allow = map[string][]string{"source": {"*"}, "consumer": {"events.*", "monitors.*"}}

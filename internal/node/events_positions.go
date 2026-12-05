@@ -135,7 +135,10 @@ type eventSourceState struct {
 type eventRetry struct {
 	failures int // In a row.
 	since    time.Time
-	due      time.Time
+	// pull is the one it was tried in. A clock can be too coarse to tell it from the
+	// next one.
+	pull *pullProgress
+	due  time.Time
 	// node means that this node accepts no task of any rule. The wait then lasts
 	// as long as that does.
 	node bool

@@ -236,7 +236,7 @@ func TestWorkflowCleanupNotStartedAfterCancellationOrTimeout(t *testing.T) {
 			run, stop := context.WithCancel(ctx)
 			if mode == "timeout" {
 				stop()
-				run, stop = context.WithTimeout(ctx, 500*time.Millisecond)
+				run, stop = context.WithTimeout(ctx, 3*time.Second) // Enough to start the work on a busy disk.
 			}
 			defer stop()
 			done := make(chan error, 1)

@@ -25,6 +25,7 @@ import (
 )
 
 func TestLeaseSensitiveStreamsPeersAndD010Exemptions(t *testing.T) {
+	t.Parallel()
 	for _, relay := range []bool{false, true} {
 		t.Run(fmt.Sprintf("relay=%v", relay), func(t *testing.T) {
 			source, worker, consumer := cluster(t, relay, nil, transporttest.Loopback())

@@ -389,10 +389,10 @@ func TestEventSubscriptionSharesOnNodes(t *testing.T) {
 	if got := shares("source"); len(got) != 2 || !slices.Equal(got[mine], []string{"c"}) || !slices.Equal(got[theirs], []string{"b"}) {
 		t.Fatal("shares of two consumers", got)
 	}
-	// A refused replacement keeps what both definitions need.
+	// A refused replacement leaves what the former definition needs.
 	bad := rule("source", "d")
 	bad.Action.Capability = "no.such"
-	if _, err := e.Subscribe(cluster.ctx, EventSubscribeRequest{Node: "consumer", Subscription: bad}); err == nil || !slices.Equal(shares("source")[mine], []string{"c", "d"}) {
+	if _, err := e.Subscribe(cluster.ctx, EventSubscribeRequest{Node: "consumer", Subscription: bad}); err == nil || !slices.Equal(shares("source")[mine], []string{"c"}) {
 		t.Fatal("refused replacement", err, shares("source"))
 	}
 	if report := subscribe("consumer", rule("other", "a")); len(report.Shares) != 2 || len(shares("source")) != 1 || len(shares("other")) != 1 {

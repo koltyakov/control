@@ -145,6 +145,7 @@ func TestBlockingTaskGetWakesOnCompletion(t *testing.T) {
 }
 
 func TestConcurrentDuplicateSubmissionAcceptsOnce(t *testing.T) {
+	t.Parallel()
 	n := localNode(t, nil)
 	ctx := context.Background()
 	results := make(chan model.Task, 8)

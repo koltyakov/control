@@ -101,6 +101,11 @@ func (n *Node) applyMachineState(state model.MachineState) error {
 		// Block admission before persistence. Failure cannot accidentally enable work.
 		if state.Disabled || state.Unregistered {
 			n.work.SetDisabled(true)
+			// A probe that still runs has a ticket from before, and could record an
+			// event that other machines act on.
+			if !n.stopProbes() {
+				slog.Warn("a monitor probe has not ended yet; an event it was already writing may still appear")
+			}
 		}
 		if err := store.Write(filepath.Join(n.Config.DataDir, "machine-state.json"), state); err != nil {
 			return err

@@ -110,9 +110,16 @@ type eventSubscriptions struct {
 	// unstored holds finished pages whose positions could not be stored. No other
 	// page is begun before they are, so there are never more than pulls.
 	unstored []eventCheckpoint
+	// unwritable is set from a failed write of the state file, whatever it was for,
+	// until one succeeds. Nothing is begun meanwhile.
+	unwritable bool
 	// touched counts changes of the states. The file has them up to written.
 	touched, written uint64
 }
+
+// holdsBackLocked reports whether positions could not be stored. No action is begun
+// until they are. Caller holds mu.
+func (s *eventSubscriptions) holdsBackLocked() bool { return s.unwritable || len(s.unstored) != 0 }
 
 // eventCheckpoint is the end of a page that was given an outcome.
 type eventCheckpoint struct {
@@ -710,11 +717,15 @@ func (s *eventSubscriptions) saveStates(ctx context.Context, plan func() func(*e
 	states, touched := s.statesLocked(change), s.touched
 	s.mu.Unlock()
 	boundOccurrences(states, maxStoredOccurrences)
-	if err := s.writeFile(s.statePath, states); err != nil {
-		return eventStateError{fmt.Errorf("store event subscription state: %w", err)}
+	err := s.directory.ensure()
+	if err == nil {
+		err = s.writeFile(s.statePath, states)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.unwritable = err != nil; s.unwritable {
+		return eventStateError{fmt.Errorf("store event subscription state: %w", err)}
+	}
 	s.statesStoredLocked(states)
 	s.written = touched
 	for _, rec := range s.records {

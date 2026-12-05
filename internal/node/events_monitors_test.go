@@ -163,6 +163,7 @@ func eventMonitorFor(id string, change ...func(*model.EventMonitor)) model.Event
 }
 
 func TestMonitorEmitsStateChanges(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, from, to string
 		stable         int
@@ -195,6 +196,7 @@ func TestMonitorEmitsStateChanges(t *testing.T) {
 }
 
 func TestMonitorEventContents(t *testing.T) {
+	t.Parallel()
 	f := newMonitorFixture(t)
 	start := f.now
 	f.monitor(t, "owner", eventMonitorFor("m", func(m *model.EventMonitor) { m.StableCount = 2 }))
@@ -219,6 +221,7 @@ func TestMonitorEventContents(t *testing.T) {
 // An observed state and a half-confirmed change survive a stop without warning,
 // and a change during the downtime is found by the first probe after it.
 func TestMonitorSurvivesRestart(t *testing.T) {
+	t.Parallel()
 	f := newMonitorFixture(t)
 	f.monitor(t, "owner", eventMonitorFor("m", func(m *model.EventMonitor) { m.StableCount = 3 }))
 	f.monitor(t, "owner", eventMonitorFor("down"))
@@ -256,6 +259,7 @@ func (f *monitorFixture) crash(t *testing.T, lost func() bool) {
 // Wherever the node stops while it announces a change, that change is announced
 // once, as it was observed, and what happened since is the next one.
 func TestMonitorChangeSurvivesCrash(t *testing.T) {
+	t.Parallel()
 	code := func(state string, detail int) monitorReading { return monitorReading{state: state, detail: &detail} }
 	for _, stored := range []bool{true, false} {
 		for name, tc := range map[string]struct {
@@ -315,6 +319,7 @@ func TestMonitorChangeSurvivesCrash(t *testing.T) {
 
 // Announcing a change that is left over needs the same admission as a probe.
 func TestMonitorPendingChangeNeedsAdmission(t *testing.T) {
+	t.Parallel()
 	f := newMonitorFixture(t)
 	vault := &fakeFleetVault{key: "key-1", owner: "owner-1", enforced: true, allowances: [][]string{{f.Identity.ID}}}
 	vault.install(f.Node)
@@ -379,6 +384,7 @@ func TestMonitorPendingChangeNeedsAdmission(t *testing.T) {
 // Equal changes are different events, also after the state had to be discarded
 // and even if the clock repeats itself.
 func TestMonitorChangesHaveTheirOwnEvents(t *testing.T) {
+	t.Parallel()
 	f := newMonitorFixture(t)
 	f.monitor(t, "owner", eventMonitorFor("m"))
 	start := f.now
@@ -405,6 +411,7 @@ func TestMonitorChangesHaveTheirOwnEvents(t *testing.T) {
 // A change that a replaced definition announced differently is settled by the
 // log, and otherwise left for the present definition to observe.
 func TestMonitorReplacedWithPendingChange(t *testing.T) {
+	t.Parallel()
 	for _, stored := range []bool{true, false} {
 		f := newMonitorFixture(t)
 		f.monitor(t, "owner", eventMonitorFor("m"))
@@ -431,6 +438,7 @@ func TestMonitorReplacedWithPendingChange(t *testing.T) {
 
 // A change found just before its monitor ends is not announced afterwards.
 func TestMonitorDoesNotAnnounceAfterItsEnd(t *testing.T) {
+	t.Parallel()
 	t.Run("expired while waiting for the log", func(t *testing.T) {
 		f := newMonitorFixture(t)
 		f.eventMonitors.now = time.Now
@@ -482,6 +490,7 @@ func TestMonitorDoesNotAnnounceAfterItsEnd(t *testing.T) {
 }
 
 func TestMonitorEmissionFailures(t *testing.T) {
+	t.Parallel()
 	f := newMonitorFixture(t)
 	f.monitor(t, "owner", eventMonitorFor("m"))
 	f.read(t, "m", "a")
@@ -528,6 +537,7 @@ func TestMonitorEmissionFailures(t *testing.T) {
 
 // Counters alone do not cause a write for every probe.
 func TestMonitorStateWrites(t *testing.T) {
+	t.Parallel()
 	f := newMonitorFixture(t)
 	f.monitor(t, "owner", eventMonitorFor("m"))
 	writes := 0
@@ -576,6 +586,7 @@ func TestMonitorStateWrites(t *testing.T) {
 }
 
 func TestMonitorOwnershipAndReplacement(t *testing.T) {
+	t.Parallel()
 	f := newMonitorFixture(t)
 	s := f.eventMonitors
 	ctx := t.Context()
@@ -659,6 +670,7 @@ func TestMonitorOwnershipAndReplacement(t *testing.T) {
 }
 
 func TestMonitorLimits(t *testing.T) {
+	t.Parallel()
 	f := newMonitorFixture(t)
 	s := f.eventMonitors
 	set := func(change ...func(*model.EventMonitor)) error {
@@ -740,6 +752,7 @@ func TestMonitorLimits(t *testing.T) {
 // Whoever changes a monitor while its event is being appended waits for that.
 // What is in the log afterwards stays so.
 func TestMonitorChangeWaitsForAppend(t *testing.T) {
+	t.Parallel()
 	for name, change := range map[string]func(*eventMonitors) error{
 		"pause":  func(s *eventMonitors) error { _, err := s.pause(t.Context(), "m"); return err },
 		"remove": func(s *eventMonitors) error { _, err := s.remove(t.Context(), "m"); return err },
@@ -783,6 +796,7 @@ func TestMonitorChangeWaitsForAppend(t *testing.T) {
 // An expired ID can be taken by another owner, who waits for an event that the
 // old monitor is still adding.
 func TestReclaimedMonitorWaitsForAppend(t *testing.T) {
+	t.Parallel()
 	f := newMonitorFixture(t)
 	s := f.eventMonitors
 	var mu sync.Mutex
@@ -829,6 +843,7 @@ func TestReclaimedMonitorWaitsForAppend(t *testing.T) {
 // A pause says if the monitor is gone by the time it answers, and a replacement being
 // written does not undo it.
 func TestMonitorPauseDuringOtherChanges(t *testing.T) {
+	t.Parallel()
 	f := newMonitorFixture(t)
 	s := f.eventMonitors
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
@@ -897,6 +912,7 @@ var createdField = regexp.MustCompile(`"created":"[^"]*"`)
 // A restored state that its monitor cannot have observed is discarded, so the
 // next reading is a baseline and not a change.
 func TestDamagedMonitorState(t *testing.T) {
+	t.Parallel()
 	f := newMonitorFixture(t)
 	web := model.EventMonitor{ID: "web", Type: "web.state", Probe: model.EventAction{Capability: "http.request", Args: json.RawMessage(`{"url":"http://x"}`)}, StableCount: 3}
 	f.monitor(t, "owner", web)
@@ -976,6 +992,7 @@ func TestDamagedMonitorState(t *testing.T) {
 }
 
 func TestUnreadableEventMonitors(t *testing.T) {
+	t.Parallel()
 	f := newMonitorFixture(t)
 	f.monitor(t, "owner", eventMonitorFor("m"))
 	f.read(t, "m", "a")

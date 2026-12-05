@@ -139,7 +139,7 @@ func (f *consumerFixture) fillQueue() func() {
 }
 
 func nextPage(s *eventSubscriptions) *eventPage {
-	return s.page(eventTestSource, &pullProgress{started: time.Now()}, false)
+	return s.page(eventTestSource, &pullProgress{}, false)
 }
 
 // pull also tries again what had to wait.
@@ -182,6 +182,7 @@ func (f *consumerFixture) wait(t *testing.T, id string) model.Task {
 }
 
 func TestEventSubscriptionOutcomes(t *testing.T) {
+	t.Parallel()
 	f := newConsumer(t)
 	f.emit(t, "vpn.down", "") // Before the subscriptions existed.
 	f.now = f.now.Add(time.Second)
@@ -240,6 +241,7 @@ func TestEventSubscriptionOutcomes(t *testing.T) {
 // No hour holds more tasks than the budget, wherever the hour starts, and a
 // clock that moved back does not block a subscription.
 func TestEventLimits(t *testing.T) {
+	t.Parallel()
 	sub := model.EventSubscription{MaxPerHour: 3, CooldownSeconds: 30}
 	var state storedEventState
 	fire := func(at time.Time) bool {
@@ -273,6 +275,7 @@ func TestEventLimits(t *testing.T) {
 }
 
 func TestEventRedeliveryDoesNotRunTwice(t *testing.T) {
+	t.Parallel()
 	f := newConsumer(t)
 	f.subscribe(t, "owner", eventSub("vpn", func(s *model.EventSubscription) { s.CooldownSeconds = 1 }))
 	f.pull(t) // Stores a position before the first event.
@@ -328,6 +331,7 @@ func TestEventRedeliveryDoesNotRunTwice(t *testing.T) {
 
 // Everything a subscription did survives a restart.
 func TestEventSubscriptionsSurviveRestart(t *testing.T) {
+	t.Parallel()
 	f := newConsumer(t)
 	f.subscribe(t, "owner", eventSub("vpn", func(s *model.EventSubscription) {
 		s.CooldownSeconds, s.Match = 3600, map[string]any{"n": 1}
@@ -370,6 +374,7 @@ func TestEventSubscriptionsSurviveRestart(t *testing.T) {
 // Until a task can be accepted its event stays unread, and events before it
 // keep the outcome they already have.
 func TestEventAcceptanceRefusalKeepsCursor(t *testing.T) {
+	t.Parallel()
 	f := newConsumer(t)
 	f.subscribe(t, "owner", eventSub("a", func(s *model.EventSubscription) { s.MaxPerHour = 2 }))
 	f.subscribe(t, "owner", eventSub("b"))
@@ -458,6 +463,7 @@ func TestEventAcceptanceRefusalKeepsCursor(t *testing.T) {
 // Subscriptions to one source share reads without sharing positions, through
 // several pages, a new log and lost events.
 func TestEventSubscriptionPositions(t *testing.T) {
+	t.Parallel()
 	f := newConsumer(t)
 	f.subscribe(t, "owner", eventSub("a", func(s *model.EventSubscription) { s.MaxPerHour = 3600 }))
 	f.emit(t, "vpn.down", "")
@@ -499,6 +505,7 @@ func TestEventSubscriptionPositions(t *testing.T) {
 
 // A definition changed while a page is read may select events the page lacks.
 func TestEventSubscriptionReplacedDuringRead(t *testing.T) {
+	t.Parallel()
 	f := newConsumer(t)
 	f.subscribe(t, "owner", eventSub("vpn"))
 	f.pull(t)
@@ -518,14 +525,16 @@ func TestEventSubscriptionReplacedDuringRead(t *testing.T) {
 }
 
 func TestUnsubscribeCancelsTasks(t *testing.T) {
+	t.Parallel()
 	f := newConsumer(t)
 	f.executionPool = newProviderPool(1)
 	blocking := func(s *model.EventSubscription) { s.Action.Args = json.RawMessage(`{"block":true}`) }
 	f.subscribe(t, "owner", eventSub("vpn", blocking))
-	f.subscribe(t, "owner", eventSub("vpn-2", blocking))
 	first := f.emit(t, "vpn.down", "")
 	f.pull(t)
-	<-f.entered
+	<-f.entered // Only then is it certain which of them has to queue.
+	f.subscribe(t, "owner", eventSub("vpn-2", blocking))
+	f.pull(t)
 	epoch, _ := f.log.position()
 	running, queued := model.EventTaskID("vpn", eventTestSource, epoch, first.Seq), model.EventTaskID("vpn-2", eventTestSource, epoch, first.Seq)
 	// Replacing and pausing do not affect accepted tasks.
@@ -558,6 +567,7 @@ func TestUnsubscribeCancelsTasks(t *testing.T) {
 }
 
 func TestEventSubscriptionOwnershipAndLimits(t *testing.T) {
+	t.Parallel()
 	f := newConsumer(t)
 	s := f.eventSubs
 	ctx := t.Context()
@@ -656,6 +666,7 @@ func expiring(at time.Time) func(*model.EventSubscription) {
 }
 
 func TestUnreadableEventSubscriptions(t *testing.T) {
+	t.Parallel()
 	f := newConsumer(t)
 	f.subscribe(t, "owner", eventSub("vpn"))
 	f.emit(t, "vpn.down", "")
@@ -711,6 +722,7 @@ func TestUnreadableEventSubscriptions(t *testing.T) {
 }
 
 func TestEventSourcesAreBounded(t *testing.T) {
+	t.Parallel()
 	var state storedEventState
 	start := time.Now()
 	for i := range model.MaxEventSubscriptionSources + 10 {
@@ -775,6 +787,7 @@ func TestEventSourcesAreBounded(t *testing.T) {
 }
 
 func TestCheckEventPage(t *testing.T) {
+	t.Parallel()
 	event := func(seq uint64) model.Event {
 		return model.Event{Seq: seq, ID: fmt.Sprint(seq), Type: "a", Time: time.Now(), Source: eventTestSource, Origin: "api"}
 	}
@@ -835,6 +848,7 @@ func TestCheckEventPage(t *testing.T) {
 
 // An answer is bounded before anything is allocated from it.
 func TestDecodeEventPage(t *testing.T) {
+	t.Parallel()
 	page := func(events string) []byte {
 		return []byte(`{"events":[` + events + `],"cursor":"e:1","head":1,"epoch":"e","hasMore":true,"later":1}`)
 	}
@@ -867,6 +881,7 @@ func TestDecodeEventPage(t *testing.T) {
 // The scheduler reads each source once at a time and four sources at once,
 // backs off from failures, and ends with everything it started.
 func TestEventScheduler(t *testing.T) {
+	t.Parallel()
 	f := newConsumer(t)
 	f.subscribe(t, "owner", eventSub("all", func(s *model.EventSubscription) { s.Source = model.EventSourceAny }))
 	synctest.Test(t, func(t *testing.T) {
@@ -990,6 +1005,7 @@ func (f *consumerFixture) subscribeLocked(t *testing.T, sub model.EventSubscript
 // A definition replaced while one of its events is decided neither runs its new
 // action for a page of the old types nor moves past events the new types select.
 func TestEventSubscriptionReplacedDuringPage(t *testing.T) {
+	t.Parallel()
 	f := newConsumer(t)
 	f.subscribeLocked(t, eventSub("vpn"))
 	f.pull(t)
@@ -1037,6 +1053,7 @@ func TestEventSubscriptionReplacedDuringPage(t *testing.T) {
 // definition is accepted, even if its submission was already waiting. Tasks
 // accepted before continue.
 func TestEventSubscriptionChangeEndsPendingAdmission(t *testing.T) {
+	t.Parallel()
 	for name, change := range map[string]func(f *consumerFixture) error{
 		"pause": func(f *consumerFixture) error { _, err := f.eventSubs.pause(t.Context(), "vpn"); return err },
 		"replace": func(f *consumerFixture) error {
@@ -1095,6 +1112,7 @@ func TestEventSubscriptionChangeEndsPendingAdmission(t *testing.T) {
 // The last check of a rule is the one that orders acceptance against a change or
 // the end of the rule. A refusal leaves nothing for a restart to recover.
 func TestEventRuleIsCheckedAtAcceptance(t *testing.T) {
+	t.Parallel()
 	f := newConsumer(t)
 	expires := f.now.Add(time.Hour).UTC()
 	f.subscribeLocked(t, eventSub("vpn", expiring(expires)))
@@ -1104,6 +1122,11 @@ func TestEventRuleIsCheckedAtAcceptance(t *testing.T) {
 	f.emit(t, "vpn.up", "")
 	f.lockCheck(func() { f.now = expires })
 	f.pull(t)
+	// Expiry is no lifetime for a task that was accepted in time. While it runs, it
+	// writes temporary files of its own.
+	if task := f.wait(t, accepted); task.State != "succeeded" {
+		t.Fatal(task.State)
+	}
 	if _, err := os.Stat(f.taskPath(accepted)); err != nil {
 		t.Fatal(err)
 	}
@@ -1111,10 +1134,6 @@ func TestEventRuleIsCheckedAtAcceptance(t *testing.T) {
 	rest, restErr := filepath.Glob(filepath.Join(filepath.Dir(f.taskPath(accepted)), store.TempPrefix+"*"))
 	if err := errors.Join(err, restErr); err != nil || len(f.tasks) != 1 || len(files) != 1 || len(rest) != 0 {
 		t.Fatal("task accepted after its rule expired", len(f.tasks), files, err)
-	}
-	// Expiry is no lifetime for a task that was accepted in time.
-	if task := f.wait(t, accepted); task.State != "succeeded" {
-		t.Fatal(task.State)
 	}
 	f.counts(t, "vpn", "fired=1 skipped=0 expired=0 failed=0 denied=0")
 
@@ -1162,6 +1181,7 @@ func TestEventRuleIsCheckedAtAcceptance(t *testing.T) {
 // An expired ID can be taken by another owner, and its place by another ID. Both
 // wait for a task that the old rule is still having accepted.
 func TestReclaimedSubscriptionWaitsForAcceptance(t *testing.T) {
+	t.Parallel()
 	for _, id := range []string{"vpn", "VPN"} {
 		f := newConsumer(t)
 		expires := f.now.Add(time.Hour).UTC()
@@ -1188,6 +1208,7 @@ func TestReclaimedSubscriptionWaitsForAcceptance(t *testing.T) {
 
 // The whole acceptance, as it happens for an event.
 func TestReclaimedSubscriptionHasNoLaterTask(t *testing.T) {
+	t.Parallel()
 	f := newConsumer(t)
 	expires := f.now.Add(time.Hour).UTC()
 	f.subscribe(t, "owner", eventSub("vpn", expiring(expires)))
@@ -1241,6 +1262,7 @@ func TestReclaimedSubscriptionHasNoLaterTask(t *testing.T) {
 // What an earlier definition decided about an unfinished page does not hold for
 // its replacement, except that an event with a task has run.
 func TestEventReplacementDecidesUnfinishedPage(t *testing.T) {
+	t.Parallel()
 	f := newConsumer(t)
 	defer close(f.block)
 	f.subscribeLocked(t, eventSub("vpn", func(s *model.EventSubscription) { s.Action.Args = json.RawMessage(`{"block":true}`) }))
@@ -1279,6 +1301,7 @@ func TestEventReplacementDecidesUnfinishedPage(t *testing.T) {
 // An event read again after its position was evicted is not counted again. One
 // that a crash kept from being counted still is.
 func TestEventReadAgainIsCountedOnce(t *testing.T) {
+	t.Parallel()
 	f := newConsumer(t)
 	all := func(s *model.EventSubscription) { s.Source, s.MaxPerHour = model.EventSourceAny, 10 }
 	f.subscribe(t, "owner", eventSub("all", all))
@@ -1337,6 +1360,7 @@ func TestEventReadAgainIsCountedOnce(t *testing.T) {
 // Without an answer from the gateway a rule goes on under its last decision for
 // an hour. Otherwise its events wait, and other rules do not wait for them.
 func TestEventsWhileGatewayIsUnreachable(t *testing.T) {
+	t.Parallel()
 	f := newConsumer(t)
 	f.subscribeLocked(t, eventSub("vpn", func(s *model.EventSubscription) { s.MaxAgeSeconds = 600 }))
 	f.subscribe(t, f.Identity.ID, eventSub("local", func(s *model.EventSubscription) { s.MaxAgeSeconds = 7200 }))
@@ -1409,6 +1433,7 @@ func TestEventsWhileGatewayIsUnreachable(t *testing.T) {
 }
 
 func TestEventSubscriptionRevisions(t *testing.T) {
+	t.Parallel()
 	f := newConsumer(t)
 	f.subscribe(t, "owner", eventSub("old"))
 	// A file from before revisions existed.
@@ -1511,6 +1536,7 @@ func TestEventSubscriptionRevisions(t *testing.T) {
 // A pause during a write holds for what that write publishes, whose answer says so. A
 // pause says if the subscription is gone before it is stored.
 func TestPauseDuringOtherChanges(t *testing.T) {
+	t.Parallel()
 	f := newConsumer(t)
 	s := f.eventSubs
 	stored := f.subscribe(t, "owner", eventSub("vpn"))
@@ -1571,6 +1597,7 @@ func TestPauseDuringOtherChanges(t *testing.T) {
 // Saving one source's page also saves what another source's unfinished one did, so
 // that a restart counts and charges nothing twice.
 func TestEventStateIsSavedPerPage(t *testing.T) {
+	t.Parallel()
 	f := newConsumer(t)
 	other := strings.Repeat("6", 64)
 	otherLog := openEventLog(filepath.Join(t.TempDir(), "log.jsonl"), other)
@@ -1625,6 +1652,7 @@ func TestEventStateIsSavedPerPage(t *testing.T) {
 // A reservation made while a page is read keeps its position, whatever the page
 // contains.
 func TestEventPageWaitsForAdmission(t *testing.T) {
+	t.Parallel()
 	f := newConsumer(t)
 	f.subscribe(t, "owner", eventSub("vpn"))
 	f.pull(t)
@@ -1647,6 +1675,7 @@ func TestEventPageWaitsForAdmission(t *testing.T) {
 
 // Every subscription that may have lost events says so.
 func TestEventTruncationIsRecordedForAll(t *testing.T) {
+	t.Parallel()
 	f := newConsumer(t)
 	f.subscribe(t, "owner", eventSub("slow"))
 	f.pull(t)
@@ -1674,6 +1703,7 @@ func TestEventTruncationIsRecordedForAll(t *testing.T) {
 
 // A source cannot keep a pull running by going back again and again.
 func TestEventSourceCannotRestartForever(t *testing.T) {
+	t.Parallel()
 	f := newConsumer(t)
 	f.subscribe(t, "owner", eventSub("vpn"))
 	f.pull(t)
@@ -1721,6 +1751,7 @@ func TestEventSourceCannotRestartForever(t *testing.T) {
 
 // Nothing about a removed subscription stays on disk.
 func TestUnsubscribeDropsState(t *testing.T) {
+	t.Parallel()
 	f := newConsumer(t)
 	f.subscribe(t, "owner", eventSub("vpn"))
 	f.subscribe(t, "owner", eventSub("kept"))
@@ -1741,6 +1772,7 @@ func TestUnsubscribeDropsState(t *testing.T) {
 
 // Text that decodes to a time outside RFC 3339 in UTC must not stop the node.
 func TestEventTimeOutsideUTCYears(t *testing.T) {
+	t.Parallel()
 	var event model.Event
 	if err := json.Unmarshal([]byte(`{"seq":1,"id":"x","type":"a","time":"9999-12-31T23:59:59-01:00","source":"`+eventTestSource+`","origin":"api"}`), &event); err != nil {
 		t.Fatal(err)
@@ -1763,6 +1795,7 @@ func TestEventTimeOutsideUTCYears(t *testing.T) {
 
 // The age of an event is measured by its source's clock, whatever it shows.
 func TestEventAgeIgnoresClockDifference(t *testing.T) {
+	t.Parallel()
 	for _, ahead := range []time.Duration{0, 30 * 24 * time.Hour, -30 * 24 * time.Hour, 200 * 365 * 24 * time.Hour} {
 		t.Run(ahead.String(), func(t *testing.T) {
 			f := newConsumer(t)
@@ -1834,6 +1867,7 @@ func TestEventAgeIgnoresClockDifference(t *testing.T) {
 // Events wait for the end of a lease, whoever holds it, and expire if it lasts
 // too long. The lease's own work is not affected.
 func TestEventsWaitForLease(t *testing.T) {
+	t.Parallel()
 	f := newConsumer(t)
 	f.subscribe(t, "owner", eventSub("vpn"))
 	f.subscribe(t, "owner", eventSub("brief", func(s *model.EventSubscription) { s.MaxAgeSeconds = 60 }))

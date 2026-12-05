@@ -196,6 +196,7 @@ func TestDesktopRejectsSymlinkState(t *testing.T) {
 }
 
 func TestDesktopSuppressesLogsWithoutSecrets(t *testing.T) {
+	t.Parallel()
 	n := desktopNode(t, "echo")
 	var log bytes.Buffer
 	if _, err := n.desktopRun(context.Background(), json.RawMessage(`{"command":"status"}`), Execution{Dir: n.Config.WorkDir, Log: &log}); err != nil || log.Len() != 0 {
@@ -204,6 +205,7 @@ func TestDesktopSuppressesLogsWithoutSecrets(t *testing.T) {
 }
 
 func TestDesktopSanitizesEveryResponse(t *testing.T) {
+	t.Parallel()
 	for _, command := range []string{"setValue", "snapshot", "status"} {
 		t.Run(command, func(t *testing.T) {
 			n := desktopNode(t, "echo")
@@ -229,6 +231,7 @@ func TestDesktopSanitizesEveryResponse(t *testing.T) {
 }
 
 func TestDesktopPreservesPartialSnapshot(t *testing.T) {
+	t.Parallel()
 	n := desktopNode(t, "partial-snapshot")
 	setTestSecret(t, n, "app.password", desktopCredential)
 	var log bytes.Buffer
@@ -263,6 +266,7 @@ func TestDesktopPreservesPartialSnapshot(t *testing.T) {
 }
 
 func TestDesktopFailuresDoNotLeak(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"fail", "exit", "malformed", "oversized", "bad-outcome", "bad-payload", "sleep"} {
 		t.Run(mode, func(t *testing.T) {
 			n := desktopNode(t, mode)
@@ -308,6 +312,7 @@ func TestDesktopMissingSecretAndLockCancellation(t *testing.T) {
 }
 
 func TestDesktopTaskRetainsOnlyReferences(t *testing.T) {
+	t.Parallel()
 	n := desktopNode(t, "echo")
 	setTestSecret(t, n, "app.password", desktopCredential)
 	spec := model.TaskSpec{ID: "native-secret", Capability: "desktop.run", Args: json.RawMessage(`{"command":"setValue","ref":"@s123:e1","secret":"app.password"}`)}
@@ -339,6 +344,7 @@ func TestDesktopTaskRetainsOnlyReferences(t *testing.T) {
 }
 
 func TestDesktopPeerTasksAndAuthorization(t *testing.T) {
+	t.Parallel()
 	for _, relay := range []bool{true, false} {
 		t.Run(fmt.Sprintf("relay=%v", relay), func(t *testing.T) {
 			source, worker, consumer := cluster(t, relay, func(i int, cfg *Config) {

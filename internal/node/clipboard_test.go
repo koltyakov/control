@@ -139,6 +139,7 @@ func TestClipboardPeers(t *testing.T) {
 }
 
 func TestClipboardTextOpen(t *testing.T) {
+	t.Parallel()
 	source, worker, _ := cluster(t, true, nil)
 	text := "copied Unicode 世界\n"
 	worker.readClipboard = func(context.Context) (clipboard.Value, error) { return clipboard.Value{Text: text}, nil }
@@ -160,6 +161,7 @@ func TestClipboardTextOpen(t *testing.T) {
 }
 
 func TestClipboardStreamLimit(t *testing.T) {
+	t.Parallel()
 	source, worker, _ := cluster(t, true, nil)
 	worker.readClipboard = func(context.Context) (clipboard.Value, error) { return clipboard.Value{Text: "pending paste"}, nil }
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -189,6 +191,7 @@ func TestClipboardStreamLimit(t *testing.T) {
 }
 
 func TestClipboardAPIAndCancellation(t *testing.T) {
+	t.Parallel()
 	source, worker, _ := cluster(t, true, nil)
 	path := filepath.Join(t.TempDir(), "source.txt")
 	if err := os.WriteFile(path, []byte("clipboard file"), 0600); err != nil {

@@ -29,7 +29,7 @@ jobs:
         # Use Intel macOS runners to avoid ARM64 capacity queues.
         os: [ubuntu-24.04, macos-15-intel, windows-2025]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: ${{ startsWith(matrix.os, 'macos') && 30 || 15 }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -46,7 +46,7 @@ jobs:
       - name: Run tests with race detector
         # The package-wide budget includes serial fixtures and queued parallel
         # tests. Intel macOS runners need more time for the peer suite.
-        run: go test -race ./... -timeout=300s
+        run: go test -race ./... -timeout=${{ startsWith(matrix.os, 'macos') && '900s' || '300s' }}
       - name: Build native binary
         shell: bash
         run: |

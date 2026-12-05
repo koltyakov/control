@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"slices"
 	"sync"
 	"time"
@@ -63,6 +64,7 @@ type eventLog struct {
 	// faults here.
 	writeFile  func(path string, data []byte, mode os.FileMode) error
 	appendFile func(path string, data []byte) error
+	directory  *eventDirectory
 	// committed, when set, observes each stored event in sequence order. It runs
 	// before the next event can be written and must not block.
 	committed func(model.Event)
@@ -99,7 +101,7 @@ type eventLog struct {
 // damaged journal cannot keep a remote machine offline.
 func openEventLog(path, source string) *eventLog {
 	l := &eventLog{
-		path: path, source: source, now: time.Now, writeFile: store.Bytes, appendFile: store.Append,
+		path: path, source: source, now: time.Now, writeFile: store.Bytes, appendFile: store.Append, directory: newEventDirectory(filepath.Dir(path)),
 		writing: make(chan struct{}, 1), waiters: make(chan struct{}, maxEventWaiters),
 		ids: map[string]uint64{}, changed: make(chan struct{}), ended: make(chan struct{}), tokens: eventBurst,
 	}
@@ -222,6 +224,9 @@ func (l *eventLog) compact() error {
 	l.mu.Unlock()
 	// Until the rewrite succeeds, dirty requests it again.
 	l.dirty = true
+	if err := l.directory.ensure(); err != nil {
+		return err
+	}
 	if l.unreadable {
 		if err := moveAside(l.path); err != nil {
 			return err
@@ -428,10 +433,12 @@ func (l *eventLog) emitWhile(ctx context.Context, event model.Event, live func()
 		return model.Event{}, false, err
 	}
 	line = append(line, '\n')
-	if l.dirty || l.needsCompaction(now) {
-		if err := l.compact(); err != nil {
-			return model.Event{}, false, &model.RPCError{Code: model.EventStorageFailed, Outcome: model.OutcomeNotAccepted, Message: "event log is not writable; the event was not stored: " + err.Error(), Cause: err}
-		}
+	err = l.directory.ensure()
+	if err == nil && (l.dirty || l.needsCompaction(now)) {
+		err = l.compact()
+	}
+	if err != nil {
+		return model.Event{}, false, &model.RPCError{Code: model.EventStorageFailed, Outcome: model.OutcomeNotAccepted, Message: "event log is not writable; the event was not stored: " + err.Error(), Cause: err}
 	}
 	if live != nil {
 		done, err := live()

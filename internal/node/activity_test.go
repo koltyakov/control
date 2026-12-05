@@ -26,6 +26,7 @@ func eventually(t *testing.T, ctx context.Context, check func() bool) {
 }
 
 func TestActivitiesObserveOtherOwnersWithoutTaskAccess(t *testing.T) {
+	t.Parallel()
 	source, _, consumer := cluster(t, true, func(i int, cfg *Config) {
 		cfg.MaxTasks = 1
 		if i == 1 {
@@ -88,6 +89,7 @@ func TestActivitiesObserveOtherOwnersWithoutTaskAccess(t *testing.T) {
 }
 
 func TestPoolAvailabilityAndCachedSystemInfo(t *testing.T) {
+	t.Parallel()
 	source, _, consumer := cluster(t, true, func(i int, cfg *Config) {
 		cfg.MetricsIntervalSeconds = -1
 		if i == 1 {

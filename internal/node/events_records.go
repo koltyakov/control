@@ -35,8 +35,9 @@ type standingSet[D any] struct {
 	limit int
 	full  error // Refuses definitions that exceed limit together.
 	// rename and sync replace the file and make that durable. Tests inject faults.
-	rename func(from, to string) error
-	sync   func(dir string) error
+	rename    func(from, to string) error
+	sync      func(dir string) error
+	directory *eventDirectory // Also of the file with the states, if there is one.
 	// writing is held while the file is replaced, outside mu.
 	writing chan struct{}
 
@@ -77,7 +78,7 @@ type standingSet[D any] struct {
 type halts struct{ removals, pauses int }
 
 func newStandingSet[D any](path string, limit int, full error, id func(D) string, live func() []D) standingSet[D] {
-	return standingSet[D]{path: path, limit: limit, full: full, rename: renameFile, sync: syncDirectory, writing: make(chan struct{}, 1),
+	return standingSet[D]{path: path, limit: limit, full: full, rename: renameFile, sync: syncDirectory, directory: newEventDirectory(filepath.Dir(path)), writing: make(chan struct{}, 1),
 		id: id, live: live, revision: 1, stored: 1, removing: map[string]D{}, unsynced: map[string]bool{}, halting: map[string]halts{}, committing: map[string][]chan struct{}{}, closing: func() <-chan struct{} { return nil }}
 }
 
@@ -303,6 +304,9 @@ func (s *standingSet[D]) publish(ctx context.Context, definitions []D, renamed, 
 	}
 	if len(data) > s.limit {
 		return publishedOld, s.full
+	}
+	if err := s.directory.ensure(); err != nil {
+		return publishedOld, err
 	}
 	temporary, err := writeTemporary(s.path, data)
 	if err != nil {

@@ -24,6 +24,7 @@ import (
 // TestMonitorProbeProcess is the command monitor tests probe with. The named
 // file says what it does, so a test can change the outcome between probes.
 func TestMonitorProbeProcess(t *testing.T) {
+	t.Parallel()
 	path := os.Getenv("CONTROL_TEST_MONITOR_PROBE")
 	if path == "" {
 		return
@@ -112,6 +113,7 @@ func (f *monitorFixture) probeOnce(t *testing.T, m model.EventMonitor) monitorRe
 }
 
 func TestMonitorCommandReadings(t *testing.T) {
+	t.Parallel()
 	f := newMonitorFixture(t)
 	setTestSecret(t, f.Node, "domain.admin.password", "private-token")
 	for _, tc := range []struct {
@@ -156,6 +158,7 @@ func TestMonitorCommandReadings(t *testing.T) {
 
 // None of these say anything about what the probe looks at.
 func TestMonitorCommandDidNotRun(t *testing.T) {
+	t.Parallel()
 	f := newMonitorFixture(t)
 	setTestSecret(t, f.Node, "domain.admin.password", "private-token")
 	script := newProbeScript(t, "ok up")
@@ -188,6 +191,7 @@ func TestMonitorCommandDidNotRun(t *testing.T) {
 }
 
 func TestMonitorHTTPReadings(t *testing.T) {
+	t.Parallel()
 	f := newMonitorFixture(t)
 	setTestSecret(t, f.Node, "api.token", "private-token")
 	setTestSecret(t, f.Node, "line.token", "private\ntoken")
@@ -264,6 +268,7 @@ func TestMonitorHTTPReadings(t *testing.T) {
 
 // Whatever keeps this node from running a probe leaves the state alone.
 func TestMonitorUnknownReadingsKeepState(t *testing.T) {
+	t.Parallel()
 	f := newMonitorFixture(t)
 	setTestSecret(t, f.Node, "domain.admin.password", "private-token")
 	script := newProbeScript(t, "ok up")
@@ -474,6 +479,7 @@ func TestMonitorProbeGivesWayToMaintenance(t *testing.T) {
 // A lease is published only when no probe is left, and none starts while it is
 // held. Real invocations refuse it as before.
 func TestMonitorProbeGivesWayToLease(t *testing.T) {
+	t.Parallel()
 	for _, waiting := range []bool{true, false} {
 		t.Run(fmt.Sprintf("waiting=%v", waiting), func(t *testing.T) {
 			f := newMonitorFixture(t)
@@ -517,6 +523,7 @@ func TestMonitorProbeGivesWayToLease(t *testing.T) {
 // A probe that starts while a lease is being stored waits for it, and one that
 // does not end in time keeps the lease and the reservation away.
 func TestMonitorProbeRacesLease(t *testing.T) {
+	t.Parallel()
 	f := newMonitorFixture(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
@@ -568,6 +575,7 @@ func TestMonitorProbeRacesLease(t *testing.T) {
 // The scheduler spreads first probes, keeps its interval without catching up,
 // runs four probes at once and one per monitor, and ends with them.
 func TestMonitorScheduler(t *testing.T) {
+	t.Parallel()
 	f := newMonitorFixture(t)
 	dir := t.TempDir()
 	synctest.Test(t, func(t *testing.T) {
@@ -718,6 +726,7 @@ func probingCount(n *Node) int {
 
 // A lease lasts for its whole time, however long probes took to end.
 func TestLeaseStartsAfterProbesEnd(t *testing.T) {
+	t.Parallel()
 	f := newMonitorFixture(t)
 	background, release, err := f.work.EnterBackground(t.Context())
 	if err != nil {
@@ -735,6 +744,7 @@ func TestLeaseStartsAfterProbesEnd(t *testing.T) {
 // A state write that hangs keeps one goroutine, not a growing number, and holds
 // up neither maintenance, nor a lease, nor other probes.
 func TestMonitorStateWriteHangs(t *testing.T) {
+	t.Parallel()
 	f := newMonitorFixture(t)
 	dir := t.TempDir()
 	synctest.Test(t, func(t *testing.T) {
@@ -833,6 +843,7 @@ func retained(l *eventLog) []loggedEvent {
 // While the gateway gives no answer, a monitor goes on under the last decision
 // for an hour. It can then report the outage itself.
 func TestMonitorDuringGatewayOutage(t *testing.T) {
+	t.Parallel()
 	f := newMonitorFixture(t)
 	vault := &fakeFleetVault{key: "key-1", owner: "owner-1", enforced: true, allowances: [][]string{{f.Identity.ID}}}
 	vault.install(f.Node)
@@ -901,6 +912,7 @@ func TestMonitorDuringGatewayOutage(t *testing.T) {
 // A monitor created again under the same ID waits for the old one's probe, and
 // changed counters reach the file without another probe.
 func TestMonitorSchedulerBookkeeping(t *testing.T) {
+	t.Parallel()
 	f := newMonitorFixture(t)
 	dir := t.TempDir()
 	synctest.Test(t, func(t *testing.T) {
@@ -988,6 +1000,7 @@ func TestMonitorSchedulerBookkeeping(t *testing.T) {
 
 // A line that ends where output was left out is not a line of the probe.
 func TestMonitorTruncatedOutput(t *testing.T) {
+	t.Parallel()
 	long := strings.Repeat(" ", captureLimit)
 	for _, tc := range []struct{ output, state string }{
 		{"up\n" + long, "up"},
@@ -1013,6 +1026,7 @@ func TestMonitorTruncatedOutput(t *testing.T) {
 
 // Permission to pause a monitor does not disclose it.
 func TestMonitorPauseOnlyCaller(t *testing.T) {
+	t.Parallel()
 	client, worker, other := cluster(t, true, func(i int, cfg *Config) {
 		if i == 1 {
 			cfg.Allow = map[string][]string{"source": {"*"}, "consumer": {model.MonitorsPause}}
@@ -1065,6 +1079,7 @@ func probeNow(t *testing.T, ctx context.Context, n *Node, id string) {
 
 // A change on one worker runs a command on another.
 func TestMonitorTriggersSubscribedAction(t *testing.T) {
+	t.Parallel()
 	client, source, consumer := cluster(t, true, nil)
 	manualProbes(source)
 	ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
@@ -1113,6 +1128,7 @@ func TestMonitorTriggersSubscribedAction(t *testing.T) {
 // Only an account client, its exact grant or the local API manages monitors,
 // with the authority a task of the probe's capability needs.
 func TestMonitorAuthority(t *testing.T) {
+	t.Parallel()
 	client, worker, other := cluster(t, true, func(i int, cfg *Config) {
 		if i == 1 {
 			cfg.Allow = map[string][]string{"source": {"*"}, "consumer": {"monitors.*", "access.grant", "http.request"}}
@@ -1188,6 +1204,7 @@ func TestMonitorAuthority(t *testing.T) {
 // An instruction-only node stores a monitor only through an exact grant, which
 // needs the probe's capability too.
 func TestMonitorOnInstructionOnlyNode(t *testing.T) {
+	t.Parallel()
 	script := newProbeScript(t, "ok")
 	for _, allowed := range []bool{true, false} {
 		f := newLifetimeFixture(t, true, true, nil, func(cfg *Config) {
@@ -1224,6 +1241,7 @@ func TestMonitorOnInstructionOnlyNode(t *testing.T) {
 // The fleet lock is asked again for every probe, for this node alone and with
 // the principal that created the monitor.
 func TestMonitorHonoursFleetLock(t *testing.T) {
+	t.Parallel()
 	f := newFleetVaultFixture(t, true)
 	n := f.first
 	manualProbes(n)

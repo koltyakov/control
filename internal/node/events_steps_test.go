@@ -116,6 +116,7 @@ func stepKinds(t *testing.T) map[string]*stepKind {
 // A step of an earlier definition that hangs holds up a change no longer than its
 // request or the node. The change is in effect by then, and the answer says both.
 func TestHangingStepDoesNotHoldChange(t *testing.T) {
+	t.Parallel()
 	for name := range stepKinds(t) {
 		for effect, want := range map[string]string{"paused": "first paused=true", "removed": "", "in effect": "first paused=false"} {
 			for _, stopping := range []bool{false, true} {
@@ -130,6 +131,7 @@ func TestHangingStepDoesNotHoldChange(t *testing.T) {
 						}
 						closed := make(chan struct{})
 						*kind.closing = func() <-chan struct{} { return closed }
+						waiting := stepWaits(kind.closing)
 						var full atomic.Bool
 						rename := *kind.rename
 						*kind.rename = func(from, to string) error {
@@ -145,11 +147,7 @@ func TestHangingStepDoesNotHoldChange(t *testing.T) {
 						defer cancel()
 						done := make(chan error, 1)
 						go func() { done <- kind.changes[effect](ctx, "rule") }()
-						select {
-						case err := <-done:
-							t.Fatal("did not wait", err)
-						case <-time.After(100 * time.Millisecond):
-						}
+						waitsForStep(t, effect, waiting, done) // Its write has ended by then.
 						full.Store(false)
 						// Nobody else waits for it.
 						other, stop := context.WithTimeout(t.Context(), 5*time.Second)
@@ -190,6 +188,7 @@ func TestHangingStepDoesNotHoldChange(t *testing.T) {
 // Waiting for a step of an expired record before its place is taken ends as well.
 // Nothing has changed then.
 func TestHangingStepDoesNotHoldTakeover(t *testing.T) {
+	t.Parallel()
 	for name := range stepKinds(t) {
 		for _, stopping := range []bool{false, true} {
 			t.Run(fmt.Sprint(name, " stopping=", stopping), func(t *testing.T) {
@@ -245,13 +244,10 @@ func TestNodeStopsWhileChangeWaitsForStep(t *testing.T) {
 	end := f.eventSubs.commitLocked("vpn")
 	f.eventSubs.mu.Unlock()
 	defer end()
+	waiting := stepWaits(&f.eventSubs.closing)
 	done := make(chan error, 1)
 	go func() { _, err := f.eventSubs.pause(context.Background(), "vpn"); done <- err }()
-	select {
-	case err := <-done:
-		t.Fatal("did not wait", err)
-	case <-time.After(100 * time.Millisecond):
-	}
+	waitsForStep(t, "the pause", waiting, done) // It is stored by then.
 	began := time.Now()
 	if err := f.Close(); err != nil || time.Since(began) > 5*time.Second {
 		t.Fatal(time.Since(began), err)
@@ -280,6 +276,7 @@ func lockedMonitor(t *testing.T) (*monitorFixture, *fakeFleetVault) {
 
 // A change is given up for the emission rate only if it could be announced at all.
 func TestRateLimitDoesNotEndChangeWithoutPermission(t *testing.T) {
+	t.Parallel()
 	f, vault := lockedMonitor(t)
 	lapse := true
 	f.events.now = func() time.Time { // Called first with the log's writer held.
@@ -406,6 +403,7 @@ func TestAnnouncementRenewalGivesWay(t *testing.T) {
 // What a removal says does not depend on whether something else was written since a
 // pending removal expired.
 func TestExpiredPendingRemovalIsNotRemovedAgain(t *testing.T) {
+	t.Parallel()
 	for _, interposed := range []bool{false, true} {
 		s := openEventShares(filepath.Join(t.TempDir(), "shares.json"))
 		now := time.Now().UTC()
@@ -604,6 +602,7 @@ func TestLateRequestEndsWhenRuleExpires(t *testing.T) {
 // After positions could not be stored, no other event is begun for any source, also
 // by a pull that had read its page before.
 func TestFailedCheckpointStopsOtherPulls(t *testing.T) {
+	t.Parallel()
 	f := newConsumer(t)
 	other := strings.Repeat("6", 64)
 	otherLog := openEventLog(filepath.Join(t.TempDir(), "log.jsonl"), other)

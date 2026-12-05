@@ -471,19 +471,74 @@ func TestEventSubscribeFailureAndShare(t *testing.T) {
 			}
 		}
 		_, err := f.subscribe("consumer", testSubscription("rule", "new"))
-		failedRule(t, err, "unknown", EventRuleRefused, created(EventShareWidened))
+		failedRule(t, err, "unknown", EventRuleRefused, created(EventShareChanged))
 		if len(f.shares[eventSourceID]) != 0 {
 			t.Fatal("a revoked permission was restored", f.shares)
 		}
 	})
 	t.Run("refused replacement", func(t *testing.T) {
+		// A share has one expiry for all types. What was added for the refused
+		// definition must not stay readable for as long as the former one lasts.
+		soon, later := time.Now().Add(time.Hour).UTC(), time.Now().Add(24*time.Hour).UTC()
+		for name, expires := range map[string][2]*time.Time{
+			"permanent, temporary": {nil, &soon}, "temporary, permanent": {&soon, nil}, "later, sooner": {&later, &soon}, "sooner, later": {&soon, &later}, "permanent": {nil, nil},
+		} {
+			t.Run(name, func(t *testing.T) {
+				f := newEventFleet(t)
+				rule := func(typ string, expires *time.Time) model.EventSubscription {
+					s := testSubscription("rule", typ)
+					s.Expires = expires
+					return s
+				}
+				f.mustSubscribe("consumer", rule("old", expires[0]))
+				f.fail = failMethod(model.EventsSubscribe, false, errEventRefused)
+				_, err := f.subscribe("consumer", rule("new", expires[1]))
+				report := failedRule(t, err, "unknown", EventRuleRefused, created(EventShareRewritten))
+				share := f.share(eventSourceID, ruleShare)
+				if report.Incomplete() || !sameShareGrant(*share, model.EventShare{Types: []string{"old"}, Expires: expires[0]}) {
+					t.Fatal(report, share)
+				}
+			})
+		}
+	})
+	t.Run("refused replacement of an expired rule", func(t *testing.T) {
 		f := newEventFleet(t)
 		f.mustSubscribe("consumer", testSubscription("rule", "old"))
+		past := time.Now().Add(-time.Hour).UTC()
+		f.share(eventSourceID, ruleShare).Expires = &past
 		f.fail = failMethod(model.EventsSubscribe, false, errEventRefused)
 		_, err := f.subscribe("consumer", testSubscription("rule", "new"))
-		report := failedRule(t, err, "unknown", EventRuleRefused, created(EventShareWidened))
-		if !strings.Contains(report.Shares[0].Detail, "types added") || !slices.Equal(f.share(eventSourceID, ruleShare).Types, []string{"new", "old"}) {
-			t.Fatal(report, f.shares)
+		failedRule(t, err, model.OutcomeNotAccepted, EventRuleRefused, created(EventShareRemoved))
+		if len(f.shares[eventSourceID]) != 0 {
+			t.Fatal("an expired permission came back", f.shares)
+		}
+	})
+	t.Run("refused replacement, share not restored", func(t *testing.T) {
+		for name, test := range map[string]struct {
+			err   error
+			state string
+		}{"refused": {errEventRefused, EventShareWidened}, "lost": {errEventLost, EventShareUnknown}} {
+			t.Run(name, func(t *testing.T) {
+				f := newEventFleet(t)
+				f.mustSubscribe("consumer", testSubscription("rule", "old"))
+				writes := 0
+				f.fail = func(_, method string) (bool, error) {
+					if method == model.EventsSubscribe {
+						return false, errEventRefused
+					}
+					if method == model.EventsShare {
+						if writes++; writes == 2 {
+							return false, test.err
+						}
+					}
+					return false, nil
+				}
+				_, err := f.subscribe("consumer", testSubscription("rule", "new"))
+				report := failedRule(t, err, "unknown", EventRuleRefused, created(test.state))
+				if !strings.Contains(report.Shares[0].Detail, "types and the expiry added") || writes != 2 {
+					t.Fatal(report, writes)
+				}
+			})
 		}
 	})
 	t.Run("not narrowed", func(t *testing.T) {

@@ -199,6 +199,7 @@ func TestDesktopWaitersDoNotBlockFiles(t *testing.T) {
 }
 
 func TestDesktopAdmissionPreservesCrossProfileLock(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	trace := filepath.Join(t.TempDir(), "trace")
@@ -229,6 +230,7 @@ func TestDesktopAdmissionPreservesCrossProfileLock(t *testing.T) {
 }
 
 func TestPeerDesktopPoolVisibility(t *testing.T) {
+	t.Parallel()
 	for _, relay := range []bool{true, false} {
 		t.Run(fmt.Sprintf("relay=%v", relay), func(t *testing.T) {
 			source, worker, _ := cluster(t, relay, func(i int, cfg *Config) {
