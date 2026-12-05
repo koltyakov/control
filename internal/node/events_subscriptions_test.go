@@ -1054,7 +1054,7 @@ func TestEventSubscriptionReplacedDuringPage(t *testing.T) {
 
 // Once a pause, replacement or removal is acknowledged, no task of the earlier
 // definition is accepted, even if its submission was already waiting. Tasks
-// accepted before continue.
+// accepted before a pause or replacement continue; removal cancels them.
 func TestEventSubscriptionChangeEndsPendingAdmission(t *testing.T) {
 	t.Parallel()
 	for name, change := range map[string]func(f *consumerFixture) error{
@@ -1100,10 +1100,12 @@ func TestEventSubscriptionChangeEndsPendingAdmission(t *testing.T) {
 			if len(f.tasks) != 1 {
 				t.Fatal("task accepted after the change", len(f.tasks), err)
 			}
-			close(f.block)
 			want := "succeeded"
 			if name == "remove" {
+				// Keep the provider blocked so only cancellation can finish it.
 				want = "cancelled"
+			} else {
+				close(f.block)
 			}
 			if task := f.wait(t, accepted); task.State != want {
 				t.Fatal("accepted task", task.State)

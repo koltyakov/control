@@ -35,6 +35,8 @@ func openLocalNode(t *testing.T, cfg Config) *Node {
 	}
 	n.ctx, n.cancel = context.WithCancel(context.Background())
 	t.Cleanup(func() { _ = n.Close() })
+	// This fixture does not start the scheduler that normally closes the writer.
+	t.Cleanup(n.eventMonitors.close)
 	return n
 }
 

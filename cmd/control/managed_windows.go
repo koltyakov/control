@@ -476,13 +476,22 @@ func waitManagedReady(ctx context.Context, dir string, want managedReady) error 
 	defer cancel()
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
+	path := managedReadyPath(dir, want.ID)
+	confirmed := false
 	for {
-		var ready managedReady
-		err := store.Read(managedReadyPath(dir, want.ID), &ready)
-		if err == nil && ready == want {
-			return os.Remove(managedReadyPath(dir, want.ID))
+		var err error
+		if !confirmed {
+			var ready managedReady
+			err = store.Read(path, &ready)
+			confirmed = err == nil && ready == want
 		}
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
+		if confirmed {
+			err = os.Remove(path)
+			if err == nil || errors.Is(err, os.ErrNotExist) {
+				return nil
+			}
+		}
+		if err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
 			return err
 		}
 		select {

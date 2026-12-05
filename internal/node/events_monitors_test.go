@@ -63,6 +63,10 @@ func (f *monitorFixture) attach(n *Node) {
 func (f *monitorFixture) restart(t *testing.T) {
 	t.Helper()
 	f.idle()
+	// Fixture cleanup must not flush this crashed instance over its successor.
+	f.eventMonitors.mu.Lock()
+	f.eventMonitors.closed = true
+	f.eventMonitors.mu.Unlock()
 	if err := f.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -532,6 +536,22 @@ func TestMonitorEmissionFailures(t *testing.T) {
 	f.restart(t)
 	if f.read(t, "m", "d"); f.changes(t) != "b>c c>d" {
 		t.Fatal(f.changes(t))
+	}
+}
+
+func TestLocalNodeCleanupFlushesMonitorCounters(t *testing.T) {
+	data := t.TempDir()
+	var statePath string
+	t.Run("local node", func(t *testing.T) {
+		f := &monitorFixture{now: time.Now()}
+		f.attach(localNode(t, func(cfg *Config) { cfg.DataDir = data }))
+		statePath = f.eventMonitors.statePath
+		f.monitor(t, "owner", eventMonitorFor("m"))
+		f.read(t, "m", "up", "up") // The second probe only changes counters.
+	})
+	states, err := readMonitorStates(statePath)
+	if err != nil || states["m"].Probes != 2 {
+		t.Fatalf("monitor state after fixture cleanup: probes=%d, err=%v", states["m"].Probes, err)
 	}
 }
 

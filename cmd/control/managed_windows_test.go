@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -14,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/koltyakov/control/internal/buildinfo"
@@ -22,6 +24,7 @@ import (
 	"github.com/koltyakov/control/internal/processutil"
 	"github.com/koltyakov/control/internal/store"
 	"github.com/koltyakov/control/internal/update"
+	"golang.org/x/sys/windows"
 )
 
 func TestWindowsManagedExecutableStablePath(t *testing.T) {
@@ -186,6 +189,55 @@ func TestWindowsTemporaryHandoffReplacesRuntimeAndFinishes(t *testing.T) {
 			t.Fatalf("temporary updater did not finish: %s", data)
 		case <-ticker.C:
 		}
+	}
+}
+
+func TestWindowsHandoffWaitsForLockedReadinessFile(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		share uint32
+	}{
+		{"exclusive", 0},
+		{"readable but not removable", windows.FILE_SHARE_READ},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			want := managedReady{ID: identity.NewID(), SHA256: strings.Repeat("a", 64)}
+			path := managedReadyPath(dir, want.ID)
+			if err := store.Write(path, want); err != nil {
+				t.Fatal(err)
+			}
+			name, err := windows.UTF16PtrFromString(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			handle, err := windows.CreateFile(name, windows.GENERIC_READ, tc.share, nil, windows.OPEN_EXISTING, 0, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			lock := os.NewFile(uintptr(handle), path)
+			defer func() { _ = lock.Close() }()
+
+			synctest.Test(t, func(t *testing.T) {
+				done := make(chan error, 1)
+				go func() { done <- waitManagedReady(t.Context(), dir, want) }()
+				synctest.Wait()
+				select {
+				case err := <-done:
+					t.Fatalf("handoff finished before lock release: %v", err)
+				default:
+				}
+				if err := lock.Close(); err != nil {
+					t.Fatal(err)
+				}
+				if err := <-done; err != nil {
+					t.Fatalf("handoff after lock release: %v", err)
+				}
+			})
+			if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("readiness file was not consumed: %v", err)
+			}
+		})
 	}
 }
 
