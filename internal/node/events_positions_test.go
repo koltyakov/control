@@ -525,6 +525,14 @@ func TestReplacedRuleKeepsCounts(t *testing.T) {
 	}
 	replace(2, "fired=1 skipped=2 expired=0 failed=0 denied=0")
 	f.wait(t, f.state(t, "vpn").LastTaskID)
+	// The terminal record can be visible before the task releases admission.
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	eventually(t, ctx, func() bool {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return len(f.cancels) == 0 && len(f.accepting) == 0
+	})
 	resume := f.holdTasks(t)
 	f.pull(t) // The second event would run now, and waits.
 	f.counts(t, "vpn", "fired=1 skipped=2 expired=0 failed=0 denied=0")

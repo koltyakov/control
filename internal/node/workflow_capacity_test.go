@@ -182,66 +182,61 @@ func TestWorkflowCapacityFailureDrainsStartedChildren(t *testing.T) {
 	n := localNode(t, nil)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	siblingStarted, allowSibling, failed := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	siblingStarted, allowSibling := make(chan struct{}), make(chan struct{})
 	var calls atomic.Int32
 	if err := n.Register(provider{cap: model.Capability{Name: "test.workflow", InputSchema: schema(nil)}, run: func(ctx context.Context, args json.RawMessage, e Execution) (any, error) {
 		calls.Add(1)
 		var name string
-		_ = json.Unmarshal(args, &name)
-		if name == "bad" {
+		if err := json.Unmarshal(args, &name); err != nil {
+			return nil, err
+		}
+		switch name {
+		case "bad":
 			select {
 			case <-siblingStarted:
+				return nil, errors.New("planned failure")
 			case <-ctx.Done():
 				return nil, ctx.Err()
 			}
-			close(failed)
-			return nil, errors.New("planned failure")
-		}
-		close(siblingStarted)
-		select {
-		case <-allowSibling:
+		case "sibling":
+			close(siblingStarted)
+			select {
+			case <-allowSibling:
+				return nil, nil
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		case "after-failure":
+			// The coordinator must have observed bad's outcome to start this step.
+			close(allowSibling)
 			return nil, nil
-		case <-ctx.Done():
-			return nil, ctx.Err()
+		default:
+			return nil, fmt.Errorf("unexpected workflow step %q started", name)
 		}
 	}}); err != nil {
 		t.Fatal(err)
 	}
 	steps := []WorkflowStep{}
-	for _, name := range []string{"bad", "sibling", "unstarted", "dependent"} {
+	for _, name := range []string{"bad", "sibling", "unstarted", "dependent", "after-failure"} {
 		step := workflowTestStep(name, "", "test.workflow")
 		step.Task.Args = model.JSON(name)
-		if name == "dependent" {
+		if name == "dependent" || name == "after-failure" {
 			step.Needs = []string{"bad"}
+		}
+		if name == "after-failure" {
+			step.When = model.WorkflowWhenAlways
 		}
 		steps = append(steps, step)
 	}
-	type outcome struct {
-		result any
-		err    error
+	results, err := runCleanupWorkflow(ctx, n, steps, 2)
+	if err == nil || results["bad"].State != "failed" {
+		t.Fatal("workflow did not report the failed step", results, err)
 	}
-	done := make(chan outcome, 1)
-	go func() {
-		result, err := n.workflowRun(ctx, model.JSON(map[string]any{"steps": steps, "maxParallel": 2}), Execution{Log: io.Discard})
-		done <- outcome{result, err}
-	}()
-	select {
-	case <-failed:
-	case <-ctx.Done():
-		t.Fatal(ctx.Err())
+	if len(results) != 3 || calls.Load() != 3 {
+		t.Fatalf("unexpected steps after failure: results=%v calls=%d", resultNames(results), calls.Load())
 	}
-	// Wait until the failed child's durable outcome is visible, then let its
-	// already accepted sibling complete. Neither later step may be submitted.
-	pipelineFinished(t, n, ctx, n.Identity.ID, "bad", "failed")
-	close(allowSibling)
-	select {
-	case got := <-done:
-		results := got.result.(map[string]model.Task)
-		if got.err == nil || len(results) != 2 || results["sibling"].State != "succeeded" || calls.Load() != 2 {
-			t.Fatal("failure did not stop new work or drain sibling", results, got.err, calls.Load())
-		}
-	case <-ctx.Done():
-		t.Fatal(ctx.Err())
+	if results["after-failure"].State != "succeeded" || results["sibling"].State != "succeeded" {
+		t.Fatal("workflow did not drain its sibling after observing failure", results)
 	}
 }
 

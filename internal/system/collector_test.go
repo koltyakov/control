@@ -54,6 +54,18 @@ func TestCPUUsageInterruptAccounting(t *testing.T) {
 	}
 }
 
+// Back-to-back refreshes can land on the same wall-clock tick on Windows.
+func waitPastSampleTime(t *testing.T, sampledAt time.Time) {
+	t.Helper()
+	deadline := time.Now().Add(time.Second)
+	for !time.Now().After(sampledAt) {
+		if time.Until(deadline) <= 0 {
+			t.Fatalf("wall clock did not advance past sample time %v", sampledAt)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
 func TestPeriodicAndRequestedSampling(t *testing.T) {
 	for _, interval := range []time.Duration{-time.Second, 100 * time.Millisecond} {
 		t.Run(interval.String(), func(t *testing.T) {
@@ -64,6 +76,7 @@ func TestPeriodicAndRequestedSampling(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			waitPastSampleTime(t, first.SampledAt)
 			done := make(chan struct{})
 			go func() { defer close(done); collector.Run(ctx) }()
 			defer func() { cancel(); <-done }()
@@ -103,6 +116,7 @@ func TestStaticHostDetailsPersistAcrossSamples(t *testing.T) {
 	if first.Platform == "" || first.KernelVersion == "" {
 		t.Fatal("static host details were not reported", first)
 	}
+	waitPastSampleTime(t, first.SampledAt)
 	second, err := c.Refresh(context.Background())
 	if err != nil {
 		t.Fatal(err)
