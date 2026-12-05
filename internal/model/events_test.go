@@ -138,14 +138,14 @@ func TestConsoleEventPositionValidation(t *testing.T) {
 }
 
 func TestEventReadRequestBounds(t *testing.T) {
-	for _, q := range []EventReadRequest{{}, {Cursor: "e:0", Types: []string{"*"}, Limit: 256, MaxAgeSeconds: 604800, WaitSeconds: 30}} {
+	for _, q := range []EventReadRequest{{}, {Cursor: "e:0", Types: []string{"*"}, Limit: 256, MaxAgeSeconds: 7776000, WaitSeconds: 30}} {
 		if err := q.Validate(); err != nil {
 			t.Error(q, err)
 		}
 	}
 	for _, q := range []EventReadRequest{
 		{Cursor: "bad"}, {Types: make([]string, 17)}, {Types: []string{""}}, {Limit: -1}, {Limit: 257},
-		{MaxAgeSeconds: -1}, {MaxAgeSeconds: 604801}, {WaitSeconds: -1}, {WaitSeconds: 31},
+		{MaxAgeSeconds: -1}, {MaxAgeSeconds: 7776001}, {WaitSeconds: -1}, {WaitSeconds: 31},
 	} {
 		if q.Validate() == nil {
 			t.Error("accepted", q)

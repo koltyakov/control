@@ -23,7 +23,7 @@ import (
 const (
 	eventLogVersion       = 1
 	maxRetainedEventBytes = 8 << 20
-	maxEventAge           = 168 * time.Hour
+	maxEventAge           = model.MaxEventReadAgeSeconds * time.Second
 	// Dropped events stay in the file until this much has accumulated or the
 	// first of them has waited this long, so a log at its bounds is not
 	// rewritten for every new event.

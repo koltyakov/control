@@ -253,6 +253,7 @@ const icons = {
   activity: '<path d="M3 12h4l3-8 4 16 3-8h4"/>',
   events: '<path d="M13 3 5 14h6l-1 7 8-11h-6z"/>',
   bell: '<path d="M6 9a6 6 0 0 1 12 0c0 6 2 7 2 8H4c0-1 2-2 2-8m4 12h4"/>',
+  code: '<path d="m8 7-5 5 5 5m8-10 5 5-5 5"/>',
   error: '<circle cx="12" cy="12" r="9"/><path d="m9 9 6 6m0-6-6 6"/>',
   warning: '<path d="M12 4 2.5 20h19zM12 10v4m0 3h.01"/>',
   info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/>',
@@ -2919,23 +2920,23 @@ function enhanceSelects(root) {
 
 /** @type {ReturnType<typeof setTimeout> | undefined} */
 let toastTimer;
-/** @param {string} message @param {string} [view] Page of the View link. @returns {void} */
-function toast(message, view = "") {
+/** @param {string} message @param {{label: string, run: () => void}} [action] @returns {void} */
+function toast(message, action) {
   clearTimeout(toastTimer);
   $("#toast").textContent = message;
-  if (view) {
-    const link = document.createElement("a");
-    link.href = view;
-    link.textContent = "View";
-    link.addEventListener("click", () => {
+  if (action) {
+    const button = document.createElement("button");
+    button.textContent = action.label;
+    button.addEventListener("click", () => {
       $("#toast").hidden = true;
+      action.run();
     });
-    $("#toast").append(link);
+    $("#toast").append(button);
   }
   $("#toast").hidden = false;
   toastTimer = setTimeout(() => {
     $("#toast").hidden = true;
-  }, 5000);
+  }, action ? 8000 : 5000);
 }
 /** @type {HTMLFormElement | null} */
 let pendingIssuance = null;

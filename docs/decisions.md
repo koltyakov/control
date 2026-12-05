@@ -1888,6 +1888,8 @@ The extension needs MCP revision 2026-07-28, so the server hides it from hosts t
 
 ## D214: Console shares and sealed browser reads
 
+Extended by [D216](#d216-browser-local-clearing-retention-and-desktop-notifications) for clearing, retention and desktop notifications.
+
 Some events are only meant to be seen. A subscription would need an action, a target service and often a credential for that. The web console is open already, but it opens no peer connections and the gateway must not hold event content.
 
 A share gets a third audience, `console`, next to named readers and the fleet. The browser is a reader, so nothing has to run and no new kind of record is needed. The share is also the owner's choice of what is worth showing. Without it, every event of a busy log would be a notification. It admits no worker, and one share never has more than one audience.
@@ -1915,3 +1917,15 @@ The position of a hint was not reused. It moves with every event, so an open con
 The node computes the position from the log and its shares each time instead of updating it. Events and changes of shares can then arrive in any order. A report is best effort. The node sends at most one a second and repeats the last one about every five minutes, which covers one that the gateway dropped for its rate. A lost report delays the console and costs no event.
 
 Nodes send reports only to a gateway that advertises `consoleEvents`, and the gateway accepts them only from a node that registered support in its exact signed bytes, for the reasons in D211.
+
+## D216: Browser-local clearing, retention and desktop notifications
+
+Notifications pile up, and people expect to clear them. Deleting the events would be the wrong operation. The log belongs to its machine, subscriptions and other workers read it by position, and the console's route only reads. A browser therefore remembers what it no longer lists: one position per machine and log for everything cleared at once, and single sequence numbers after it. Those numbers go when the machine has dropped the events. This follows the read positions of [D214](#d214-console-shares-and-sealed-browser-reads), with the same cost. Another browser still lists what was cleared here.
+
+Read notifications leave the list after 30 days by default, or 1, 7 or 90. The time counts from the event and not from when it was read, because a read position has no time for each event. Unread ones are exempt, since removing something nobody saw would defeat the purpose.
+
+A log kept events for at most 168 hours, so that default could never have had an effect. The limit is now 90 days. The limits of 4,096 events and 8 MiB, which bound disk and memory, are unchanged. Only a machine that records little keeps events longer. A subscription still starts nothing for an event older than its `maxAgeSeconds`, at most one day, and task tombstones are kept for longer than 90 days by default.
+
+Desktop notifications use the page's own `Notification` interface and need an open tab. Web Push would also reach a closed browser, but the gateway would have to store push addresses and contact browser vendors, and fetching the event would still need a live session. A [subscription](events.md#call-a-webhook-instead) covers that case. The setting is off at first because it has two costs. The system may keep the title and machine name outside the console, and a background tab that keeps reading keeps its session alive. Messages and data stay in the console.
+
+Every tab reads for itself. A tab claims an alert under a Web Lock before it shows it, so that only one does. The tab in front holds another lock, and background tabs leave the alert to it. This needs no service worker and no gateway state.

@@ -194,7 +194,7 @@ control event follow --node gatehouse --json
 
 A cursor is an opaque position. Pass the returned one to the next read. It also moves past events that the filter left out. `hasMore` means that another page is ready. `truncated` means that the node no longer has every event after your cursor, because they left retention or because the log was replaced. Check the real state of whatever you follow in that case, because some events are gone.
 
-A log keeps at most 4,096 events, 8 MiB and 168 hours, whichever limit it reaches first. The oldest events go first.
+A log keeps at most 4,096 events, 8 MiB and 90 days, whichever limit it reaches first. The oldest events go first.
 
 `follow` prints events from several machines as they happen, until you interrupt it. Without `--node` it covers the machines of the fleet that support events, up to 256. It leaves out [Hybrid System companions](installation.md#hybrid-user-and-system-contexts), which you have to name. It reports on stderr how many machines are offline, unsupported or unreadable, so do not read silence from those as "nothing happened". An offline machine keeps its place, and `follow` catches up when it returns.
 
@@ -237,8 +237,22 @@ The console reads the source's log when you look, so some limits follow:
 
 - **Nothing arrives while no console is open.** Use a [subscription](#send-a-telegram-message-when-a-vpn-drops) that sends a message for anything urgent.
 - **An offline machine shows nothing new.** What it records meanwhile appears after it reconnects, while the log still has it. To hear that a machine lost its connection, let another machine monitor it.
-- History lasts as long as the log, at most 4,096 events, 8 MiB and 168 hours. Removing the share ends access to all of it.
-- Each browser remembers for itself what was read.
+- History lasts as long as the log, at most 4,096 events, 8 MiB and 90 days. Removing the share ends access to all of it.
+- Each browser remembers for itself what was read and cleared.
+
+### Desktop notifications
+
+Switch on **Desktop notifications** in the bell's menu to hear of new errors and warnings while the console is in the background. The browser asks for permission once. The setting belongs to this browser and login, and is off at first. It needs a desktop browser.
+
+A notification shows the event's title and the machine's name, never its message or data. Your system may still show it on a locked screen and keep it in its history. Several new alerts share one notification. Of several console tabs only one shows it, and none does while a console tab is in front, where a short message appears instead. Clicking it opens the event.
+
+A console tab has to stay open and signed in. Browsers slow background tabs down, so an alert can take about a minute, and a tab that the browser suspended shows nothing. With the setting on, a background tab keeps reading, which counts as activity. Its [session](console.md#credentials-sessions-and-limits) then lasts up to the full 7 days instead of ending after 24 idle hours.
+
+### Clear notifications
+
+The ✕ of a notification clears it, **Clear all** clears everything, and with a filter **Clear shown** clears what is listed. You can undo it for a few seconds. Read notifications also leave the list by themselves once the event is 30 days old. Choose 1, 7, 30 or 90 days below the list. Unread ones stay until you read or clear them, or their log drops them.
+
+Both only tidy the list in this browser. They delete nothing on the machine, because subscriptions and other readers use the same log, and they change nothing in another browser. The log removes events by its own limits. To end access to them in the console, remove the share.
 
 The console needs the machine's permission as well as the share: its `allow` rules have to let account clients use `events.read`. The machine must be enabled and reach its gateway over HTTPS, or over loopback HTTP for development. A [fleet lock](#the-fleet-lock) does not apply to these reads. Only the owner's signed-in browser can make them, and no access key can, not even the one that created the share. A System companion of a Hybrid machine needs a share of its own.
 
@@ -676,7 +690,7 @@ After you moved to another key, or the old one was revoked, the records still ca
 | Limit | Value |
 | --- | --- |
 | Event data, type, ID | 16 KiB, 96 characters, 64 characters |
-| Retained events per node | 4,096 events, 8 MiB and 168 hours |
+| Retained events per node | 4,096 events, 8 MiB and 90 days |
 | Emitting, per node | Burst of 60, then 1 per second |
 | Depth of a chain of events | 4 |
 | One read | 256 events, default 64, and 1 MiB; 16 type patterns; a wait of 30 seconds; 64 waiting reads per node |

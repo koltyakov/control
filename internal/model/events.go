@@ -71,10 +71,11 @@ const (
 	// MaxRetainedEvents bounds a source node's log by count.
 	MaxRetainedEvents = 4096
 
-	DefaultEventReadLimit   = 64
-	MaxEventReadLimit       = 256
-	MaxEventReadTypes       = 16
-	MaxEventReadAgeSeconds  = 7 * 24 * 60 * 60
+	DefaultEventReadLimit = 64
+	MaxEventReadLimit     = 256
+	MaxEventReadTypes     = 16
+	// MaxEventReadAgeSeconds is also how long a source keeps an event at most.
+	MaxEventReadAgeSeconds  = 90 * 24 * 60 * 60
 	MaxEventReadWaitSeconds = 30
 
 	MaxEventShares       = 64

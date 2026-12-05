@@ -569,7 +569,7 @@ func TestEventLogSurvivesWrongClocks(t *testing.T) {
 	now := real
 	l.now = func() time.Time { return now }
 	logEvent(t, l, "fresh", "", nil)
-	now = real.Add(-30 * 24 * time.Hour)
+	now = real.Add(-maxEventAge - time.Hour)
 	logEvent(t, l, "behind", "behind", nil)
 	now = real
 	logEvent(t, l, "fresh", "", nil)

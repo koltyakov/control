@@ -24,6 +24,7 @@
  * @property {ConsoleEvent[]} events
  * @property {string} older Position to continue before, or empty.
  * @property {number} head
+ * @property {number} base The machine no longer holds events up to here.
  * @property {number} offset Milliseconds from the machine's clock to this one.
  * @property {string} checked The reported position this was last read at.
  * @property {boolean} read Whether a read has succeeded.
@@ -35,6 +36,7 @@
  * @property {number} retryAt
  * @typedef {{epoch: string, seq: number, at: number}} ReadMarker Everything up to seq is read; at is when that was noted.
  * @typedef {{since: number, nodes: Record<string, ReadMarker>}} ReadState since is when this browser last was up to date with every machine.
+ * @typedef {{epoch: string, seq: number, also: number[]}} ClearedEvents Everything up to seq is cleared, and single later events.
  * @typedef {{epoch: string, seq: number}} AlertedPosition Alerts up to seq were shown by some tab.
  * @typedef {'error' | 'warning' | 'info'} NoticeLevel
  * @typedef {object} Notice An event prepared for display.
@@ -75,6 +77,12 @@ const jsonNotices = new Set();
 const pendingAlerts = new Set();
 /** @type {ReadState} */
 let readState = { since: 0, nodes: {} };
+/** @type {Record<string, ClearedEvents>} */
+let clearedEvents = {};
+// Days that read notifications stay listed.
+const retentionChoices = [1, 7, 30, 90],
+  retentionDefault = 30;
+let retentionDays = retentionDefault;
 let noticeReads = 0,
   noticesStarted = 0,
   loadingOlder = false,
@@ -157,6 +165,11 @@ window.addEventListener("storage", (event) => {
     desktopOn = event.newValue === "on";
     syncDesktopSwitch();
   }
+  if (state.session && (event.key === clearedKey() || event.key === retentionKey())) {
+    clearedEvents = loadCleared() || {};
+    retentionDays = loadRetention();
+    updateNotices();
+  }
   if (!state.session || event.key !== readStateKey() || !event.newValue) return;
   readState = loadReadState();
   updateNotices();
@@ -173,6 +186,8 @@ function startNotices() {
     saveReadState({});
   }
   desktopOn = loadDesktopChoice();
+  clearedEvents = loadCleared() || {};
+  retentionDays = loadRetention();
   syncFocusLock();
   updateBell();
 }
@@ -185,6 +200,8 @@ function resetNotices() {
   jsonNotices.clear();
   pendingAlerts.clear();
   readState = { since: 0, nodes: {} };
+  clearedEvents = {};
+  retentionDays = retentionDefault;
   Object.assign(noticeFilter, { level: "", node: "", type: "" });
   scrollToNotice = "";
   const menu = document.getElementById("bell-menu");
@@ -227,7 +244,7 @@ function syncNotices(manual) {
       continue;
     }
     if (!source) {
-      source = { epoch: "", events: [], older: "", head: 0, offset: 0, checked: "", read: false, dropped: false, busy: false, absent: 0, error: "", delay: 0, retryAt: 0 };
+      source = { epoch: "", events: [], older: "", head: 0, base: 0, offset: 0, checked: "", read: false, dropped: false, busy: false, absent: 0, error: "", delay: 0, retryAt: 0 };
       noticeSources.set(node.id, source);
     }
     source.absent = 0;
@@ -364,6 +381,7 @@ function mergeNewest(id, source, page) {
   if (marker && (!usable || (!source.read && marker.seq < page.base))) source.dropped = true;
   source.epoch = page.epoch;
   source.head = page.head;
+  source.base = page.base;
   if (!usable) {
     // A new or replaced log. Its sequence numbers say nothing yet, so the time
     // of the last look decides, by the age the machine's own clock gives.
@@ -388,9 +406,126 @@ function occurredAt(source, e) {
   return Math.min(Date.now(), Date.parse(e.time) + source.offset);
 }
 /** @param {string} id @param {NoticeSource} source @param {ConsoleEvent} e @returns {boolean} */
-function isUnread(id, source, e) {
+function afterReadMarker(id, source, e) {
   const marker = readState.nodes[id];
   return marker?.epoch === source.epoch && e.seq > marker.seq;
+}
+/** @param {string} id @param {NoticeSource} source @param {ConsoleEvent} e @returns {boolean} */
+function isUnread(id, source, e) {
+  return afterReadMarker(id, source, e) && !isCleared(id, source, e);
+}
+/** @param {string} id @param {NoticeSource} source @param {ConsoleEvent} e @returns {boolean} */
+function isCleared(id, source, e) {
+  const cleared = clearedEvents[id];
+  return cleared?.epoch === source.epoch && (e.seq <= cleared.seq || cleared.also.includes(e.seq));
+}
+// Read notifications leave the list when they are old enough.
+/** @param {string} id @param {NoticeSource} source @param {ConsoleEvent} e @returns {boolean} */
+function isExpired(id, source, e) {
+  return !afterReadMarker(id, source, e) && occurredAt(source, e) < Date.now() - retentionDays * 86400000;
+}
+// Whether older pages can hold anything that would be listed.
+/** @param {string} id @param {NoticeSource} source @returns {boolean} */
+function hasOlder(id, source) {
+  const last = source.events.at(-1),
+    cleared = clearedEvents[id];
+  return !!source.older && !!last && !isExpired(id, source, last) && !(cleared?.epoch === source.epoch && last.seq <= cleared.seq + 1);
+}
+
+// What was cleared, and for how long read notifications stay, are choices of
+// this browser. The machines keep their events, which others may still read.
+/** @returns {string} */
+function clearedKey() {
+  return "control-event-cleared:" + sessionScope();
+}
+/** @returns {string} */
+function retentionKey() {
+  return "control-event-retention:" + sessionScope();
+}
+/** @returns {number} */
+function loadRetention() {
+  try {
+    const days = Number(localStorage.getItem(retentionKey()));
+    return retentionChoices.includes(days) ? days : retentionDefault;
+  } catch {
+    return retentionDefault;
+  }
+}
+/** @param {number} days @returns {void} */
+function saveRetention(days) {
+  retentionDays = retentionChoices.includes(days) ? days : retentionDefault;
+  try {
+    localStorage.setItem(retentionKey(), String(retentionDays));
+  } catch {
+    /* Without storage, the choice lasts as long as this page. */
+  }
+  updateNotices();
+}
+/** @returns {Record<string, ClearedEvents> | null} Null without usable storage. */
+function loadCleared() {
+  /** @type {Record<string, ClearedEvents>} */
+  const result = {};
+  try {
+    const stored = /** @type {unknown} */ (JSON.parse(localStorage.getItem(clearedKey()) || "{}"));
+    if (stored && typeof stored === "object")
+      for (const [id, item] of Object.entries(/** @type {Record<string, unknown>} */ (stored)))
+        if (item && typeof item === "object" && "epoch" in item && typeof item.epoch === "string" && "seq" in item && typeof item.seq === "number" &&
+            "also" in item && Array.isArray(item.also) && item.also.every(Number.isSafeInteger))
+          result[id] = { epoch: item.epoch, seq: item.seq, also: item.also };
+    return result;
+  } catch {
+    return null;
+  }
+}
+/** @param {(cleared: Record<string, ClearedEvents>) => void} change @returns {void} */
+function changeCleared(change) {
+  const next = loadCleared() || structuredClone(clearedEvents),
+    known = new Set(state.snapshot?.nodes.map((n) => n.id));
+  change(next);
+  for (const [id, item] of Object.entries(next)) {
+    const source = noticeSources.get(id);
+    if (!known.has(id)) delete next[id];
+    // Single events are listed only while the machine still holds them.
+    else if (source?.epoch === item.epoch) item.also = item.also.filter((seq) => seq > item.seq && seq > source.base);
+  }
+  clearedEvents = next;
+  try {
+    localStorage.setItem(clearedKey(), JSON.stringify(next));
+  } catch {
+    /* Without storage, this lasts as long as this page. */
+  }
+  updateNotices();
+}
+/** @param {Notice[] | null} list Null clears everything read so far. @returns {void} */
+function clearNotices(list) {
+  const before = loadCleared() || structuredClone(clearedEvents),
+    ids = list ? [...new Set(list.map((n) => n.node))] : [...noticeSources.keys()].filter((id) => noticeSources.get(id)?.epoch);
+  if (!ids.length) return;
+  changeCleared((cleared) => {
+    for (const id of ids) {
+      const source = noticeSources.get(id);
+      if (!source) continue;
+      if (!list) {
+        cleared[id] = { epoch: source.epoch, seq: source.head, also: [] };
+        source.dropped = false;
+        continue;
+      }
+      if (cleared[id]?.epoch !== source.epoch) cleared[id] = { epoch: source.epoch, seq: 0, also: [] };
+      cleared[id].also = [...new Set([...cleared[id].also, ...list.filter((n) => n.node === id && n.epoch === source.epoch).map((n) => n.event.seq)])];
+    }
+  });
+  const session = state.session;
+  toast(list ? plural(list.length, "notification") + " cleared" : "Notifications cleared", {
+    label: "Undo",
+    run: () => {
+      if (session !== state.session) return;
+      changeCleared((cleared) => {
+        for (const id of ids)
+          if (before[id]) cleared[id] = before[id];
+          else delete cleared[id];
+      });
+    },
+  });
 }
 
 /** @param {ConsoleEvent} e @returns {boolean} */
@@ -417,6 +552,7 @@ function notices() {
     for (const e of source.events) {
       const at = occurredAt(source, e);
       order = Math.min(order, at);
+      if (isCleared(id, source, e) || isExpired(id, source, e)) continue;
       list.push({
         key: noticeKey(id, source, e), node: id, epoch: source.epoch, machine: node.name, online: node.online, at, order,
         unread: isUnread(id, source, e), level: noticeLevel(e),
@@ -425,7 +561,7 @@ function notices() {
         event: e,
       });
     }
-    if (source.older && sharesNotices(node)) complete = Math.max(complete, order);
+    if (hasOlder(id, source) && sharesNotices(node)) complete = Math.max(complete, order);
   }
   return list
     .filter((n) => n.order >= complete)
@@ -438,7 +574,7 @@ function unreadNotices() {
   for (const [id, source] of noticeSources) {
     count += source.events.filter((e) => isUnread(id, source, e)).length;
     const last = source.events.at(-1);
-    more ||= !!source.older && !!last && isUnread(id, source, last);
+    more ||= hasOlder(id, source) && !!last && afterReadMarker(id, source, last);
   }
   return { count, more };
 }
@@ -453,7 +589,7 @@ function markNoticesRead(shown) {
     const unread = source.events.filter((e) => isUnread(id, source, e)),
       last = source.events.at(-1);
     if (!source.read || !source.epoch || (!unread.length && !source.dropped)) continue;
-    if (shown && (unread.some((e) => !shown.has(noticeKey(id, source, e))) || (source.older && last && isUnread(id, source, last)))) continue;
+    if (shown && (unread.some((e) => !shown.has(noticeKey(id, source, e))) || (hasOlder(id, source) && last && afterReadMarker(id, source, last)))) continue;
     source.dropped = false;
     changes[id] = { epoch: source.epoch, seq: source.head, at: Date.now() };
   }
@@ -476,7 +612,7 @@ function lookingAtConsole() {
 }
 /** @param {Notice[]} list @returns {string} */
 function alertMachines(list) {
-  const machines = [...new Set(list.map((n) => n.machine))];
+  const machines = [...new Set(list.map((n) => n.machine))].sort((a, b) => a.localeCompare(b));
   return machines.length > 2 ? machines.length + " machines" : machines.join(" and ");
 }
 /** @returns {void} */
@@ -503,7 +639,7 @@ function showAlerts() {
     list.length === 1
       ? list[0].title + " on " + list[0].machine
       : list.length + " new alerts from " + alertMachines(list),
-    "#events",
+    { label: "View", run: () => openNotice("") },
   );
 }
 
@@ -701,6 +837,7 @@ function updateBell() {
   badge.textContent = label;
   $("#bell").setAttribute("aria-label", count ? `Notifications, ${label} unread` : "Notifications");
   $("#bell-menu [data-action=events-read]").hidden = !count;
+  $("#bell-menu [data-action=notices-clear]").hidden = !notices().length;
   if ($("#bell-menu").matches(":popover-open")) fillBell();
 }
 /** @returns {void} */
@@ -709,8 +846,9 @@ function fillBell() {
   const list = $("#bell-list"),
     active = document.activeElement,
     focused = active instanceof HTMLElement && list.contains(active) ? active.dataset.notice : "";
+  // Two lines a row: title and age, then machine and message.
   list.innerHTML = notices().slice(0, eventBellRows).map((n) =>
-    `<li><a href="#events" class="bell-notice${n.unread ? " unread" : ""}" data-notice="${esc(n.key)}">${noticeIcon(n)}<span><span class="notice-title">${esc(n.title)}</span>${n.message ? `<span class="notice-message">${esc(n.message)}</span>` : ""}<small>${esc(n.machine)} · ${esc(noticeAge(n))}</small></span>${n.unread ? '<span class="unread-dot"><span class="sr-only">Unread</span></span>' : ""}</a></li>`,
+    `<li><a href="#events" class="bell-notice${n.unread ? " unread" : ""}" data-notice="${esc(n.key)}">${noticeIcon(n)}<span class="notice-title">${esc(n.title)}</span><small class="bell-age" title="${esc(date(new Date(n.at).toISOString()))}">${esc(noticeAge(n))}</small>${n.unread ? '<span class="unread-dot"><span class="sr-only">Unread</span></span>' : ""}<span class="bell-detail"><span class="bell-machine">${esc(n.machine)}</span>${n.message ? `<span class="notice-message">${esc(n.message)}</span>` : ""}</span></a></li>`,
   ).join("") || `<li class="bell-empty">No notifications</li>`;
   if (focused) find(`[data-notice="${CSS.escape(focused)}"]`, list)?.focus({ preventScroll: true });
 }
@@ -735,7 +873,11 @@ function noticeDetail(n) {
     hidden = fields.length - shown.length;
     facts.push(...shown.map(([name, value]) => /** @type {[string, string]} */ ([noticeText(name, 40), noticeText(String(value), 160) || "—"])));
   }
-  return `<div class="notice-detail"><dl class="notice-facts">${facts.map(([name, value]) => `<div><dt>${esc(name)}</dt><dd>${esc(value)}</dd></div>`).join("")}</dl>${hidden && !showJSON ? `<p class="muted">${plural(hidden, "more field")} in JSON</p>` : ""}${showJSON ? `<pre>${esc(noticeJSON(data))}</pre>` : ""}<div class="notice-actions">${n.event.data ? `<button class="text-button" data-action="event-json" data-id="${esc(n.key)}" aria-expanded="${showJSON}">${showJSON ? "Hide JSON" : "Show JSON"}</button><button class="text-button" data-action="event-copy" data-id="${esc(n.key)}">Copy JSON</button>` : ""}<span>Event ID <code>${esc(noticeText(n.event.id, 64))}</code></span></div></div>`;
+  facts.push(["Event ID", noticeText(n.event.id, 64)]);
+  const actions = n.event.data
+    ? `<div class="notice-actions"><button class="secondary compact" data-action="event-json" data-id="${esc(n.key)}" aria-expanded="${showJSON}">${icon("code")}${showJSON ? "Hide JSON" : "Show JSON"}</button><button class="icon-button" data-action="event-copy" data-id="${esc(n.key)}" aria-label="Copy JSON" title="Copy JSON">${icon("copy")}</button></div>`
+    : "";
+  return `<div class="notice-detail"><dl class="notice-facts">${facts.map(([name, value], i) => `<div><dt>${esc(name)}</dt><dd${i === facts.length - 1 ? ' class="mono"' : ""}>${esc(value)}</dd></div>`).join("")}${hidden && !showJSON ? `<div class="muted">${plural(hidden, "more field")} in JSON</div>` : ""}</dl>${actions}${showJSON ? `<pre>${esc(noticeJSON(data))}</pre>` : ""}</div>`;
 }
 /** @param {string[]} names @returns {string} */
 function machineList(names) {
@@ -764,6 +906,8 @@ function emptyNotices() {
     sharing = nodes.filter(sharesNotices);
   if (!state.snapshot || sharing.some((n) => !noticeSources.get(n.id)?.read && !noticeSources.get(n.id)?.error))
     return empty("Loading notifications", "Reading shared events from your machines.");
+  if ([...noticeSources.values()].some((source) => source.events.length))
+    return empty("All clear", "New notifications appear here as they arrive.");
   const target = esc((sharing[0] || nodes.find((n) => n.online))?.name || "MACHINE"),
     emit = `<small>${sharing.length ? "Record a test event" : "2. Record a test event"}</small><pre>control event emit notice.test '{"title":"Hello"}' --node ${target}</pre>`;
   return sharing.length
@@ -776,7 +920,8 @@ function renderNotices() {
     list = all.filter(matchesNoticeFilter),
     { count, more } = unreadNotices(),
     readable = new Set((state.snapshot?.nodes || []).filter(sharesNotices).map((n) => n.id)),
-    older = [...noticeSources].some(([id, source]) => source.older && readable.has(id)),
+    older = [...noticeSources].some(([id, source]) => readable.has(id) && hasOlder(id, source)),
+    filtered = !!(noticeFilter.level || noticeFilter.node || noticeFilter.type),
     option = /** @param {string} value @param {string} label @param {string} current */ (value, label, current) =>
       `<option value="${esc(value)}"${value === current ? " selected" : ""}>${esc(label)}</option>`,
     machines = new Map(all.map((n) => [n.node, n.machine])),
@@ -787,14 +932,14 @@ function renderNotices() {
     machines.set(noticeFilter.node, state.snapshot?.nodes.find((n) => n.id === noticeFilter.node)?.name || "Removed machine");
   const rows = list.map((n) => {
     const open = openNotices.has(n.key);
-    return `<li class="notice-item${n.unread ? " unread" : ""}${open ? " open" : ""}" data-notice="${esc(n.key)}"><button class="notice-row" data-action="event-toggle" data-id="${esc(n.key)}" aria-expanded="${open}">${noticeIcon(n)}<span class="notice-text"><span class="notice-title">${esc(n.title)}</span>${n.message ? `<span class="notice-message">${esc(n.message)}</span>` : ""}</span><span class="notice-machine">${esc(n.machine)}${n.online ? "" : "<small>Offline</small>"}</span><span class="notice-type mono">${esc(noticeText(n.event.type, 96))}</span><span class="notice-time" title="${esc(date(new Date(n.at).toISOString()))}">${esc(noticeAge(n))}</span><span class="${n.unread ? "unread-dot" : ""}">${n.unread ? '<span class="sr-only">Unread</span>' : ""}</span><span class="notice-chevron">${icon("chevron")}</span></button>${open ? noticeDetail(n) : ""}</li>`;
+    return `<li class="notice-item${n.unread ? " unread" : ""}${open ? " open" : ""}" data-notice="${esc(n.key)}"><button class="notice-row" data-action="event-toggle" data-id="${esc(n.key)}" aria-expanded="${open}">${noticeIcon(n)}<span class="notice-text"><span class="notice-title">${esc(n.title)}</span>${n.message ? `<span class="notice-message">${esc(n.message)}</span>` : ""}</span><span class="notice-machine">${esc(n.machine)}${n.online ? "" : "<small>Offline</small>"}</span><span class="notice-type mono">${esc(noticeText(n.event.type, 96))}</span><span class="notice-time" title="${esc(date(new Date(n.at).toISOString()))}">${esc(noticeAge(n))}</span><span class="${n.unread ? "unread-dot" : ""}">${n.unread ? '<span class="sr-only">Unread</span>' : ""}</span><span class="notice-chevron">${icon("chevron")}</span></button><button class="icon-button notice-clear" data-action="notice-clear" data-id="${esc(n.key)}" aria-label="Clear ${esc(n.title)}" title="Clear">${icon("close")}</button>${open ? noticeDetail(n) : ""}</li>`;
   }).join("");
   const body = rows
     ? `<ul class="notice-list">${rows}</ul>`
     : all.length
-      ? empty("No matching notifications", older ? "Change the filters, or load older notifications." : "Change the filters.", '<button class="secondary" data-action="events-clear">Clear filters</button>')
+      ? empty("No matching notifications", older ? "Change the filters, or load older notifications." : "Change the filters.", '<button class="secondary" data-action="events-unfilter">Clear filters</button>')
       : emptyNotices();
-  return `<section class="panel notices"><div class="panel-heading"><h2>Notifications</h2><div class="notice-read">${count || [...noticeSources.values()].some((source) => source.dropped) ? '<button class="secondary compact" data-action="events-read">Mark all read</button>' : ""}</div></div><div class="table-tools notice-tools"${all.length || noticeFilter.level || noticeFilter.node || noticeFilter.type ? "" : " hidden"}><div class="state-filter" role="group" aria-label="Filter by level">${level("", "All")}${level("error", "Errors")}${level("warning", "Warnings")}${level("info", "Info")}</div><select id="events-machine" class="filter" aria-label="Filter by machine">${option("", "All machines", noticeFilter.node)}${[...machines].sort((a, b) => a[1].localeCompare(b[1])).map(([id, name]) => option(id, name, noticeFilter.node)).join("")}</select><select id="events-type" class="filter" aria-label="Filter by type">${option("", "All types", noticeFilter.type)}${types.map((type) => option(type, type, noticeFilter.type)).join("")}</select><span class="result-count">${all.length} loaded${count ? ` · ${count > 99 ? "99+" : count + (more ? "+" : "")} unread` : ""}</span></div><div class="notice-remarks">${noticeRemarks()}</div><div class="notice-body">${body}</div><div class="audit-footer">${older ? `<button class="secondary compact" data-action="events-older"${loadingOlder ? " disabled" : ""}>Load older</button>` : ""}</div></section>`;
+  return `<section class="panel notices"><div class="panel-heading"><h2>Notifications</h2><div class="notice-read">${count || [...noticeSources.values()].some((source) => source.dropped) ? '<button class="secondary compact" data-action="events-read">Mark all read</button>' : ""}${list.length ? `<button class="secondary compact" data-action="notices-clear">${filtered ? "Clear shown" : "Clear all"}</button>` : ""}</div></div><div class="table-tools notice-tools"${all.length || filtered ? "" : " hidden"}><div class="state-filter" role="group" aria-label="Filter by level">${level("", "All")}${level("error", "Errors")}${level("warning", "Warnings")}${level("info", "Info")}</div><select id="events-machine" class="filter" aria-label="Filter by machine">${option("", "All machines", noticeFilter.node)}${[...machines].sort((a, b) => a[1].localeCompare(b[1])).map(([id, name]) => option(id, name, noticeFilter.node)).join("")}</select><select id="events-type" class="filter" aria-label="Filter by type">${option("", "All types", noticeFilter.type)}${types.map((type) => option(type, type, noticeFilter.type)).join("")}</select><span class="result-count">${all.length} loaded${count ? ` · ${count > 99 ? "99+" : count + (more ? "+" : "")} unread` : ""}</span></div><div class="notice-remarks">${noticeRemarks()}</div><div class="notice-body">${body}</div><div class="audit-footer">${older ? `<button class="secondary compact" data-action="events-older"${loadingOlder ? " disabled" : ""}>Load older</button>` : ""}</div><div class="notice-settings"${readable.size || noticeSources.size ? "" : " hidden"}><span id="events-retention-label">Remove read notifications after</span><select id="events-retention" class="filter" aria-label="Remove read notifications after">${retentionChoices.map((days) => option(String(days), plural(days, "day"), String(retentionDays))).join("")}</select></div></section>`;
 }
 // Polling keeps the filters alive, as on Activity. They are rebuilt only for
 // new choices, and not while one of them is open.
@@ -812,7 +957,9 @@ function renderEventsPage(content) {
     if (!opened) {
       /** @type {HTMLSelectElement} */ ($("#events-machine", content)).value = noticeFilter.node;
       /** @type {HTMLSelectElement} */ ($("#events-type", content)).value = noticeFilter.type;
+      /** @type {HTMLSelectElement} */ ($("#events-retention", content)).value = String(retentionDays);
     }
+    $(".notice-settings", content).hidden = $(".notice-settings", template.content).hidden;
     for (const selector of [".notice-read", ".state-filter", ".result-count", ".notice-remarks", ".notice-body", ".audit-footer"])
       $(selector, content).replaceWith($(selector, template.content));
   }
@@ -850,7 +997,7 @@ async function loadOlderNotices() {
         .filter(sharesNotices)
         .flatMap((n) => {
           const source = noticeSources.get(n.id);
-          return source?.older ? [{ id: n.id, source, at: Math.min(...source.events.map((e) => occurredAt(source, e))) }] : [];
+          return source && hasOlder(n.id, source) ? [{ id: n.id, source, at: Math.min(...source.events.map((e) => occurredAt(source, e))) }] : [];
         })
         .sort((a, b) => b.at - a.at)[0];
       if (!next) break;
@@ -901,7 +1048,23 @@ document.addEventListener("click", async (event) => {
   switch (button.dataset.action) {
     case "events-read": markNoticesRead(null); break;
     case "events-level": noticeFilter.level = button.dataset.filter || ""; render(); break;
-    case "events-clear": Object.assign(noticeFilter, { level: "", node: "", type: "" }); render(); break;
+    case "notices-clear": {
+      const inBell = !!button.closest("#bell-menu"),
+        filtered = !inBell && (noticeFilter.level || noticeFilter.node || noticeFilter.type);
+      clearNotices(filtered ? notices().filter(matchesNoticeFilter) : null);
+      break;
+    }
+    case "notice-clear": {
+      // Keep the keyboard where the next notification moves to.
+      const list = notices().filter(matchesNoticeFilter),
+        index = list.findIndex((n) => n.key === id),
+        next = list[index + 1] || list[index - 1];
+      if (index < 0) break;
+      clearNotices([list[index]]);
+      (next && find(`.notice-clear[data-id="${CSS.escape(next.key)}"]`) || $("#content")).focus({ preventScroll: true });
+      break;
+    }
+    case "events-unfilter": Object.assign(noticeFilter, { level: "", node: "", type: "" }); render(); break;
     case "events-older": await loadOlderNotices(); break;
     case "event-toggle": toggleNotice(openNotices, id); break;
     case "event-json": toggleNotice(jsonNotices, id); break;
@@ -920,6 +1083,10 @@ document.addEventListener("change", (event) => {
   if (!(event.target instanceof HTMLSelectElement)) return;
   if (event.target.id === "events-machine") noticeFilter.node = event.target.value;
   else if (event.target.id === "events-type") noticeFilter.type = event.target.value;
+  else if (event.target.id === "events-retention") {
+    saveRetention(Number(event.target.value));
+    return;
+  }
   else return;
   render();
 });

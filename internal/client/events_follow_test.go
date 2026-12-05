@@ -678,6 +678,7 @@ func TestEventsFollowEndsWhenEverythingIsDenied(t *testing.T) {
 // longer holds everything since following began.
 func TestEventReadReportsGapsAtTheStart(t *testing.T) {
 	t.Parallel()
+	const beyondRetention = (model.MaxEventReadAgeSeconds + 3600) * time.Second
 	event := func(seq uint64, age time.Duration) model.Event {
 		return model.Event{Seq: seq, ID: fmt.Sprint(seq), Type: "a", Time: time.Now().Add(-age).UTC(), Source: fmt.Sprintf("%064x", 1), Origin: "api"}
 	}
@@ -694,8 +695,8 @@ func TestEventReadReportsGapsAtTheStart(t *testing.T) {
 		"whole log":               {retained: []model.Event{event(1, time.Minute), event(2, 0)}, head: 2, since: time.Hour, events: 2},
 		"older event retained":    {retained: []model.Event{event(7, 2*time.Hour), event(8, 0)}, head: 8, since: time.Hour, events: 1},
 		"older events evicted":    {retained: []model.Event{event(7, time.Minute), event(8, 0)}, head: 8, since: time.Hour, events: 2, truncated: true},
-		"away beyond retention":   {retained: []model.Event{event(7, time.Minute)}, head: 7, since: 10 * 24 * time.Hour, events: 1, truncated: true},
-		"emptied by age":          {head: 7, since: 10 * 24 * time.Hour, truncated: true},
+		"away beyond retention":   {retained: []model.Event{event(7, time.Minute)}, head: 7, since: beyondRetention, events: 1, truncated: true},
+		"emptied by age":          {head: 7, since: beyondRetention, truncated: true},
 		"empty but within age":    {head: 7, since: time.Hour},
 		"age limit":               {retained: []model.Event{event(7, time.Minute), event(8, 5*time.Second)}, head: 8, since: time.Hour, position: "e:6", maxAge: 30 * time.Second, events: 1, truncated: true},
 		"age limit not reached":   {retained: []model.Event{event(7, time.Minute), event(8, 5*time.Second)}, head: 8, since: time.Hour, position: "e:6", maxAge: 2 * time.Minute, events: 2},

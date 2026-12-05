@@ -256,7 +256,7 @@ async function assertNotificationsFromWorker(browser, config) {
     assert.equal(await page.locator("#page-title").textContent(), "Events");
     assert.equal(await open.locator(".notice-row").evaluate((element) => element === document.activeElement), true);
     assert.equal(await unreadCount(page), "1");
-    assert.deepEqual((await open.locator(".notice-facts div").allInnerTexts()).slice(1).map((text) => text.split("\n")), [["database", "orders"], ["exit", "28"], ["ok", "false"]]);
+    assert.deepEqual((await open.locator(".notice-facts div:has(dt)").allInnerTexts()).slice(1, -1).map((text) => text.split("\n")), [["database", "orders"], ["exit", "28"], ["ok", "false"]]);
     await open.getByText("1 more field in JSON", { exact: true }).waitFor();
     await open.getByRole("button", { name: "Show JSON", exact: true }).click();
     assert.equal(JSON.parse(await open.locator("pre").textContent()).title, title);
@@ -410,14 +410,14 @@ async function assertNotificationFixtures(browser) {
     add(alpha, 0, "notice.a", { title: "", from: "ok", to: "fail" });
     await settled();
     await page.locator("#toast").filter({ hasText: "2 new alerts from alpha and beta" }).waitFor();
-    await page.locator("#toast a").click();
+    await page.locator("#toast button").click();
     await page.locator(".notice-item").first().waitFor();
     assert.equal(await page.locator("#toast").isHidden(), true);
     const vpn = page.locator(".notice-item").filter({ hasText: "Office VPN" });
     assert.equal(await vpn.locator(".notice-message").textContent(), "ok → fail");
     assert.equal(await vpn.locator(".notice-icon.warning").count(), 1);
     await vpn.locator(".notice-row").click();
-    assert.deepEqual((await vpn.locator(".notice-facts div").allInnerTexts()).slice(1).map((text) => text.split("\n")), [["Monitor", "vpn"], ["Was ok for", "1h 35m"], ["Status code", "1"]]);
+    assert.deepEqual((await vpn.locator(".notice-facts div:has(dt)").allInnerTexts()).slice(1, -1).map((text) => text.split("\n")), [["Monitor", "vpn"], ["Was ok for", "1h 35m"], ["Status code", "1"]]);
     const plain = page.locator(".notice-item").filter({ has: page.locator(".notice-title", { hasText: /^notice\.a$/ }) });
     assert.equal(await plain.locator(".notice-icon.info").count(), 1, "Only a monitor reports a change of state");
     assert.equal(await plain.locator(".notice-message").count(), 0);
@@ -503,6 +503,149 @@ async function assertNotificationFixtures(browser) {
     await context.close();
   }
 }
+// Clearing and retention hide notifications in this browser. Nothing is sent to
+// a machine, and what arrives later is listed again.
+async function assertClearedNotifications(browser) {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, colorScheme: "light", reducedMotion: "reduce" }),
+    page = await context.newPage(),
+    errors = [],
+    day = 86400000;
+  page.on("pageerror", (error) => errors.push(error.message));
+  const { alpha, beta, add } = await mockNoticeFleet(context);
+  const writes = [];
+  page.on("request", (request) => { if (request.method() !== "GET" && !request.url().endsWith("/login")) writes.push(request.url()); });
+  const titles = () => page.locator(".notice-item .notice-title").allTextContents();
+  const settled = async () => {
+    await refreshPage(page);
+    await page.waitForFunction(() => noticeReads === 0 && noticeQueue.size === 0);
+  };
+  const undo = () => page.locator("#toast").getByRole("button", { name: "Undo", exact: true }).click();
+  const screenshot = async (name) => {
+    if (!process.env.CONTROL_CONSOLE_SCREENSHOTS) return;
+    await mkdir(process.env.CONTROL_CONSOLE_SCREENSHOTS, { recursive: true });
+    await page.screenshot({ path: path.join(process.env.CONTROL_CONSOLE_SCREENSHOTS, name) });
+  };
+  try {
+    add(beta, 80 * day, "notice.b", { title: "80 days" });
+    add(beta, 31 * day, "notice.b", { title: "31 days" });
+    add(beta, 29 * day, "notice.b", { title: "29 days" });
+    for (let i = 60; i > 0; i--) add(alpha, i * 60000, "notice.a", { title: "alpha " + i });
+    await login(page, "browser-owner");
+    await pageLink(page, "events");
+    await page.locator(".notice-item").first().waitFor();
+    await settled();
+
+    // Retention applies to read notifications, 30 days unless chosen otherwise.
+    const retention = page.locator("#events-retention");
+    assert.equal(await retention.inputValue(), "30");
+    await page.getByRole("button", { name: "Load older", exact: true }).click();
+    await page.getByText("29 days", { exact: true }).waitFor();
+    assert.equal((await titles()).length, 61);
+    assert.equal(await page.getByRole("button", { name: "Load older", exact: true }).count(), 0);
+    await retention.selectOption("90");
+    assert.deepEqual((await titles()).slice(-3), ["29 days", "31 days", "80 days"]);
+    await retention.selectOption("7");
+    assert.equal((await titles()).length, 60);
+    await page.reload();
+    await page.locator(".notice-item").first().waitFor();
+    await settled();
+    assert.equal(await retention.inputValue(), "7", "The choice must survive a reload");
+    assert.ok(!(await titles()).includes("29 days"));
+    await retention.selectOption("30");
+    await page.getByRole("button", { name: "Load older", exact: true }).click();
+    await page.getByText("29 days", { exact: true }).waitFor();
+    // An unread notification stays, however old it is.
+    await page.evaluate((id) => { readState.nodes[id].seq = 1; render(); }, beta.id);
+    assert.deepEqual((await titles()).slice(-2), ["29 days", "31 days"]);
+    await page.getByRole("button", { name: "Mark all read", exact: true }).click();
+    assert.ok(!(await titles()).includes("31 days"));
+
+    // One notification, with the keyboard.
+    await page.getByRole("button", { name: "Clear alpha 1", exact: true }).focus();
+    await page.keyboard.press("Enter");
+    assert.equal((await titles())[0], "alpha 2");
+    assert.equal(await page.evaluate(() => document.activeElement.getAttribute("aria-label")), "Clear alpha 2", "Focus must move to the next notification");
+    await page.keyboard.press("Enter");
+    await undo();
+    assert.equal((await titles())[0], "alpha 2", "Undo must bring back only the last one");
+    await settled();
+    assert.equal((await titles())[0], "alpha 2");
+
+    // With a filter, what it shows.
+    add(alpha, 0, "notice.a", { title: "Failed", level: "error" });
+    add(beta, 0, "notice.b", { title: "Broken", level: "error" });
+    await settled();
+    assert.equal(await unreadCount(page), "2");
+    assert.equal(await page.locator('.notices [data-action="notices-clear"]').textContent(), "Clear all");
+    await page.getByRole("button", { name: /^Errors/ }).click();
+    await page.getByRole("button", { name: "Clear shown", exact: true }).click();
+    await page.locator("#toast").filter({ hasText: "2 notifications cleared" }).waitFor();
+    assert.equal(await unreadCount(page), "", "Cleared notifications are not unread");
+    await page.getByRole("button", { name: "Clear filters", exact: true }).click();
+    assert.equal((await titles())[0], "alpha 2");
+
+    // Everything, including what was not loaded.
+    await page.getByRole("button", { name: "Clear all", exact: true }).click();
+    await page.getByText("All clear", { exact: true }).waitFor();
+    assert.equal(await page.getByRole("button", { name: "Load older", exact: true }).count(), 0);
+    await screenshot("notifications-clear.png");
+    await undo();
+    assert.equal((await titles())[0], "alpha 2");
+    await page.locator("#bell").click();
+    await page.locator("#bell-menu").getByRole("button", { name: "Clear all", exact: true }).click();
+    await page.locator("#bell-list").getByText("No notifications", { exact: true }).waitFor();
+    assert.equal(await page.locator("#bell-menu").getByRole("button", { name: "Clear all", exact: true }).count(), 0);
+    await page.keyboard.press("Escape");
+    await page.reload();
+    await page.getByText("All clear", { exact: true }).waitFor();
+
+    // Later events are listed, also by another tab, which shares what is cleared.
+    add(alpha, 0, "notice.a", { title: "After clearing" });
+    const other = await context.newPage();
+    await other.goto(base + "/console#events");
+    await other.getByText("After clearing", { exact: true }).waitFor();
+    await settled();
+    assert.deepEqual(await titles(), ["After clearing"]);
+    assert.equal(await unreadCount(page), "1");
+    await other.getByRole("button", { name: "Clear After clearing", exact: true }).click();
+    await page.waitForFunction(() => !notices().length, undefined, { polling: 50 });
+    await other.close();
+    // A new log has new numbers, and nothing of it was cleared.
+    Object.assign(alpha, { epoch: "epoch-2", events: [], base: 0 });
+    add(alpha, 0, "notice.a", { title: "New log" });
+    await settled();
+    assert.deepEqual(await titles(), ["New log"]);
+    // Positions of events that the machine dropped are not kept.
+    await page.getByRole("button", { name: "Clear New log", exact: true }).click();
+    assert.deepEqual(await page.evaluate((id) => loadCleared()[id].also, alpha.id), [1]);
+    alpha.base = 1;
+    add(alpha, 0, "notice.a", { title: "Second" });
+    await settled();
+    await page.getByRole("button", { name: "Clear Second", exact: true }).click();
+    assert.deepEqual(await page.evaluate((id) => loadCleared()[id].also, alpha.id), [2]);
+
+    add(alpha, 0, "notice.parsec.open", { title: "Parsec is open on G7" });
+    add(beta, 0, "notice.backup", { title: "Backup failed", message: "No space left", level: "error", database: "orders", exit: 28, path: "/var/backups/orders/nightly" });
+    await settled();
+    for (const title of ["Parsec is open on G7", "Backup failed"])
+      await page.locator(".notice-item").filter({ hasText: title }).locator(".notice-row").click();
+    for (const width of [1280, 768, 390, 320]) {
+      await page.setViewportSize({ width, height: 900 });
+      await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      assert.deepEqual(await page.evaluate(() =>
+        [".content-scroll", ".notices", ".panel-heading", ".notice-tools", ".notice-item", ".notice-row", ".notice-detail", ".notice-facts", ".notice-settings"].flatMap((selector) =>
+          [...document.querySelectorAll(selector)].filter((e) => e.scrollWidth > e.clientWidth + 1).map((e) => `${selector} ${e.scrollWidth} > ${e.clientWidth}`))),
+      [], `Open notifications overflow at ${width}px`);
+      await screenshot(`notifications-open-${width}.png`);
+    }
+    assert.deepEqual(writes, [], "Clearing must not change anything on a machine or the gateway");
+    assert.doesNotMatch(await readStates(page), /alpha|Parsec|notice\./, "Browser storage must hold no event content");
+    assert.deepEqual(errors, []);
+  } finally {
+    await context.close();
+  }
+}
+
 // Desktop notifications are a choice, need permission, show little, and come
 // from one tab only. A stand-in records what would reach the system.
 async function assertDesktopNotifications(browser) {
@@ -546,11 +689,15 @@ async function assertDesktopNotifications(browser) {
   const page = await open();
   const leave = (tab, away) => tab.evaluate((value) => window.desktop.leave(value), away);
   const shown = (tab) => tab.evaluate(() => window.desktop.shown.map((n) => ({ title: n.title, ...n.options, closed: n.closed })));
-  // What the polling timer does, without waiting for it.
+  // What the polling timer does, without waiting for it. Background tabs get no
+  // animation frames, so nothing here may wait for one.
+  const when = (tab, check) => tab.waitForFunction(check, undefined, { polling: 50 });
   const poll = async (tab) => {
-    await tab.waitForFunction(() => !state.busy);
-    await tab.evaluate(() => refresh());
-    await tab.waitForFunction(() => !state.busy && noticeReads === 0 && noticeQueue.size === 0 && pendingAlerts.size === 0);
+    await tab.evaluate(async () => {
+      while (state.busy) await new Promise((resolve) => setTimeout(resolve, 10));
+      await refresh();
+    });
+    await when(tab, () => noticeReads === 0 && noticeQueue.size === 0 && pendingAlerts.size === 0);
     await tab.evaluate(() => navigator.locks.request("fixture", () => new Promise((resolve) => setTimeout(resolve, 50))));
   };
   const toggle = page.getByRole("switch", { name: "Desktop notifications", exact: false });
@@ -658,9 +805,9 @@ async function assertDesktopNotifications(browser) {
     assert.equal([...(await shown(page)), ...(await shown(other))].some((n) => n.title === "Other tab in front"), false);
     await other.locator("#bell").click();
     await other.locator("#desktop-notices").click();
-    await page.waitForFunction(() => !desktopNotices(), undefined, { timeout: 5000 });
+    await when(page, () => !desktopNotices());
     await other.locator("#desktop-notices").click();
-    await page.waitForFunction(() => desktopNotices());
+    await when(page, () => desktopNotices());
     await other.close();
 
     // A browser that only has the interface turns it off and says so.
@@ -2797,8 +2944,7 @@ async function assertHybridUnregister(page, snapshot) {
   };
   await page.route("**/console/api/status", statusRoute);
   await page.route(removeURL, removeRoute);
-  await page.waitForFunction(() => !state.busy);
-  await page.evaluate(() => refresh(true));
+  await refreshPage(page);
   const openUnregister = async () => {
     await page.getByRole("button", { name: "paired-host", exact: true }).click();
     await page.getByRole("button", { name: "More actions for paired-host", exact: true }).click();
@@ -2820,8 +2966,7 @@ async function assertHybridUnregister(page, snapshot) {
   assert.deepEqual(removed, [user.id, system.id], "The explicit choice removes both contexts");
   await page.unroute(removeURL, removeRoute);
   await page.unroute("**/console/api/status", statusRoute);
-  await page.waitForFunction(() => !state.busy);
-  await page.evaluate(() => refresh(true));
+  await refreshPage(page);
 }
 
 async function assertMachineRefreshLayout(page, snapshot) {
@@ -2969,8 +3114,7 @@ async function assertHybridGrouping(page, snapshot) {
     ordinary = { ...baseNode, id: "ordinary-system", name: "unpaired-system", runAs: "system", online: true, system: { ...resources(50, 50), gpus: [{ name: "Test GPU", kind: "discrete", usagePercent: 99, memoryTotalBytes: 8 * 2 ** 30, memoryUsedBytes: 2 ** 30 }] }, connectionRoutes: { direct: 2, turn: 0, relay: 0, unknown: 0 } };
   const statusRoute = (route) => route.fulfill({ json: { ...snapshot, nodes: [system, user, ordinary] } });
   await page.route("**/console/api/status", statusRoute);
-  await page.waitForFunction(() => !state.busy);
-  await page.evaluate(() => refresh(true));
+  await refreshPage(page);
   assert.equal(await page.locator("#nav-count").textContent(), "2", "A Hybrid companion must not add a machine to the counter");
   // Hash navigation can finish between the snapshot and table render. Wait for
   // the expected rows rather than reading a transient previous-page table.
@@ -3047,8 +3191,7 @@ async function assertHybridGrouping(page, snapshot) {
   assert.equal(await row.getAttribute("data-id"), system.id);
   assert.equal(await row.locator(".status-column .badge").textContent(), "Idle");
   await assertSystemMetrics();
-  await page.waitForFunction(() => !state.busy);
-  await page.evaluate(() => refresh(true));
+  await refreshPage(page);
   assert.equal(await row.getAttribute("data-id"), system.id, "Polling preserves an explicit context selection");
   await row.getByRole("button", { name: "paired-host", exact: true }).click();
   await page.getByRole("dialog", { name: system.name, exact: true }).waitFor();
@@ -3200,8 +3343,7 @@ async function assertHybridGrouping(page, snapshot) {
   assert.equal(await page.locator(".machine-table tbody tr").count(), 2, "All machines must retain hidden offline and disabled hosts");
   await page.locator('.brand[href="#overview"]').click();
   await page.unroute("**/console/api/status", statusRoute);
-  await page.waitForFunction(() => !state.busy);
-  await page.evaluate(() => refresh(true));
+  await refreshPage(page);
 }
 
 async function assertHybridLastWork(page, snapshot) {
@@ -3386,6 +3528,7 @@ try {
   await assertPageBoundsAndLastUsed();
   await assertNotificationsFromWorker(browser, config);
   await assertNotificationFixtures(browser);
+  await assertClearedNotifications(browser);
   await assertDesktopNotifications(browser);
   await assertBrandAssets(page);
   await page
@@ -4051,7 +4194,7 @@ try {
   await page.getByText("Selected version", { exact: true }).waitFor();
   assert.deepEqual(errors, []);
   console.log(
-    "Console browser smoke passed: login, fleet isolation, search, machine context menus, confirmed lifecycle actions, rename, owner labels, escaped keys, enrollment commands, confirmed invitation replacement, access lock and allowances, orchestrator keys, stale views, themes, mobile layout, notifications, desktop notifications, password change, logout, and operator pages.",
+    "Console browser smoke passed: login, fleet isolation, search, machine context menus, confirmed lifecycle actions, rename, owner labels, escaped keys, enrollment commands, confirmed invitation replacement, access lock and allowances, orchestrator keys, stale views, themes, mobile layout, notifications, clearing and retention, desktop notifications, password change, logout, and operator pages.",
   );
 } catch (error) {
   console.error(logs.join(""));

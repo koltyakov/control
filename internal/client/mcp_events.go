@@ -200,7 +200,7 @@ func (p *mcpEventParams) query() (nodes, types []string, cursor string, maxAge t
 		if *p.MaxAgeMs < 0 {
 			return nil, nil, "", 0, mcpEventsInvalid("maxAgeMs must not be negative")
 		}
-		// Sources keep a week, so a longer limit has no effect. Zero still
+		// Sources keep no event longer, so a longer limit has no effect. Zero still
 		// limits: it starts from now.
 		maxAge = max(time.Nanosecond, time.Duration(min(*p.MaxAgeMs, 1000*model.MaxEventReadAgeSeconds))*time.Millisecond)
 	}
