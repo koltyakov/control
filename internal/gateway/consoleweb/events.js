@@ -5,7 +5,7 @@
  *
  * The gateway only says where each machine's shared events stand. This file
  * reads them from the machines, decrypts them here and keeps them in memory.
- * Browser storage holds read positions and no event content.
+ * Browser storage holds positions and settings, and no event content.
  *
  * It loads before console.js, so nothing at its top level may use that file.
  *
@@ -35,10 +35,12 @@
  * @property {number} retryAt
  * @typedef {{epoch: string, seq: number, at: number}} ReadMarker Everything up to seq is read; at is when that was noted.
  * @typedef {{since: number, nodes: Record<string, ReadMarker>}} ReadState since is when this browser last was up to date with every machine.
+ * @typedef {{epoch: string, seq: number}} AlertedPosition Alerts up to seq were shown by some tab.
  * @typedef {'error' | 'warning' | 'info'} NoticeLevel
  * @typedef {object} Notice An event prepared for display.
  * @property {string} key
  * @property {string} node
+ * @property {string} epoch
  * @property {string} machine
  * @property {boolean} online
  * @property {number} at When it happened, by this browser's clock.
@@ -80,6 +82,12 @@ let noticeReads = 0,
   scrollToNotice = "";
 /** @type {ReturnType<typeof setTimeout> | undefined} */
 let alertTimer;
+/** @type {Set<Notification>} */
+const desktopShown = new Set();
+let desktopOn = false,
+  desktopAsking = false;
+/** @type {(() => void) | null} */
+let releaseFocus = null;
 const noticeFilter = { level: "", node: "", type: "" };
 
 // Text of an event never becomes markup, and cannot hide or reorder itself.
@@ -100,7 +108,7 @@ function noticeJSON(data) {
 
 /** @returns {string} */
 function readStateKey() {
-  return "control-event-read:" + state.session?.role + ":" + state.session?.userId;
+  return "control-event-read:" + sessionScope();
 }
 /** @returns {ReadState} */
 function loadReadState() {
@@ -145,6 +153,10 @@ function saveReadState(changes) {
   }
 }
 window.addEventListener("storage", (event) => {
+  if (state.session && event.key === desktopKey()) {
+    desktopOn = event.newValue === "on";
+    syncDesktopSwitch();
+  }
   if (!state.session || event.key !== readStateKey() || !event.newValue) return;
   readState = loadReadState();
   updateNotices();
@@ -160,6 +172,8 @@ function startNotices() {
     readState.since = noticesStarted;
     saveReadState({});
   }
+  desktopOn = loadDesktopChoice();
+  syncFocusLock();
   updateBell();
 }
 /** @returns {void} */
@@ -179,6 +193,9 @@ function resetNotices() {
     menu.hidePopover();
   }
   $("#bell-list").replaceChildren();
+  desktopOn = false;
+  closeDesktopAlerts();
+  syncFocusLock();
   updateBell();
 }
 
@@ -266,6 +283,7 @@ async function readNewest(id, source) {
     if (session === state.session) {
       updateNotices();
       pumpNotices();
+      scheduleAlerts();
     }
   }
 }
@@ -357,10 +375,6 @@ function mergeNewest(id, source, page) {
     const fresh = same ? e.seq > head : source.read || occurredAt(source, e) > noticesStarted;
     if (fresh && noticeLevel(e) !== "info") pendingAlerts.add(noticeKey(id, source, e));
   }
-  if (pendingAlerts.size) {
-    clearTimeout(alertTimer);
-    alertTimer = setTimeout(showAlerts, 600); // Machines read together share one toast.
-  }
   // With nothing unread, the whole log up to here is read.
   if (!source.dropped && readState.nodes[id].seq < page.head && !source.events.some((e) => isUnread(id, source, e)))
     saveReadState({ [id]: { epoch: page.epoch, seq: page.head, at: Date.now() } });
@@ -404,7 +418,7 @@ function notices() {
       const at = occurredAt(source, e);
       order = Math.min(order, at);
       list.push({
-        key: noticeKey(id, source, e), node: id, machine: node.name, online: node.online, at, order,
+        key: noticeKey(id, source, e), node: id, epoch: source.epoch, machine: node.name, online: node.online, at, order,
         unread: isUnread(id, source, e), level: noticeLevel(e),
         title: noticeText(e.data?.title, 120) || noticeText(e.type, 96),
         message: noticeText(e.data?.message, 500) || (isStateChange(e) ? noticeText(e.data?.from, 128) + " → " + noticeText(e.data?.to, 128) : ""),
@@ -447,11 +461,35 @@ function markNoticesRead(shown) {
   updateNotices();
 }
 
+// Machines read together share one alert. Browsers delay the timers of hidden
+// tabs, up to a minute, so there the last read shows it without one.
+/** @returns {void} */
+function scheduleAlerts() {
+  if (!pendingAlerts.size) return;
+  clearTimeout(alertTimer);
+  if (!document.hidden) alertTimer = setTimeout(showAlerts, 600);
+  else if (!noticeReads && !noticeQueue.size) showAlerts();
+}
+/** @returns {boolean} */
+function lookingAtConsole() {
+  return !document.hidden && document.hasFocus();
+}
+/** @param {Notice[]} list @returns {string} */
+function alertMachines(list) {
+  const machines = [...new Set(list.map((n) => n.machine))];
+  return machines.length > 2 ? machines.length + " machines" : machines.join(" and ");
+}
 /** @returns {void} */
 function showAlerts() {
   const list = notices().filter((n) => pendingAlerts.has(n.key) && n.unread);
+  if (list.length && !lookingAtConsole() && desktopNotices()) {
+    pendingAlerts.clear();
+    void showDesktopAlert(list);
+    return;
+  }
   if (!list.length || state.page === "events" || $("#bell-menu").matches(":popover-open")) {
     pendingAlerts.clear();
+    if (list.length) void claimAlerts(list);
     return;
   }
   // Never replace the result of something the person just did.
@@ -460,13 +498,185 @@ function showAlerts() {
     return;
   }
   pendingAlerts.clear();
-  const machines = [...new Set(list.map((n) => n.machine))];
+  void claimAlerts(list);
   toast(
     list.length === 1
       ? list[0].title + " on " + list[0].machine
-      : list.length + " new alerts from " + (machines.length > 2 ? machines.length + " machines" : machines.join(" and ")),
+      : list.length + " new alerts from " + alertMachines(list),
     "#events",
   );
+}
+
+// Desktop notifications, for alerts that arrive while nobody looks at the
+// console. They are a choice of this browser and need its permission.
+/** @returns {string} */
+function sessionScope() {
+  return state.session?.role + ":" + state.session?.userId;
+}
+/** @returns {string} */
+function desktopKey() {
+  return "control-event-desktop:" + sessionScope();
+}
+/** @returns {boolean} */
+function loadDesktopChoice() {
+  try {
+    return localStorage.getItem(desktopKey()) === "on";
+  } catch {
+    return false;
+  }
+}
+/** @param {boolean} on @returns {void} */
+function saveDesktopChoice(on) {
+  desktopOn = on;
+  try {
+    if (on) localStorage.setItem(desktopKey(), "on");
+    else localStorage.removeItem(desktopKey());
+  } catch {
+    /* Without storage, the choice lasts as long as this page. */
+  }
+}
+/** @returns {boolean} */
+function desktopNotices() {
+  return !!state.session && desktopOn && "Notification" in window && Notification.permission === "granted";
+}
+/** @returns {void} */
+function syncDesktopSwitch() {
+  const available = "Notification" in window && isSecureContext,
+    blocked = available && Notification.permission === "denied",
+    control = $("#desktop-notices-switch");
+  $("#desktop-notices").hidden = !available;
+  if (!(control instanceof HTMLInputElement)) return;
+  control.checked = desktopAsking || desktopNotices();
+  control.disabled = desktopAsking || blocked;
+  $("#desktop-notices-hint").textContent = blocked
+    ? "Blocked for this site in the browser's settings."
+    : "New errors and warnings while the console is in the background.";
+}
+// Browsers ask for permission only in response to a click like this one.
+/** @param {boolean} on @returns {Promise<void>} */
+async function chooseDesktop(on) {
+  const session = state.session;
+  let granted = false;
+  if (on) {
+    desktopAsking = true;
+    syncDesktopSwitch();
+    try {
+      granted = (await Notification.requestPermission()) === "granted";
+    } catch {
+      /* Treated like a refusal. */
+    } finally {
+      desktopAsking = false;
+    }
+  }
+  if (session === state.session) saveDesktopChoice(granted);
+  syncDesktopSwitch();
+}
+
+// The console tab that has the focus holds this lock, so that others can leave
+// an alert to it.
+/** @returns {string} */
+function focusLockName() {
+  return "control-console-focus:" + sessionScope();
+}
+/** @returns {void} */
+function syncFocusLock() {
+  if (!state.session || !lookingAtConsole()) {
+    releaseFocus?.();
+    releaseFocus = null;
+    return;
+  }
+  if (releaseFocus || !navigator.locks) return;
+  /** @type {Promise<void>} */
+  const held = new Promise((resolve) => {
+    releaseFocus = resolve;
+  });
+  navigator.locks.request(focusLockName(), { mode: "shared" }, () => held).catch(() => {});
+}
+// Every tab reads events for itself. The first to claim an alert shows it.
+/** @param {Notice[]} list @returns {Promise<Notice[]>} The alerts that no tab has shown. */
+async function claimAlerts(list) {
+  const key = "control-event-alerted:" + sessionScope(),
+    known = new Set(state.snapshot?.nodes.map((n) => n.id)),
+    claim = () => {
+      /** @type {Record<string, AlertedPosition>} */
+      const shown = {};
+      try {
+        const stored = /** @type {unknown} */ (JSON.parse(localStorage.getItem(key) || "{}"));
+        if (stored && typeof stored === "object")
+          for (const [id, position] of Object.entries(/** @type {Record<string, unknown>} */ (stored)))
+            if (known.has(id) && position && typeof position === "object" && "epoch" in position && typeof position.epoch === "string" &&
+                "seq" in position && typeof position.seq === "number")
+              shown[id] = { epoch: position.epoch, seq: position.seq };
+      } catch {
+        /* Missing, invalid, or unavailable storage claims nothing. */
+      }
+      const fresh = list.filter((n) => {
+        const position = shown[n.node];
+        return position?.epoch !== n.epoch || n.event.seq > position.seq;
+      });
+      for (const n of fresh)
+        if (shown[n.node]?.epoch !== n.epoch || n.event.seq > shown[n.node].seq) shown[n.node] = { epoch: n.epoch, seq: n.event.seq };
+      try {
+        localStorage.setItem(key, JSON.stringify(shown));
+      } catch {
+        /* Two tabs may then both show an alert. */
+      }
+      return fresh;
+    };
+  return navigator.locks ? navigator.locks.request(key, claim) : claim();
+}
+/** @param {Notice[]} list @returns {Promise<void>} */
+async function showDesktopAlert(list) {
+  const session = state.session,
+    fresh = await claimAlerts(list),
+    focused = navigator.locks ? (await navigator.locks.query()).held?.some((lock) => lock.name === focusLockName()) : false;
+  if (session !== state.session || !fresh.length) return;
+  if (lookingAtConsole()) {
+    // Back here in the meantime. The page itself shows it.
+    for (const n of list) pendingAlerts.add(n.key);
+    scheduleAlerts();
+    return;
+  }
+  if (focused) return;
+  const only = fresh.length === 1 ? fresh[0] : null;
+  /** @type {Notification} */
+  let alert;
+  try {
+    // The system may keep this text and show it on a locked screen. Messages
+    // and data stay in the console.
+    alert = new Notification(only ? only.title : fresh.length + " new alerts", {
+      body: alertMachines(fresh), tag: fresh[0].key, icon: "/console/static/apple-touch-icon.png",
+    });
+  } catch {
+    // Some mobile browsers have the interface but not the constructor.
+    saveDesktopChoice(false);
+    syncDesktopSwitch();
+    toast("This browser cannot show desktop notifications.");
+    return;
+  }
+  desktopShown.add(alert);
+  alert.addEventListener("close", () => desktopShown.delete(alert));
+  alert.addEventListener("click", () => {
+    window.focus();
+    alert.close();
+    if (session === state.session) openNotice(only?.key || "");
+  });
+}
+/** @returns {void} */
+function closeDesktopAlerts() {
+  for (const alert of desktopShown) alert.close();
+  desktopShown.clear();
+}
+// Leads to the Events page, with one notice open if there is a key.
+/** @param {string} key @returns {void} */
+function openNotice(key) {
+  if (key) {
+    openNotices.add(key);
+    scrollToNotice = key;
+    Object.assign(noticeFilter, { level: "", node: "", type: "" });
+  }
+  if (state.page === "events") render();
+  else location.hash = "#events";
 }
 
 /** @param {Notice} n @returns {string} */
@@ -495,6 +705,7 @@ function updateBell() {
 }
 /** @returns {void} */
 function fillBell() {
+  syncDesktopSwitch();
   const list = $("#bell-list"),
     active = document.activeElement,
     focused = active instanceof HTMLElement && list.contains(active) ? active.dataset.notice : "";
@@ -660,7 +871,10 @@ async function loadOlderNotices() {
     if (session === state.session) toast(errorMessage(error));
   } finally {
     loadingOlder = false;
-    if (session === state.session) updateNotices();
+    if (session === state.session) {
+      updateNotices();
+      scheduleAlerts();
+    }
   }
 }
 
@@ -673,16 +887,12 @@ document.addEventListener("click", async (event) => {
   if (!(event.target instanceof Element)) return;
   const link = event.target.closest("#bell-menu a");
   if (link instanceof HTMLElement) {
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     // The page that opens shows these notices as unread. Leaving it reads them.
     keepBellUnread = true;
-    const key = link.dataset.notice;
-    if (key) {
-      openNotices.add(key);
-      scrollToNotice = key;
-      Object.assign(noticeFilter, { level: "", node: "", type: "" });
-    }
+    event.preventDefault();
     $("#bell-menu").hidePopover();
-    if (state.page === "events") render();
+    openNotice(link.dataset.notice || "");
     return;
   }
   const button = event.target.closest("[data-action]");
@@ -713,6 +923,15 @@ document.addEventListener("change", (event) => {
   else return;
   render();
 });
+document.getElementById("desktop-notices-switch")?.addEventListener("change", (event) => {
+  if (event.target instanceof HTMLInputElement) void chooseDesktop(event.target.checked);
+});
+for (const type of ["focus", "blur"])
+  window.addEventListener(type, () => {
+    syncFocusLock();
+    if (lookingAtConsole()) closeDesktopAlerts();
+  });
+document.addEventListener("visibilitychange", syncFocusLock);
 document.getElementById("bell-menu")?.addEventListener("beforetoggle", (event) => {
   if (event.newState !== "open") return;
   fillBell();

@@ -2051,6 +2051,60 @@ dialog.secrets-drawer {
 .bell-footer {
   justify-content: center;
 }
+.desktop-notices {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin: 0;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border);
+  cursor: pointer;
+}
+.desktop-notices small {
+  display: block;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 400;
+}
+/* A switch drawn on the native checkbox. */
+.desktop-notices input {
+  position: relative;
+  flex-shrink: 0;
+  width: 32px;
+  min-height: 18px;
+  height: 18px;
+  margin: 0;
+  padding: 0;
+  appearance: none;
+  border-radius: 9px;
+  background: var(--track);
+  cursor: pointer;
+  transition: background 0.12s;
+}
+.desktop-notices input::before {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--subtle);
+  transition: transform 0.12s;
+}
+.desktop-notices input:checked {
+  border-color: var(--action);
+  background: var(--action);
+}
+.desktop-notices input:checked::before {
+  background: var(--action-text);
+  transform: translateX(14px);
+}
+.desktop-notices input:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
 #bell-list,
 .notice-list {
   margin: 0;
@@ -2865,7 +2919,8 @@ dialog.secrets-drawer {
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  * {
+  *,
+  ::before {
     transition: none !important;
     animation: none !important;
     scroll-behavior: auto !important;

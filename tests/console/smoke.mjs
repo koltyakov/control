@@ -314,14 +314,8 @@ async function sealEvents(node, query, page) {
   return { key: encode(await subtle.exportKey("raw", pair.publicKey)), nonce: encode(nonce), ciphertext: encode(ciphertext) };
 }
 
-// Several machines with logs of their own: paging, gaps, clocks, offline
-// machines, replaced logs and answers that cannot be used.
-async function assertNotificationFixtures(browser) {
-  const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, colorScheme: "dark", reducedMotion: "reduce" });
-  const page = await context.newPage(),
-    errors = [],
-    minute = 60000;
-  page.on("pageerror", (error) => errors.push(error.message));
+// Two machines with event logs, for a page or for all pages of a context.
+async function mockNoticeFleet(target) {
   const machine = (name, digit, skew = 0) => ({ id: digit.repeat(64), name, skew, online: true, shared: true, epoch: "epoch-1", base: 0, events: [], failure: null, reads: 0 });
   const alpha = machine("alpha", "a"),
     beta = machine("beta", "b", 3 * 3600 * 1000),
@@ -331,14 +325,14 @@ async function assertNotificationFixtures(browser) {
     m.events.unshift({ seq, id: m.name + "-" + seq, type, origin, time: new Date(Date.now() - ago + m.skew).toISOString(), ...(data ? { data } : {}) });
   };
   let snapshot;
-  await page.route("**/console/api/status", async (route) => {
+  await target.route("**/console/api/status", async (route) => {
     snapshot ??= await (await route.fetch()).json();
     await route.fulfill({ json: { ...snapshot, observedAt: new Date().toISOString(), nodes: fleet.map((m) => ({
       ...snapshot.nodes[0], id: m.id, name: m.name, online: m.online, status: m.online ? "summary" : "offline", disabled: false, controlPending: false, labels: {},
       consoleEvents: m.online && m.shared ? { epoch: m.epoch, seq: m.events[0]?.seq || 0 } : undefined,
     })) } });
   });
-  await page.route(/\/console\/api\/fleet\/nodes\/[^/]+\/events\?/, async (route) => {
+  await target.route(/\/console\/api\/fleet\/nodes\/[^/]+\/events\?/, async (route) => {
     const url = new URL(route.request().url()),
       m = fleet.find((entry) => entry.id === url.pathname.split("/").at(-2)),
       query = url.searchParams,
@@ -351,6 +345,18 @@ async function assertNotificationFixtures(browser) {
       ...(candidates.length > events.length ? { older: m.epoch + ":" + events.at(-1).seq } : {}), ...(m.failure?.page || {}) };
     return route.fulfill({ json: await sealEvents(m.failure?.node || m.id, query, result) });
   });
+  return { alpha, beta, add };
+}
+
+// Several machines with logs of their own: paging, gaps, clocks, offline
+// machines, replaced logs and answers that cannot be used.
+async function assertNotificationFixtures(browser) {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, colorScheme: "dark", reducedMotion: "reduce" });
+  const page = await context.newPage(),
+    errors = [],
+    minute = 60000;
+  page.on("pageerror", (error) => errors.push(error.message));
+  const { alpha, beta, add } = await mockNoticeFleet(page);
   const titles = () => page.locator(".notice-item .notice-title").allTextContents();
   const settled = async () => {
     await refreshPage(page);
@@ -492,6 +498,189 @@ async function assertNotificationFixtures(browser) {
     await page.evaluate(async () => { await api("logout", "POST"); showLogin(); });
     assert.deepEqual(await page.evaluate(() => [noticeSources.size, document.querySelector("#bell-list").textContent.includes("alpha"), pendingAlerts.size]), [0, false, 0]);
     assert.doesNotMatch(await readStates(page), /Office VPN|burst|notice\./);
+    assert.deepEqual(errors, []);
+  } finally {
+    await context.close();
+  }
+}
+// Desktop notifications are a choice, need permission, show little, and come
+// from one tab only. A stand-in records what would reach the system.
+async function assertDesktopNotifications(browser) {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, colorScheme: "dark", reducedMotion: "reduce" }),
+    errors = [];
+  const { alpha, beta, add } = await mockNoticeFleet(context);
+  await context.addInitScript(() => {
+    const desktop = (window.desktop = { permission: localStorage.getItem("fixture-permission") || "default", answer: "granted", asked: 0, shown: [], focused: 0, away: false });
+    window.Notification = class extends EventTarget {
+      static get permission() { return desktop.permission; }
+      static async requestPermission() {
+        desktop.asked++;
+        if (desktop.answer !== "default") desktop.permission = desktop.answer;
+        if (desktop.permission === "granted") localStorage.setItem("fixture-permission", "granted");
+        return desktop.answer;
+      }
+      constructor(title, options) {
+        super();
+        if (desktop.unsupported) throw new TypeError("Illegal constructor");
+        this.closed = false;
+        Object.assign(this, { title, options });
+        desktop.shown.push(this);
+      }
+      close() { this.closed = true; this.dispatchEvent(new Event("close")); }
+    };
+    window.focus = () => { desktop.focused++; };
+    // Headless pages always report focus and visibility.
+    Object.defineProperty(Document.prototype, "hidden", { configurable: true, get: () => desktop.away === "hidden" });
+    Document.prototype.hasFocus = () => !desktop.away;
+    desktop.leave = (away) => {
+      desktop.away = away;
+      window.dispatchEvent(new Event(away ? "blur" : "focus"));
+      document.dispatchEvent(new Event("visibilitychange"));
+    };
+  });
+  const open = async () => {
+    const page = await context.newPage();
+    page.on("pageerror", (error) => errors.push(error.message));
+    return page;
+  };
+  const page = await open();
+  const leave = (tab, away) => tab.evaluate((value) => window.desktop.leave(value), away);
+  const shown = (tab) => tab.evaluate(() => window.desktop.shown.map((n) => ({ title: n.title, ...n.options, closed: n.closed })));
+  // What the polling timer does, without waiting for it.
+  const poll = async (tab) => {
+    await tab.waitForFunction(() => !state.busy);
+    await tab.evaluate(() => refresh());
+    await tab.waitForFunction(() => !state.busy && noticeReads === 0 && noticeQueue.size === 0 && pendingAlerts.size === 0);
+    await tab.evaluate(() => navigator.locks.request("fixture", () => new Promise((resolve) => setTimeout(resolve, 50))));
+  };
+  const toggle = page.getByRole("switch", { name: "Desktop notifications", exact: false });
+  const hint = page.locator("#desktop-notices-hint");
+  try {
+    add(alpha, 60000, "notice.a", { title: "History" });
+    await login(page, "browser-owner");
+    await poll(page);
+    assert.equal(await page.evaluate(() => window.desktop.asked), 0, "The console must not ask for permission by itself");
+
+    // Without the choice, a background tab stays quiet and does not poll.
+    await leave(page, "hidden");
+    add(alpha, 0, "notice.a", { title: "Nobody asked", level: "error" });
+    const quiet = alpha.reads;
+    await page.evaluate(() => refresh());
+    await page.waitForFunction(() => !state.busy);
+    assert.equal(alpha.reads, quiet);
+    await leave(page, false);
+    await poll(page);
+    assert.deepEqual(await shown(page), []);
+
+    // Dismissing the question leaves it off; refusing it says where to change it.
+    await page.locator("#bell").click();
+    assert.equal(await toggle.isChecked(), false);
+    await page.evaluate(() => { window.desktop.answer = "default"; });
+    await page.locator("#desktop-notices").click();
+    await page.waitForFunction(() => window.desktop.asked === 1 && !desktopAsking);
+    assert.equal(await toggle.isChecked(), false);
+    assert.equal(await toggle.isEnabled(), true);
+    await page.evaluate(() => { window.desktop.answer = "denied"; });
+    await page.locator("#desktop-notices").click();
+    await hint.filter({ hasText: "Blocked for this site" }).waitFor();
+    assert.equal(await toggle.isDisabled(), true);
+    assert.equal(await page.evaluate(() => localStorage.getItem(desktopKey())), null);
+    await page.evaluate(() => { Object.assign(window.desktop, { permission: "default", answer: "granted" }); syncDesktopSwitch(); });
+    await page.locator("#desktop-notices").click();
+    await page.waitForFunction(() => desktopNotices());
+    assert.equal(await toggle.isChecked(), true);
+    if (process.env.CONTROL_CONSOLE_SCREENSHOTS) {
+      await mkdir(process.env.CONTROL_CONSOLE_SCREENSHOTS, { recursive: true });
+      await page.screenshot({ path: path.join(process.env.CONTROL_CONSOLE_SCREENSHOTS, "notifications-desktop-switch.png") });
+    }
+    await page.keyboard.press("Escape");
+
+    // In front, an alert is a toast as before.
+    add(alpha, 0, "notice.a", { title: "Seen here", level: "error" });
+    await poll(page);
+    await page.locator("#toast").filter({ hasText: "Seen here on alpha" }).waitFor();
+    assert.deepEqual(await shown(page), []);
+
+    // In the background, only alerts, and only title and machine.
+    await leave(page, "hidden");
+    add(alpha, 0, "notice.a", { title: "Just information" });
+    await poll(page);
+    assert.deepEqual(await shown(page), []);
+    add(beta, 0, "notice.b", { title: "Backup failed", message: "private-message", level: "error", database: "private-data" });
+    await poll(page);
+    let list = await shown(page);
+    assert.equal(list.length, 1);
+    assert.deepEqual([list[0].title, list[0].body], ["Backup failed", "beta"]);
+    assert.doesNotMatch(JSON.stringify(list), /private-/, "Messages and data must not reach the system");
+    await poll(page);
+    assert.equal((await shown(page)).length, 1, "An alert must not repeat");
+    add(alpha, 0, "notice.a", { title: "One", level: "warning" });
+    add(alpha, 0, "notice.a", { title: "Two", level: "error" });
+    add(beta, 0, "notice.b", { title: "Three", level: "error" });
+    await poll(page);
+    list = await shown(page);
+    assert.deepEqual([list.length, list[1].title, list[1].body], [2, "3 new alerts", "alpha and beta"]);
+
+    // Clicking one leads to its notice.
+    await page.evaluate(() => {
+      window.desktop.leave(false);
+      window.desktop.shown[0].dispatchEvent(new Event("click"));
+    });
+    const row = page.locator(".notice-item.open").filter({ hasText: "Backup failed" });
+    await row.waitFor();
+    assert.equal(await page.evaluate(() => window.desktop.focused), 1);
+    assert.ok((await shown(page)).every((n) => n.closed), "Returning must clear what is still shown");
+
+    // Visible but behind another window counts as away, also on this page.
+    await leave(page, "unfocused");
+    add(alpha, 0, "notice.a", { title: "Behind a window", level: "error" });
+    await poll(page);
+    assert.deepEqual((await shown(page)).slice(2).map((n) => n.title), ["Behind a window"]);
+
+    // A second tab shares the choice. One of them shows an alert, and none does
+    // while another console tab is in front.
+    const other = await open();
+    await other.goto(base + "/console#machines");
+    await other.locator(".machine-table").waitFor();
+    await poll(other);
+    assert.equal(await other.evaluate(() => desktopNotices()), true);
+    await leave(other, "hidden");
+    await leave(page, "hidden");
+    add(beta, 0, "notice.b", { title: "Only once", level: "error" });
+    await Promise.all([poll(page), poll(other)]);
+    const both = [...(await shown(page)), ...(await shown(other))].filter((n) => n.title === "Only once");
+    assert.equal(both.length, 1, "Two background tabs must not both show an alert");
+    await leave(other, false);
+    add(beta, 0, "notice.b", { title: "Other tab in front", level: "error" });
+    await poll(page);
+    await poll(other);
+    await other.locator("#toast").filter({ hasText: "Other tab in front on beta" }).waitFor();
+    assert.equal([...(await shown(page)), ...(await shown(other))].some((n) => n.title === "Other tab in front"), false);
+    await other.locator("#bell").click();
+    await other.locator("#desktop-notices").click();
+    await page.waitForFunction(() => !desktopNotices(), undefined, { timeout: 5000 });
+    await other.locator("#desktop-notices").click();
+    await page.waitForFunction(() => desktopNotices());
+    await other.close();
+
+    // A browser that only has the interface turns it off and says so.
+    await page.evaluate(() => { window.desktop.unsupported = true; });
+    add(alpha, 0, "notice.a", { title: "Cannot be shown", level: "error" });
+    await poll(page);
+    await page.locator("#toast").filter({ hasText: "cannot show desktop notifications" }).waitFor();
+    assert.equal(await page.evaluate(() => desktopNotices()), false);
+
+    const stored = await readStates(page);
+    assert.doesNotMatch(stored, /Backup failed|private-|notice\./, "Browser storage must hold no event content");
+    await page.evaluate(async () => {
+      window.desktop.unsupported = false;
+      saveDesktopChoice(true);
+      await showDesktopAlert(notices().slice(0, 1).map((n) => ({ ...n, epoch: "fixture" })));
+    });
+    assert.equal((await shown(page)).at(-1).closed, false);
+    await page.evaluate(async () => { await api("logout", "POST"); showLogin(); });
+    assert.equal((await shown(page)).at(-1).closed, true, "Signing out must remove shown notifications");
+    assert.equal(await page.evaluate(() => desktopNotices()), false);
     assert.deepEqual(errors, []);
   } finally {
     await context.close();
@@ -3197,6 +3386,7 @@ try {
   await assertPageBoundsAndLastUsed();
   await assertNotificationsFromWorker(browser, config);
   await assertNotificationFixtures(browser);
+  await assertDesktopNotifications(browser);
   await assertBrandAssets(page);
   await page
     .getByRole("button", { name: "browser-worker", exact: true })
@@ -3861,7 +4051,7 @@ try {
   await page.getByText("Selected version", { exact: true }).waitFor();
   assert.deepEqual(errors, []);
   console.log(
-    "Console browser smoke passed: login, fleet isolation, search, machine context menus, confirmed lifecycle actions, rename, owner labels, escaped keys, enrollment commands, confirmed invitation replacement, access lock and allowances, orchestrator keys, stale views, themes, mobile layout, notifications, password change, logout, and operator pages.",
+    "Console browser smoke passed: login, fleet isolation, search, machine context menus, confirmed lifecycle actions, rename, owner labels, escaped keys, enrollment commands, confirmed invitation replacement, access lock and allowances, orchestrator keys, stale views, themes, mobile layout, notifications, desktop notifications, password change, logout, and operator pages.",
   );
 } catch (error) {
   console.error(logs.join(""));

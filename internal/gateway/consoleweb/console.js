@@ -2442,10 +2442,11 @@ function banner(message) {
 }
 /** @param {boolean} [manual] @returns {Promise<void>} */
 async function refresh(manual = false) {
-  // Hidden tabs pause polling, but the first load after sign-in still runs.
+  // Hidden tabs pause polling unless desktop notifications are on, but the
+  // first load after sign-in still runs.
   // A console opened in a background tab would otherwise show an empty fleet
   // until it is first shown.
-  if (!state.session || state.busy || (document.hidden && !manual && state.snapshot)) return;
+  if (!state.session || state.busy || (document.hidden && !manual && state.snapshot && !desktopNotices())) return;
   state.busy = true;
   const page = state.page,
     session = state.session,
