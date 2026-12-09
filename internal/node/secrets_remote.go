@@ -29,20 +29,17 @@ func (n *Node) configureSecrets() error {
 		return err
 	}
 	m := &secretManagement{key: key, seen: map[string]int64{}}
-	n.Peer.SetSecretsHandler(key.PublicKey().Bytes(), func(data []byte) {
+	n.Peer.SetSecretsHandler(key.PublicKey().Bytes(), func(ctx context.Context, data []byte) []byte {
 		if len(data) > secrets.MaxRemoteMessage {
-			return
+			return nil
 		}
 		var q secrets.ManagementRequest
 		decoder := json.NewDecoder(bytes.NewReader(data))
 		decoder.DisallowUnknownFields()
 		if decoder.Decode(&q) != nil || decoder.Decode(new(any)) != io.EOF || !secrets.ValidRequestID(q.ID) {
-			return
+			return nil
 		}
-		ctx, cancel := context.WithTimeout(n.ctx, 8*time.Second)
-		defer cancel()
-		reply := m.run(ctx, n, q)
-		_ = n.Peer.SendControl(ctx, "secrets.result", model.JSON(reply))
+		return model.JSON(m.run(ctx, n, q))
 	})
 	return nil
 }

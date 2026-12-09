@@ -16,8 +16,6 @@ import (
 )
 
 func TestManagedExecPreservesPIDAndRestoresSelection(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
-	defer cancel()
 	executable, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -70,10 +68,17 @@ func TestManagedExecPreservesPIDAndRestoresSelection(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+		// Each handoff verifies the executable on disk. Earlier phases can take
+		// most of a shared deadline on race-enabled Intel macOS runners.
+		ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 		cmd := exec.CommandContext(ctx, entry, args...)
 		cmd.Dir = dir
 		cmd.Env = append(os.Environ(), "CONTROL_TEST_CLI_MAIN=1", "CONTROL_TEST_EXEC_ENV=retained")
 		output, err := cmd.Output()
+		if err != nil && ctx.Err() != nil {
+			err = ctx.Err()
+		}
+		cancel()
 		if err != nil {
 			t.Fatalf("%s: %v: %s", phase, err, output)
 		}

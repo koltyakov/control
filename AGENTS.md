@@ -61,7 +61,7 @@ Group independent read-only checks in the same tool round when supported. Load i
 
 ## Implementation rules
 
-- Keep the core in Go, using the Go 1.27.4 minimum in `go.mod` and the three supported operating systems. Preserve CGO-free builds.
+- Keep the core in Go, using the minimum version in `go.mod` and the three supported operating systems. Preserve CGO-free builds.
 - Keep execution in nodes and connection handling in the transport package. Add application integrations through providers or MCP.
 - Share client behavior through `internal/client`; keep CLI and MCP adapters consistent.
 - Propagate contexts and cancellation. Bound queues and buffers, and shut down owned goroutines, streams, subprocesses, and files.

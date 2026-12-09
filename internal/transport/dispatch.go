@@ -38,6 +38,29 @@ func (p *Peer) runBounded(slots chan struct{}, fn func()) {
 	}
 }
 
+// receiveSecretRequest allows one store operation and one reply write at a time.
+// The gateway can send the next request as soon as it sees a reply, even if the
+// local writer hasn't returned yet. Release request admission before sending.
+func (p *Peer) receiveSecretRequest(data []byte) {
+	if !p.secretRequestMu.TryLock() {
+		return
+	}
+	ws := p.gatewayWS.Load()
+	if !p.worker(func() {
+		ctx, cancel := context.WithTimeout(p.ctx, 8*time.Second)
+		defer cancel()
+		reply := p.secrets(ctx, data)
+		p.secretReplyMu.Lock()
+		defer p.secretReplyMu.Unlock()
+		p.secretRequestMu.Unlock()
+		if reply != nil {
+			_ = p.sendOn(ctx, ws, &protocol.Packet{Kind: "secrets.result", Data: reply})
+		}
+	}) {
+		p.secretRequestMu.Unlock()
+	}
+}
+
 func (p *Peer) receive(msg *protocol.Packet) {
 	if gatewayOnlyKind(msg.Kind) && msg.From != update.GatewaySender {
 		return
@@ -50,7 +73,7 @@ func (p *Peer) receive(msg *protocol.Packet) {
 		return
 	case msg.Kind == "secrets.request":
 		if p.secrets != nil && len(msg.Data) <= 12<<10 {
-			p.runBounded(p.secretSlots, func() { p.secrets(msg.Data) })
+			p.receiveSecretRequest(msg.Data)
 		}
 		return
 	case msg.Kind == consoleevents.RequestKind:

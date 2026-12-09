@@ -138,7 +138,7 @@ type Peer struct {
 	control                  func(string, []byte)
 	wake                     func([]byte)
 	startup                  func([]byte)
-	secrets                  func([]byte)
+	secrets                  func(context.Context, []byte) []byte
 	proxyManagement          func([]byte)
 	proxySlots               chan struct{}
 	// controlSlots bound concurrent wake and startup handlers.
@@ -151,7 +151,8 @@ type Peer struct {
 	consoleSlots      chan struct{}
 	consoleReads      atomic.Bool // The authenticated gateway advertised support.
 	eventHints        atomic.Bool // The authenticated gateway advertised support.
-	secretSlots       chan struct{}
+	secretRequestMu   sync.Mutex
+	secretReplyMu     sync.Mutex
 	nodeHealth        bool
 	telemetryLiveness atomic.Bool
 	// gatewayHeartbeat records that the current gateway sends periodic
@@ -183,8 +184,7 @@ func New(cfg Config, handler func(string, net.Conn), options ...Options) *Peer {
 		writes: make(chan *gatewayWrite, 64), priorityWrites: make(chan *gatewayWrite, 32),
 		reconnectWake: make(chan struct{}, 1), gatewayConnected: make(chan struct{}, 1), eventsConnected: make(chan struct{}, 1), machineStateWake: make(chan struct{}, 1),
 		lanSlots: make(chan struct{}, 4), lanInbound: map[string]time.Time{},
-		secretSlots: make(chan struct{}, 1),
-		proxySlots:  make(chan struct{}, 1), controlSlots: make(chan struct{}, 8), eventHintSlots: make(chan struct{}, 8),
+		proxySlots: make(chan struct{}, 1), controlSlots: make(chan struct{}, 8), eventHintSlots: make(chan struct{}, 8),
 		consoleSlots: make(chan struct{}, consoleevents.MaxNodeReads),
 		links:        map[string]*link{}, sessions: map[sessionKey]*peerSession{},
 		allSessions: map[string]*peerSession{}, pending: map[sessionKey]*sessionDial{},
@@ -238,8 +238,9 @@ func (p *Peer) SetStartupHandler(handler func([]byte)) {
 	p.cfg.Node.GatewayStartup = handler != nil
 }
 
-// SetSecretsHandler installs a bounded, gateway-only management handler before Start.
-func (p *Peer) SetSecretsHandler(key []byte, handler func([]byte)) {
+// SetSecretsHandler installs a gateway-only management handler before Start.
+// The handler returns the reply bytes, or nil for a malformed request.
+func (p *Peer) SetSecretsHandler(key []byte, handler func(context.Context, []byte) []byte) {
 	p.secrets = handler
 	p.cfg.Node.SecretManagementKey = key
 	p.cfg.Node.SecretPolicy = handler != nil && len(key) != 0

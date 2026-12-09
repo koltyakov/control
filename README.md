@@ -380,7 +380,7 @@ See [managed updates](docs/updates.md) for rollout order and restart behavior, [
 
 ## Build and test
 
-Requires Go 1.27.4 or newer. No CGO dependency.
+Requires Go 1.27.5 or newer. No CGO dependency.
 
 ```sh
 make build

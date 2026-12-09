@@ -6,7 +6,7 @@
 #   runtime-built     builds the CGO-free Linux binary from this checkout
 #   runtime-prebuilt  installs a Linux binary from the "prebuilt" build context
 
-FROM golang:1.27.4-bookworm AS build
+FROM golang:1.27.5-bookworm AS build
 WORKDIR /workspace
 COPY go.mod go.sum ./
 RUN go mod download
