@@ -3252,6 +3252,25 @@ async function assertHybridGrouping(page, snapshot) {
   assert.equal(await row.getAttribute("data-id"), user.id);
   assert.equal(await page.locator('.stat[data-filter="online"] .stat-value').textContent(), "2", "Online counts hosts, not execution profiles");
   const refresh = () => refreshPage(page);
+  for (const context of [user, system]) {
+    Object.assign(context, { online: false, status: "update", updateState: "reconnecting" });
+  }
+  await refresh();
+  assert.equal(await row.locator(".status-column small").textContent(), "Reconnecting");
+  assert.equal(await row.locator("meter").count(), 0);
+  assert.equal(await page.locator('.stat[data-filter="online"] .stat-value').textContent(), "1");
+  assert.equal(await page.locator('.stat[data-filter="offline"] .stat-value').textContent(), "0");
+  assert.equal(await page.locator('.stat[data-filter="updating"] .stat-value').textContent(), "1");
+  await page.locator('.stat[data-filter="updating"]').click();
+  await page.locator('[data-action="filter-state"][data-filter="updating"][aria-pressed="true"]').waitFor();
+  assert.deepEqual(await page.locator(".machine-table .machine-name").allTextContents(), ["paired-host"]);
+  await page.locator('[data-action="filter-state"][data-filter="offline"]').click();
+  assert.equal(await row.count(), 0);
+  await page.locator('[data-action="filter-state"][data-filter="all"]').click();
+  await page.locator('.brand[href="#overview"]').click();
+  for (const context of [user, system]) {
+    Object.assign(context, { online: true, status: "summary", updateState: undefined });
+  }
   for (const updating of [user, system]) {
     const other = updating === user ? system : user;
     other.online = true;
@@ -3264,7 +3283,9 @@ async function assertHybridGrouping(page, snapshot) {
       assert.equal(await row.locator(".status-column small").textContent(), "Restarting");
       assert.equal(await row.getAttribute("data-id"), user.id, "Update status must not change the selected action target");
       assert.equal(await page.locator('.stat[data-filter="online"] .stat-value').textContent(), "2", "Restart grace must not alter host online counts");
-      await assertOfflineChip(updating === user ? "User" : "System", !online);
+      const chip = row.locator(`.context-choice[data-id="${updating.id}"]`);
+      assert.equal(await chip.getAttribute("aria-description"), "Updating · Restarting");
+      assert.equal(await chip.evaluate((el) => el.classList.contains("offline")), false);
     }
     updating.updateState = "startup-refresh-required";
     await refresh();

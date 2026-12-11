@@ -48,7 +48,7 @@ func TestUpdaterSharesMachineDownloadAcrossProfiles(t *testing.T) {
 	for _, startup := range []bool{false, true} {
 		for _, concurrent := range []bool{false, true} {
 			t.Run(fmt.Sprintf("startup=%t/concurrent=%t", startup, concurrent), func(t *testing.T) {
-				var downloads atomic.Int32
+				var downloads, downloading atomic.Int32
 				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					if r.Header.Get("Authorization") != "Bearer node-key" {
 						t.Error("gateway authentication missing")
@@ -67,11 +67,23 @@ func TestUpdaterSharesMachineDownloadAcrossProfiles(t *testing.T) {
 				defer server.Close()
 				machine := t.TempDir()
 				stage := func(role string) {
+					var checked, fetched bool
 					a, err := NewUpdater(UpdaterOptions{Gateway: server.URL, Token: "node-key", Software: old,
 						Dir: filepath.Join(machine, role), CacheDir: filepath.Join(machine, "cache"),
 						Busy: func() bool { return false }, Pause: func() bool { return true }, Resume: func() {},
-						Report: func(context.Context, Status) error { return nil },
-						Apply:  func(string) error { t.Error("staging restarted a profile"); return nil },
+						Report: func(_ context.Context, s Status) error {
+							switch s.State {
+							case "checking-cache":
+								checked = true
+							case "downloading":
+								if !fetched {
+									downloading.Add(1)
+									fetched = true
+								}
+							}
+							return nil
+						},
+						Apply: func(string) error { t.Error("staging restarted a profile"); return nil },
 					})
 					if err != nil {
 						t.Error(err)
@@ -84,7 +96,7 @@ func TestUpdaterSharesMachineDownloadAcrossProfiles(t *testing.T) {
 					} else {
 						a.process(t.Context(), queuedCommand{"update.offer", Command{ID: selection.ID, Version: manifest.Version, Asset: asset}})
 					}
-					if s := a.Snapshot(); s.State != "staged" || s.Paused || a.staged != a.stagePath(asset) {
+					if s := a.Snapshot(); !checked || s.State != "staged" || s.Paused || a.staged != a.stagePath(asset) {
 						t.Errorf("profile did not stage independently: %+v", s)
 					}
 				}
@@ -102,6 +114,9 @@ func TestUpdaterSharesMachineDownloadAcrossProfiles(t *testing.T) {
 				stage("system")
 				if n := downloads.Load(); n != 1 {
 					t.Fatalf("User and System downloaded %d times, want 1", n)
+				}
+				if n := downloading.Load(); n != downloads.Load() {
+					t.Fatalf("%d updaters reported downloading for one network request", n)
 				}
 				user := filepath.Join(machine, "user", "updates", asset.SHA256, asset.File)
 				system := filepath.Join(machine, "system", "updates", asset.SHA256, asset.File)

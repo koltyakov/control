@@ -959,6 +959,9 @@ meter:-moz-meter-sub-sub-optimum::-moz-meter-bar {
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 16px;
 }
+.fleet-summary.with-updates {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
 .stat {
   display: grid;
   align-content: start;
@@ -2790,6 +2793,9 @@ dialog.secrets-drawer {
   }
   .fleet-summary {
     gap: 8px;
+  }
+  .fleet-summary.with-updates {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .stat {
     padding: 10px 12px 12px;

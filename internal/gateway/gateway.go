@@ -743,7 +743,11 @@ func (g *Gateway) connectPeer(w http.ResponseWriter, r *http.Request, client boo
 		if latest, exists := g.nodes[n.ID]; exists {
 			latest.Online = false
 			latest.LastSeen = time.Now().UTC()
-			if status := g.updateStatus[n.ID]; (status.State == "restarting" || status.ProxyFor != "") && !latest.UpdateUntil.IsZero() {
+			if g.closed && g.restarting {
+				// The gateway switches before offering updates. Only peers it
+				// disconnects get grace, in the normal shutdown presence batch.
+				latest.UpdateUntil = latest.LastSeen.Add(time.Minute)
+			} else if g.updateDisconnect(latest) {
 				latest.UpdateUntil = latest.LastSeen.Add(time.Minute)
 				restartGrace = true
 			}

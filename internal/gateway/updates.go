@@ -131,6 +131,23 @@ func proxyHeld(d *update.Deployment, status update.Status) bool {
 	return d != nil && status.ID == d.ID && status.Paused && status.ProxyFor != ""
 }
 
+// Called under g.mu. A committed node can close its connection before its
+// final restarting report arrives. A reservation alone isn't a restart.
+func (g *Gateway) updateDisconnect(n model.Node) bool {
+	s := g.updateStatus[n.ID]
+	restarting := (s.State == "restarting" || s.ProxyFor != "") && !n.UpdateUntil.IsZero()
+	ready := s.Paused && s.State == "ready" && n.LastSeen.Sub(s.SeenAt) < updateStatusFreshness
+	if !restarting && !ready {
+		return false
+	}
+	d := g.updates.Current()
+	return d != nil && s.ID == d.ID && (restarting || slices.Contains(d.InFlight, n.ID))
+}
+
+func fetchingUpdate(s update.Status) bool {
+	return s.State == "checking-cache" || s.State == "downloading"
+}
+
 func nodeUpdating(n model.Node, status update.Status, now time.Time, d *update.Deployment) bool {
 	fresh := n.Online && now.Sub(status.SeenAt) < updateStatusFreshness
 	if fresh && updateAppliedAndResumed(d, status) {
@@ -145,13 +162,7 @@ func nodeUpdating(n model.Node, status update.Status, now time.Time, d *update.D
 	if !fresh || d == nil || status.ID != d.ID {
 		return false
 	}
-	switch status.State {
-	case "downloading", "staged", "busy", "ready", "restarting":
-		return true
-	case "applied":
-		return status.Paused
-	}
-	return false
+	return fetchingUpdate(status) || stagedStatus(status) || status.State == "applied" && status.Paused
 }
 
 func (g *Gateway) updateRoutes(mux *http.ServeMux) {
@@ -222,10 +233,12 @@ func (g *Gateway) updateRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/admin/updates", g.admin(func(w http.ResponseWriter, r *http.Request) {
 		g.mu.Lock()
 		statuses := map[string]update.Status{}
-		online := map[string]bool{}
+		disconnected := map[string]time.Time{}
 		for id, node := range g.nodes {
 			statuses[id] = update.Status{Software: node.Software}
-			online[id] = node.Online
+			if !node.Online {
+				disconnected[id] = node.UpdateUntil
+			}
 		}
 		for id, status := range g.updateStatus {
 			statuses[id] = status
@@ -234,11 +247,12 @@ func (g *Gateway) updateRoutes(mux *http.ServeMux) {
 		w.Header().Set("Content-Type", "application/json")
 		d := g.updates.Current()
 		progress := map[string]string{}
+		now := time.Now()
 		for id, status := range statuses {
-			if !online[id] {
-				progress[id] = "offline-pending"
+			if until, offline := disconnected[id]; offline {
+				progress[id] = disconnectedProgress(d, id, status, until, now)
 			} else {
-				progress[id] = g.nodeUpdateProgress(d, status, time.Now())
+				progress[id] = g.nodeUpdateProgress(d, status, now)
 			}
 		}
 		gatewayProgress := g.gatewayBlockers()
@@ -728,7 +742,7 @@ func gatewayHoldForDownloads(d *update.Deployment, peers []rolloutPeer, stagedAt
 		if !ok || update.IsCurrent(peer.node.Software, d.Manifest.Version, asset) {
 			continue
 		}
-		if peer.status.ID == d.ID && peer.status.State == "downloading" {
+		if peer.status.ID == d.ID && fetchingUpdate(peer.status) {
 			return true
 		}
 	}
@@ -754,6 +768,19 @@ func (g *Gateway) nodeMayUpdate(d *update.Deployment, s update.Status, gatewaySo
 	return gatewaySoftwareCurrent
 }
 
+func disconnectedProgress(d *update.Deployment, id string, s update.Status, until, now time.Time) string {
+	if !now.Before(until) {
+		return "offline-pending"
+	}
+	if proxyHeld(d, s) {
+		return "waiting-proxy"
+	}
+	if d != nil && (s.ID == d.ID && s.State == "restarting" || slices.Contains(d.InFlight, id)) {
+		return "restarting"
+	}
+	return "reconnecting"
+}
+
 func (g *Gateway) nodeUpdateProgress(d *update.Deployment, s update.Status, now time.Time) string {
 	if proxyHeld(d, s) {
 		return "waiting-proxy" // Also while parked offline for the proxy restart.
@@ -767,7 +794,7 @@ func (g *Gateway) nodeUpdateProgress(d *update.Deployment, s update.Status, now 
 	if updateStartupRefreshRequired(d, s) && !s.Paused && s.State != "restarting" {
 		return "startup-refresh-required"
 	}
-	if s.State == "error" || s.State == "downloading" || s.State == "restarting" {
+	if s.State == "error" || fetchingUpdate(s) || s.State == "restarting" {
 		return s.State
 	}
 	asset, ok := d.Manifest.Asset(g.options.Software.OS, g.options.Software.Arch)

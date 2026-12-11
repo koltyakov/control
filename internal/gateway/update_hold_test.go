@@ -27,6 +27,7 @@ func TestGatewayHoldsRestartWhileNodesDownload(t *testing.T) {
 		hold  bool
 	}{
 		{"offer not yet sent", []rolloutPeer{peer(old, "previous", "applied")}, staged.Add(time.Second), false},
+		{"checking shared cache", []rolloutPeer{peer(old, "next", "checking-cache")}, staged.Add(time.Minute), true},
 		{"node downloading", []rolloutPeer{peer(old, "next", "downloading")}, staged.Add(time.Minute), true},
 		{"node staged", []rolloutPeer{peer(old, "next", "staged")}, staged.Add(time.Second), false},
 		{"node already current", []rolloutPeer{peer(current, "previous", "applied")}, staged.Add(time.Second), false},

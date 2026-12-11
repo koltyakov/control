@@ -137,7 +137,7 @@ func (g *Gateway) coordinateProxyRollout(d *update.Deployment, peers []rolloutPe
 			for _, child := range children {
 				s := byID[child]
 				eligible = eligible && s.fresh && s.status.ID == d.ID && s.status.ProxyDrain &&
-					!s.status.Busy && s.status.State != "error" && s.status.State != "downloading" &&
+					!s.status.Busy && s.status.State != "error" && !fetchingUpdate(s.status) &&
 					(!s.status.Paused || s.status.ProxyFor == parent) && !slices.Contains(d.InFlight, child)
 			}
 			if !eligible {

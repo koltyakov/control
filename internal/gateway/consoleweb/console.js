@@ -957,7 +957,7 @@ function machineState(node) {
 function statusDetail(node) {
   if (node.contexts && node.contexts.length > 1) node = hostStatusContext(node);
   if (node.status === "update")
-    return (/** @type {Record<string, string>} */ ({ "waiting-idle": "Waiting for idle", "waiting-gateway": "Waiting for gateway", "waiting-proxy": "Waiting for proxy", "downloading": "Downloading", "staged": "Staged", "reserved": "Restart reserved", "restarting": "Restarting", "startup-refresh-required": "Startup refresh required" }))[node.updateState || ""] || "";
+    return (/** @type {Record<string, string>} */ ({ "awaiting-status": "Awaiting status", "reconnecting": "Reconnecting", "waiting-idle": "Waiting for idle", "waiting-gateway": "Waiting for gateway", "waiting-proxy": "Waiting for proxy", "checking-cache": "Checking local cache", "downloading": "Downloading", "staged": "Staged", "reserved": "Restart reserved", "restarting": "Restarting", "startup-refresh-required": "Startup refresh required" }))[node.updateState || ""] || "";
   if (!node.online)
     return age(node.lastSeen) === "Unknown"
       ? ""
@@ -1551,7 +1551,12 @@ function contextChips(node) {
   if (!node.hybridId) return runAsTag(node);
   return [...(node.contexts || [node])]
     .sort((a, b) => (a.hybridRole === "user" ? -1 : 1) - (b.hybridRole === "user" ? -1 : 1))
-    .map((context) => `<button class="context-tag context-choice${context.online ? "" : " offline"}" data-action="context" data-id="${esc(context.id)}" aria-pressed="${node.id === context.id}" aria-description="${context.online ? "Online" : "Offline"}" title="${esc(context.name)} · ${context.online ? "Online" : "Offline"}${context.hybridRole === "system" ? " · For operations requiring elevation" : " · Default execution context"}"><span>${context.hybridRole === "user" ? "User" : "System"}</span></button>`)
+    .map((context) => {
+      const detail = context.status === "update"
+        ? ["Updating", statusDetail(context)].filter(Boolean).join(" · ")
+        : context.online ? "Online" : "Offline";
+      return `<button class="context-tag context-choice${detail === "Offline" ? " offline" : ""}" data-action="context" data-id="${esc(context.id)}" aria-pressed="${node.id === context.id}" aria-description="${esc(detail)}" title="${esc(context.name)} · ${esc(detail)}${context.hybridRole === "system" ? " · For operations requiring elevation" : " · Default execution context"}"><span>${context.hybridRole === "user" ? "User" : "System"}</span></button>`;
+    })
     .join("");
 }
 /** @param {Machine} n @returns {boolean} */
@@ -1569,13 +1574,14 @@ function machineMatches(n) {
     text.includes(state.search.trim().toLowerCase()) && inState(n, state.filter)
   );
 }
-// Filters roll transitional states into the core ones: a reservation is busy,
-// updating machines are online, and pending policy follows the disabled flag.
+// An updating host may still be connected. During restart grace it belongs
+// in Updating without being counted as either connected or an outage.
 const stateFilters = [
   ["all", "All"],
   ["online", "Online"],
   ["busy", "Busy"],
   ["idle", "Idle"],
+  ["updating", "Updating"],
   ["offline", "Offline"],
   ["disabled", "Disabled"],
 ];
@@ -1589,7 +1595,9 @@ function inState(n, filter) {
     case "online":
       return n.online;
     case "offline":
-      return !n.online;
+      return !n.online && n.status !== "update";
+    case "updating":
+      return n.status === "update";
     case "busy":
       return ["Busy", "Reserved"].includes(machineState(n));
     case "idle":
@@ -1605,6 +1613,7 @@ function stateFilter(nodes) {
   return `<div class="state-filter" role="group" aria-label="Filter machines by state">${stateFilters
     .map(([key, label]) => {
       const count = nodes.filter((n) => inState(n, key)).length;
+      if (key === "updating" && !count && state.filter !== key) return "";
       return `<button data-action="filter-state" data-filter="${key}" aria-pressed="${state.filter === key}"${count || key === "all" ? "" : ' class="empty-state"'}>${label}<span>${count}</span></button>`;
     })
     .join("")}</div>`;
@@ -1613,7 +1622,7 @@ function stateFilter(nodes) {
 function machinePanel(overview) {
   const all = groupedMachines(state.snapshot?.nodes || []);
   const nodes = overview
-    ? all.filter((node) => node.contexts.some((context) => context.online && !context.disabled))
+    ? all.filter((node) => node.contexts.some((context) => !context.disabled && (context.online || context.status === "update")))
     : all.filter(machineMatches);
   const rows = sortedMachines(nodes);
   const showGPUs = all.some((node) => (node.contexts || [node]).some((context) => visibleGPUs(context.system?.gpus).length));
@@ -1671,7 +1680,8 @@ function renderOverview() {
   const raw = state.snapshot?.nodes || [],
     nodes = groupedMachines(raw),
     online = nodes.filter((n) => inState(n, "online")).length,
-    offline = nodes.length - online,
+    offline = nodes.filter((n) => inState(n, "offline")).length,
+    updating = nodes.filter((n) => inState(n, "updating")).length,
     reported = raw.filter(
       (n) => n.online && ["summary", "ready"].includes(n.status),
     );
@@ -1679,7 +1689,7 @@ function renderOverview() {
   /** @param {string} label @param {number} value @param {string} filter @param {string} tone @returns {string} */
   const stat = (label, value, filter, tone) =>
     `<a class="stat ${tone}" href="#machines" data-action="filter-machines" data-filter="${filter}"><span class="stat-label">${tone ? '<span class="status-dot"></span>' : ""}${label}</span><span class="stat-value">${value}</span></a>`;
-  return `${gatewayPanel()}<div class="fleet-summary">${stat("Online", online, "online", online ? "good" : "")}${stat("Offline", offline, "offline", offline ? "bad" : "")}${stat("Active work", work, "busy", work ? "warn" : "")}</div>${machinePanel(true)}`;
+  return `${gatewayPanel()}<div class="fleet-summary${updating ? " with-updates" : ""}">${stat("Online", online, "online", online ? "good" : "")}${stat("Offline", offline, "offline", offline ? "bad" : "")}${updating ? stat("Updating", updating, "updating", "warn") : ""}${stat("Active work", work, "busy", work ? "warn" : "")}</div>${machinePanel(true)}`;
 }
 // Clear history without deleting credentials or incomplete Hybrid retirement state.
 /** @param {Invitation[]} items @returns {Invitation[]} */
@@ -1812,7 +1822,8 @@ function renderUpdates(result) {
   const rows = Object.entries(acknowledgments).map(([id, s]) => {
     const name = state.snapshot?.nodes.find((n) => n.id === id)?.name;
     const progress = result.nodeProgress?.[id] || s.state;
-    return `<tr><td>${name ? `<strong>${esc(name)}</strong><small class="mono muted id-line">${esc(id.slice(0, 16))}</small>` : `<span class="mono">${esc(id)}</span>`}</td><td>${esc(s.software?.version)}</td><td>${deferred.has(id) ? "Deferred, awaiting confirmation" : esc(progress || "Awaiting status")}</td><td>${deferred.has(id) || progress === "offline-pending" ? "Unknown" : s.paused ? "Paused" : "Open"}</td><td${s.error ? "" : ' class="muted"'}>${esc(s.error || "None")}</td></tr>`;
+    const unknown = deferred.has(id) || ["offline-pending", "reconnecting", "awaiting-status", "restarting", "waiting-proxy"].includes(progress || "");
+    return `<tr><td>${name ? `<strong>${esc(name)}</strong><small class="mono muted id-line">${esc(id.slice(0, 16))}</small>` : `<span class="mono">${esc(id)}</span>`}</td><td>${esc(s.software?.version)}</td><td>${deferred.has(id) ? "Deferred, awaiting confirmation" : esc(progress || "Awaiting status")}</td><td>${unknown ? "Unknown" : s.paused ? "Paused" : "Open"}</td><td${s.error ? "" : ' class="muted"'}>${esc(s.error || "None")}</td></tr>`;
   });
   return (
     panel(

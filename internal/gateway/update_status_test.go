@@ -150,6 +150,90 @@ func TestUpdateStatusSurvivesDisconnectReconnectAndGatewayRestart(t *testing.T) 
 	}
 }
 
+func TestGatewaySwitchOnlyGivesGraceToConnectedNodes(t *testing.T) {
+	g, d, _ := updateStatusFixture(t)
+	server := httptest.NewServer(g.Handler())
+	defer server.Close()
+	connect := func(name string) *websocket.Conn {
+		t.Helper()
+		id, err := identity.Load(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rawPeer(t, server.URL, commonKey, name, legacyUser, id)
+	}
+	offline := connect("offline")
+	_ = offline.CloseNow()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		g.mu.Lock()
+		gone := len(g.peers) == 0
+		g.mu.Unlock()
+		if gone {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("ordinary disconnect not observed")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	connect("connected")
+	if !g.reserveRestart(1) {
+		t.Fatal("gateway restart refused")
+	}
+	if err := g.updates.SetGatewayState(d.ID, "switching"); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := New(filepath.Dir(g.path), commonKey, Options{SuperuserKey: superKey})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = reopened.Close() }()
+	s := httptest.NewServer(reopened.Handler())
+	defer s.Close()
+	admin := testAdmin{URL: s.URL, Key: superKey}
+	var pool model.PoolActivitySnapshot
+	if err := admin.JSON(t.Context(), "GET", "/v1/status", nil, &pool); err != nil || len(pool.Nodes) != 2 {
+		t.Fatal("status", err)
+	}
+	var rollout struct{ NodeProgress map[string]string }
+	if err := admin.JSON(t.Context(), "GET", "/v1/admin/updates", nil, &rollout); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range pool.Nodes {
+		state, detail, progress := "offline", "", "offline-pending"
+		if n.Name == "connected" {
+			state, detail, progress = "update", "reconnecting", "reconnecting"
+		}
+		if n.Online || n.Status != state || n.UpdateState != detail || rollout.NodeProgress[n.ID] != progress {
+			t.Fatalf("after switch: %+v, progress %q", n, rollout.NodeProgress[n.ID])
+		}
+	}
+}
+
+func TestCommitDisconnectBeforeRestartReport(t *testing.T) {
+	g, d, _ := updateStatusFixture(t)
+	n := model.Node{ID: "worker", LastSeen: time.Now()}
+	s := update.Status{ID: d.ID, State: "ready", Paused: true, SeenAt: n.LastSeen}
+	g.updateStatus[n.ID] = s
+	if g.updateDisconnect(n) {
+		t.Fatal("reservation without commit counted as a restart")
+	}
+	if err := g.updates.NodeInstall(d.ID, n.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if !g.updateDisconnect(n) {
+		t.Fatal("lost final report exposed a committed restart as an outage")
+	}
+	n.LastSeen = s.SeenAt.Add(updateStatusFreshness)
+	if g.updateDisconnect(n) {
+		t.Fatal("stale reservation extended restart grace")
+	}
+}
+
 func TestNodeUpdatingRequiresFreshProgressOrRestartGrace(t *testing.T) {
 	g, d, asset := updateStatusFixture(t)
 	now := time.Now().UTC()
@@ -160,6 +244,7 @@ func TestNodeUpdatingRequiresFreshProgressOrRestartGrace(t *testing.T) {
 		age      time.Duration
 		updating bool
 	}{
+		{"checking-cache", true, 0, true},
 		{"downloading", true, 0, true},
 		{"staged", true, 0, true},
 		{"busy", true, 0, true},

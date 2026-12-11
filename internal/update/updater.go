@@ -60,6 +60,7 @@ type Updater struct {
 	lease       time.Time
 	staged      string
 	nextAttempt time.Time
+	reportMu    sync.Mutex
 	lastReport  Status
 	lastAt      time.Time
 	lastSession uint64
@@ -123,6 +124,10 @@ func (a *Updater) set(state string, err error) {
 // telemetry liveness keeps reports fresh through heartbeats, so the node may
 // supply a longer unchanged interval; each new connection is still reported.
 func (a *Updater) report(ctx context.Context) {
+	// The cache miss callback and the staging heartbeat can coincide. Keep
+	// snapshots and sends in order without holding the status lock over I/O.
+	a.reportMu.Lock()
+	defer a.reportMu.Unlock()
 	snapshot := a.Snapshot()
 	comparable := snapshot
 	comparable.SeenAt = time.Time{}
@@ -134,15 +139,11 @@ func (a *Updater) report(ctx context.Context) {
 	if a.options.Session != nil {
 		session = a.options.Session()
 	}
-	a.mu.Lock()
 	changed := !a.reported || comparable != a.lastReport || session != a.lastSession
 	due := time.Since(a.lastAt) >= interval
-	a.mu.Unlock()
 	if changed || due {
 		if err := a.options.Report(ctx, snapshot); err == nil {
-			a.mu.Lock()
 			a.lastReport, a.lastAt, a.lastSession, a.reported = comparable, time.Now(), session, true
-			a.mu.Unlock()
 		}
 	}
 }
@@ -292,12 +293,17 @@ func (a *Updater) process(ctx context.Context, message queuedCommand) {
 			a.set("applied", nil)
 			return
 		}
-		a.set("downloading", nil)
+		a.set("checking-cache", nil)
 		a.report(ctx)
 		path := a.stagePath(command.Asset)
 		var stagedInfo buildinfo.Info
+		source := "local"
 		err := a.whileReporting(ctx, func() error {
 			err := downloadCached(ctx, a.options.CacheDir, path, command.Asset, func() error {
+				// Only the profile fetching bytes should report a download.
+				source = "network"
+				a.set("downloading", nil)
+				a.report(ctx)
 				return DownloadPreferred(ctx, a.options.Route, command.ReleaseRepo, command.Version, a.options.Gateway+"/v1/updates/blobs/"+command.Asset.SHA256, a.options.Token, path, command.Asset)
 			})
 			if err != nil {
@@ -316,6 +322,7 @@ func (a *Updater) process(ctx context.Context, message queuedCommand) {
 		a.status.StagedSoftware = stagedInfo
 		a.mu.Unlock()
 		a.set("staged", nil)
+		slog.Info("node update staged", "version", command.Version, "sha256", command.Asset.SHA256, "source", source)
 	case "update.prepare", "update.proxy-prepare":
 		if command.ID != a.target.ID || (a.staged == "" && !IsCurrent(a.options.Software, a.target.Version, a.target.Asset)) {
 			return
