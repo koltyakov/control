@@ -15,6 +15,32 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+func TestMCPSkillsLegacyResponses(t *testing.T) {
+	t.Parallel()
+	raw, _ := serveRawMCP(t, (Client{}).ServeMCP)
+	raw.write(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"old","version":"1"}}}`)
+	if message := raw.response("1"); message.Error != nil {
+		t.Fatal(message.Error)
+	}
+	raw.write(`{"jsonrpc":"2.0","method":"notifications/initialized"}`)
+	raw.write(`{"jsonrpc":"2.0","id":2,"method":"skills/list"}`)
+	check := func(id, field string) {
+		t.Helper()
+		message := raw.response(id)
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(message.Result, &fields); err != nil || len(fields) != 1 || !strings.Contains(string(fields[field]), "skill://control/SKILL.md") {
+			t.Fatalf("legacy %s response: %s, %+v", field, message.Result, message.Error)
+		}
+	}
+	check("2", "skills")
+	raw.write(`{"jsonrpc":"2.0","id":3,"method":"skills/get","params":{"uri":"skill://control/SKILL.md"}}`)
+	check("3", "skill")
+	raw.write(`{"jsonrpc":"2.0","id":4,"method":"skills/get"}`)
+	if message := raw.response("4"); message.Error == nil || message.Error.Code != -32602 {
+		t.Fatalf("missing skill URI: %+v", message)
+	}
+}
+
 func TestMCPAndSkillInstructions(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

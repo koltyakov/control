@@ -270,7 +270,8 @@ func TestMCPPushNeedsAVerifiedTransport(t *testing.T) {
 
 type pushProbeParams struct {
 	mcp.ParamsBase
-	Count int `json:"count"`
+	requestID jsonrpc.ID
+	Count     int `json:"count"`
 }
 
 type pushProbeResult struct {
@@ -287,9 +288,17 @@ func TestSDKCustomRequestCanStreamNotifications(t *testing.T) {
 	run := func(ctx context.Context, transport mcp.Transport) error {
 		server := mcp.NewServer(&mcp.Implementation{Name: "probe", Version: "1"}, nil)
 		capture := &connectionCapture{Transport: transport}
-		err := mcp.AddReceivingCustomRequestHandler(server, "probe/stream", func(ctx context.Context, request *mcp.ServerRequest[*pushProbeParams]) (*pushProbeResult, error) {
-			for i := range request.Params.Count {
-				params := model.JSON(map[string]any{"n": i, "_meta": map[string]any{mcp.MetaKeySubscriptionID: request.ID.Raw()}})
+		server.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
+			return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+				if method == "probe/stream" {
+					req.GetParams().(*pushProbeParams).requestID = req.GetID()
+				}
+				return next(ctx, method, req)
+			}
+		})
+		err := mcp.AddReceivingCustomMethod(server, "probe/stream", func(ctx context.Context, _ *mcp.ServerSession, probe *pushProbeParams) (*pushProbeResult, error) {
+			for i := range probe.Count {
+				params := model.JSON(map[string]any{"n": i, "_meta": map[string]any{mcp.MetaKeySubscriptionID: probe.requestID.Raw()}})
 				if err := capture.connection().Write(ctx, &jsonrpc.Request{Method: "notifications/probe", Params: params}); err != nil {
 					return nil, err
 				}

@@ -17,7 +17,6 @@ import (
 	"github.com/koltyakov/control/internal/runbooks"
 	"github.com/koltyakov/control/internal/upload"
 	"github.com/koltyakov/control/skills"
-	mcpskills "github.com/modelcontextprotocol/go-sdk/extensions/skills"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -57,6 +56,14 @@ const serverInstructions = platformInstructions + discoveryInstructions + fileTa
 
 type uploadProgressKey struct{}
 
+// Events and skill cache hints start with per-request protocol negotiation.
+const modernMCPProtocol = "2026-07-28"
+
+func modernMCPRequest(meta map[string]any) bool {
+	version, _ := meta[mcp.MetaKeyProtocolVersion].(string)
+	return version >= modernMCPProtocol
+}
+
 // MCPServer builds a server for any transport. Use ServeMCP for a session that
 // also delivers events as they happen.
 func (c Client) MCPServer() *mcp.Server { return c.mcpServer(nil) }
@@ -67,7 +74,7 @@ func (c Client) mcpServer(push *eventPush) *mcp.Server {
 		Logging:   &mcp.LoggingCapabilities{}, //nolint:staticcheck // Preserve the SDK's default for clients using legacy initialization.
 		Resources: &mcp.ResourceCapabilities{},
 	}
-	caps.AddExtension(mcpskills.ExtensionID, nil)
+	caps.AddExtension(mcpSkillsExtension, nil)
 	caps.AddExtension(mcpEventsExtension, nil)
 	server := mcp.NewServer(&mcp.Implementation{Name: "control", Version: buildinfo.Version}, &mcp.ServerOptions{Instructions: instructions, Capabilities: caps})
 	if err := addControlSkill(server); err != nil {

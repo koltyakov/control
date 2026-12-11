@@ -17,9 +17,7 @@ import (
 // machines' own event logs; this process keeps no events and no subscriptions.
 const (
 	mcpEventsExtension = "io.modelcontextprotocol/events"
-	// The extension is not defined for earlier revisions.
-	mcpEventsProtocol = "2026-07-28"
-	mcpEventName      = "control.event"
+	mcpEventName       = "control.event"
 
 	mcpEventsNotFound          = -32023
 	mcpEventsForbidden         = -32024
@@ -76,6 +74,7 @@ type mcpEventListResult struct {
 
 type mcpEventParams struct {
 	mcp.ParamsBase
+	requestID   jsonrpc.ID // Set by receiving middleware for events/stream.
 	Name        string
 	Arguments   json.RawMessage
 	Cursor      *string
@@ -225,13 +224,6 @@ func mcpOccurrence(event model.Event, epoch, sourceName string) map[string]any {
 	}
 }
 
-// modernMCPRequest reports whether one request uses a revision that has the
-// extension. Such requests name their revision themselves.
-func modernMCPRequest(meta map[string]any) bool {
-	version, _ := meta[mcp.MetaKeyProtocolVersion].(string)
-	return version >= mcpEventsProtocol
-}
-
 // addMCPEvents registers the extension. push is nil for a server whose
 // connection is unknown, which then offers poll only.
 func (c Client) addMCPEvents(server *mcp.Server, push *eventPush) error {
@@ -252,14 +244,19 @@ func (c Client) addMCPEvents(server *mcp.Server, push *eventPush) error {
 				return result, err
 			case "events/list", "events/poll", "events/stream", "events/subscribe":
 				if !mcp.HasParams(request) || !modernMCPRequest(request.GetParams().GetMeta()) {
-					return nil, mcpEventsError(jsonrpc.CodeMethodNotFound, fmt.Sprintf("%q requires protocol revision %s or later", method, mcpEventsProtocol), nil)
+					return nil, mcpEventsError(jsonrpc.CodeMethodNotFound, fmt.Sprintf("%q requires protocol revision %s or later", method, modernMCPProtocol), nil)
+				}
+				// Custom method handlers receive only the session and params.
+				// The subscription ID must come from the JSON-RPC envelope.
+				if method == "events/stream" {
+					request.GetParams().(*mcpEventParams).requestID = request.GetID()
 				}
 			}
 			return next(ctx, method, request)
 		}
 	})
-	list := func(_ context.Context, request *mcp.ServerRequest[*mcpEventListParams]) (*mcpEventListResult, error) {
-		if request.Params.Cursor != nil {
+	list := func(_ context.Context, _ *mcp.ServerSession, params *mcpEventListParams) (*mcpEventListResult, error) {
+		if params.Cursor != nil {
 			return nil, mcpEventsInvalid("invalid cursor: events/list has one page")
 		}
 		return &mcpEventListResult{ResultType: "complete", Events: []map[string]any{{
@@ -270,40 +267,40 @@ func (c Client) addMCPEvents(server *mcp.Server, push *eventPush) error {
 	unsupported := func(mode string) error {
 		return mcpEventsError(mcpEventsUnsupported, "Unsupported", map[string]any{"feature": "deliveryMode", "value": mode})
 	}
-	stream := func(ctx context.Context, request *mcp.ServerRequest[*mcpEventParams]) (*mcpEventStreamResult, error) {
+	stream := func(ctx context.Context, _ *mcp.ServerSession, params *mcpEventParams) (*mcpEventStreamResult, error) {
 		if push == nil {
-			if _, _, _, _, err := request.Params.query(); err != nil {
+			if _, _, _, _, err := params.query(); err != nil {
 				return nil, err
 			}
 			return nil, unsupported("push")
 		}
-		return c.streamMCPEvents(ctx, push, request)
+		return c.streamMCPEvents(ctx, push, params)
 	}
-	webhook := func(_ context.Context, request *mcp.ServerRequest[*mcpEventParams]) (*mcpEventStreamResult, error) {
-		if _, _, _, _, err := request.Params.query(); err != nil {
+	webhook := func(_ context.Context, _ *mcp.ServerSession, params *mcpEventParams) (*mcpEventStreamResult, error) {
+		if _, _, _, _, err := params.query(); err != nil {
 			return nil, err
 		}
 		return nil, unsupported("webhook")
 	}
 	return errors.Join(
-		mcp.AddReceivingCustomRequestHandler(server, "events/list", list),
-		mcp.AddReceivingCustomRequestHandler(server, "events/poll", c.pollMCPEvents),
-		mcp.AddReceivingCustomRequestHandler(server, "events/stream", stream),
-		mcp.AddReceivingCustomRequestHandler(server, "events/subscribe", webhook),
+		mcp.AddReceivingCustomMethod(server, "events/list", list),
+		mcp.AddReceivingCustomMethod(server, "events/poll", c.pollMCPEvents),
+		mcp.AddReceivingCustomMethod(server, "events/stream", stream),
+		mcp.AddReceivingCustomMethod(server, "events/subscribe", webhook),
 	)
 }
 
-func (c Client) pollMCPEvents(ctx context.Context, request *mcp.ServerRequest[*mcpEventParams]) (*mcpEventPollResult, error) {
-	nodes, types, cursor, maxAge, err := request.Params.query()
+func (c Client) pollMCPEvents(ctx context.Context, _ *mcp.ServerSession, params *mcpEventParams) (*mcpEventPollResult, error) {
+	nodes, types, cursor, maxAge, err := params.query()
 	if err != nil {
 		return nil, err
 	}
 	limit := model.DefaultEventReadLimit
-	if request.Params.MaxEvents != nil {
-		if *request.Params.MaxEvents < 1 {
+	if params.MaxEvents != nil {
+		if *params.MaxEvents < 1 {
 			return nil, mcpEventsInvalid("maxEvents must be at least 1")
 		}
-		limit = int(min(*request.Params.MaxEvents, model.MaxEventReadLimit))
+		limit = int(min(*params.MaxEvents, model.MaxEventReadLimit))
 	}
 	polled, err := c.EventsPoll(ctx, EventPollQuery{Nodes: nodes, Types: types, Cursor: cursor, MaxAge: maxAge, Limit: limit})
 	if err != nil {
@@ -324,13 +321,13 @@ func (c Client) pollMCPEvents(ctx context.Context, request *mcp.ServerRequest[*m
 
 // streamMCPEvents keeps its request open and reports events as notifications
 // that carry the request's ID.
-func (c Client) streamMCPEvents(ctx context.Context, push *eventPush, request *mcp.ServerRequest[*mcpEventParams]) (*mcpEventStreamResult, error) {
-	nodes, types, cursor, maxAge, err := request.Params.query()
+func (c Client) streamMCPEvents(ctx context.Context, push *eventPush, params *mcpEventParams) (*mcpEventStreamResult, error) {
+	nodes, types, cursor, maxAge, err := params.query()
 	if err != nil {
 		return nil, err
 	}
 	heartbeat := mcpEventHeartbeat
-	if suggested := request.Params.HeartbeatMs; suggested != nil {
+	if suggested := params.HeartbeatMs; suggested != nil {
 		if *suggested < 1 {
 			return nil, mcpEventsInvalid("heartbeatMs must be at least 1")
 		}
@@ -345,7 +342,7 @@ func (c Client) streamMCPEvents(ctx context.Context, push *eventPush, request *m
 	defer cancel()
 	defer context.AfterFunc(push.output.broken, cancel)()
 
-	out := push.output.stream(request.ID)
+	out := push.output.stream(params.requestID)
 	defer out.discard()
 	active := false
 	query := EventFollowQuery{Nodes: nodes, Types: types, Cursor: cursor, MaxAge: maxAge, IdleInterval: heartbeat, Strict: true}
@@ -383,6 +380,6 @@ func (c Client) streamMCPEvents(ctx context.Context, push *eventPush, request *m
 		out.flush(ctx)
 	}
 	result := &mcpEventStreamResult{ResultType: "complete"}
-	result.Meta = mcp.Meta{mcp.MetaKeySubscriptionID: request.ID.Raw()}
+	result.Meta = mcp.Meta{mcp.MetaKeySubscriptionID: params.requestID.Raw()}
 	return result, nil
 }

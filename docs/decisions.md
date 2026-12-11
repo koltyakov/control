@@ -1780,9 +1780,9 @@ The User profile must be fresh. Extension never adopts an existing or retired Us
 
 ## D206: Serve the packaged skill on regular MCP connections
 
-The regular stdio server and local skill installer share one embedded bundle so hosts can verify and read the same references through either route. Use the Go SDK's Skills extension for discovery and exact resource registrations for file reads. Local installation remains available for hosts without extension support. Runbooks retain their source-qualified access checks; Vault retains its separate catalog. See the [MCP contract](protocol.md#ai-cli-and-mcp-configuration).
+The regular stdio server and local skill installer share one embedded bundle so hosts can verify and read the same references through either route. Use the MCP Skills extension for discovery and exact resource registrations for file reads. Local installation remains available for hosts without extension support. Runbooks retain their source-qualified access checks; Vault retains its separate catalog. See the [MCP contract](protocol.md#ai-cli-and-mcp-configuration).
 
-The Go SDK is deliberately pinned to an untagged commit after `v1.9.0-pre.1`, because no tagged release yet contains the Skills extension. Move the pin to the first tagged SDK release that includes `extensions/skills` with a compatible API, preferably before a Control release ships with it. Rerun the stdio skill test when moving it.
+Control originally pinned an untagged Go SDK commit for `extensions/skills`. The `v1.9.1` release omits that package, so Control registers `skills/list` and `skills/get` as custom methods for its single static catalog. This lets the SDK follow normal dependency updates. The stdio skill test checks the manifest and file contents against the installer bundle.
 
 ## D207: Use a stable executable for Unix managed updates
 
@@ -1882,7 +1882,7 @@ An AI host could see events only by having the model call a tool. The MCP Events
 
 Poll and push read the nodes' logs through the same follower as `control event follow`. The MCP process keeps no events and no subscriptions. The cursor is one opaque string with a position per machine and the time the reader started, so a host can continue with another process. `eventId` is the source, epoch and sequence number, for the reason given in [D210](#d210-events-as-data-pulled-by-their-consumers).
 
-The Go SDK, pinned in [D206](#d206-serve-the-packaged-skill-on-regular-mcp-connections), has no Events support. Custom request handlers cover the requests, but the SDK does not send notifications that it does not define. Control does not fork the SDK. It remembers the connection that the SDK opened and writes these notifications to it, from one goroutine with bounded queues, and it ends a stream whose host stops reading. This is verified for stdio, where all messages share one ordered stream. Streamable HTTP routes a request's notifications differently, so other transports offer poll only. Use the SDK's own support once a pinned release has it.
+The Go SDK has no Events support. Control registers custom methods and captures the stream request ID in receiving middleware because the SDK passes only the session and parameters to each handler. The SDK does not send notifications that it does not define. Control remembers the connection that the SDK opened and writes these notifications to it, from one goroutine with bounded queues, and it ends a stream whose host stops reading. This is verified for stdio, where all messages share one ordered stream. Streamable HTTP routes a request's notifications differently, so other transports offer poll only. Use the SDK's own support once a tagged release has it.
 
 Webhook delivery is not implemented. It would need a service that outlives the MCP process, stores callback URLs and secrets, and sends from somewhere. A [subscription](events.md#call-a-webhook-instead) with an `http.request` action already does that on a worker.
 

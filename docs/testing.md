@@ -629,7 +629,7 @@ Firewall tests verify profile-scoped rule names, path quoting, gateway-port vali
 | Target | Purpose |
 | --- | --- |
 | `deps`, `tidy` | Download/tidy dependencies, or just tidy module files |
-| `deps-update`, `deps-check` | Update current-major dependencies except the [pinned MCP SDK](decisions.md#d206-serve-the-packaged-skill-on-regular-mcp-connections), or list all available updates |
+| `deps-update`, `deps-check` | Update current-major dependencies or list all available updates |
 | `go-update` | Update the Go requirement to the latest stable version |
 | `fmt`, `fmt-check` | Apply formatting or fail on unformatted Go files |
 | `lint` | Run pinned golangci-lint through `go run` |

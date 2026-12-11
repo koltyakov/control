@@ -21,7 +21,7 @@ help:
 	@echo "Targets:"
 	@echo "  make typecheck-console   - Local TypeScript 7 JSDoc check (npm ci in tests/console first)"
 	@echo "  make deps / tidy         - Download dependencies / tidy go.mod"
-	@echo "  make deps-update         - Update dependencies except the pinned MCP SDK"
+	@echo "  make deps-update         - Update current-major dependencies"
 	@echo "  make deps-check          - List available dependency updates"
 	@echo "  make go-update           - Update the Go requirement to the latest stable release"
 	@echo "  make fmt / fmt-check     - Format Go files / check formatting"
@@ -54,10 +54,8 @@ deps:
 	$(GO) mod download
 	$(GO) mod tidy
 
-# Drop the pin once a tagged MCP SDK includes extensions/skills (D206).
 deps-update:
-	mcp_sdk="$$($(GO) list -m -f '{{.Path}}@{{.Version}}' github.com/modelcontextprotocol/go-sdk)" && \
-		$(GO) get -u -t ./... "$$mcp_sdk"
+	$(GO) get -u -t ./...
 	$(GO) mod tidy
 
 deps-check:
