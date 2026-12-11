@@ -21,6 +21,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/gofrs/flock"
 	"github.com/koltyakov/control/internal/buildinfo"
 	"github.com/koltyakov/control/internal/client"
 	"github.com/koltyakov/control/internal/desktop"
@@ -437,8 +438,16 @@ func run(ctx context.Context, args []string) error {
 			}
 			return callPrint(ctx, c, target, "tasks.page", taskPageParams(*limit, *cursor, *tag))
 		}
-		if method == "cancel" && len(args) > 3 && strings.HasPrefix(args[3], "-") {
-			return taskCancelTaggedCLI(ctx, c, target, args[3:])
+		taskArgs := args[3:]
+		if method == "cancel" {
+			var tagged bool
+			taskArgs, tagged = taskCancelArgs(taskArgs)
+			if tagged {
+				return taskCancelTaggedCLI(ctx, target, taskArgs, c.Call, func(value any) error {
+					printJSON(value)
+					return nil
+				})
+			}
 		}
 		if method == "reconcile" && len(args) == 4 {
 			report, err := c.ReconcileWorkflow(ctx, target, args[3])
@@ -448,22 +457,22 @@ func run(ctx context.Context, args []string) error {
 			printJSON(report)
 			return nil
 		}
-		if len(args) < 4 {
+		if len(taskArgs) == 0 {
 			return errors.New("task ID or specification is required")
 		}
 		if method == "logs" {
-			return logsCLI(ctx, c, target, args[3:])
+			return logsCLI(ctx, c, target, taskArgs)
 		}
 		f := flag.NewFlagSet("task "+method, flag.ContinueOnError)
 		includeSpec := f.Bool("spec", false, "include the submitted specification")
-		if err := f.Parse(args[4:]); err != nil {
+		if err := f.Parse(taskArgs[1:]); err != nil {
 			return err
 		}
 		if f.NArg() != 0 {
 			return fmt.Errorf("unexpected task %s arguments", method)
 		}
 		if method == "wait" {
-			task, err := c.Wait(ctx, target, args[3])
+			task, err := c.Wait(ctx, target, taskArgs[0])
 			if err != nil {
 				return err
 			}
@@ -479,7 +488,7 @@ func run(ctx context.Context, args []string) error {
 			return errors.New("unknown task command")
 		}
 		var task json.RawMessage
-		if err := c.Call(ctx, target, "tasks."+method, map[string]any{"id": args[3]}, &task); err != nil {
+		if err := c.Call(ctx, target, "tasks."+method, map[string]any{"id": taskArgs[0]}, &task); err != nil {
 			return err
 		}
 		printTask(task, *includeSpec)
@@ -594,6 +603,18 @@ func artifactCLI(ctx context.Context, c client.Client, args []string) error {
 			continue
 		}
 		partial := args[3] + ".partial"
+		// Lock before opening the resumable file, through its close and rename.
+		// Keep the lock path stable: unlinking it can split competing processes
+		// across two different locks, and the partial itself moves on success.
+		lock := flock.New(partial + ".lock")
+		defer func() { _ = lock.Close() }()
+		held, err := lock.TryLock()
+		if err != nil {
+			return fmt.Errorf("lock artifact destination: %w", err)
+		}
+		if !held {
+			return fmt.Errorf("artifact download already in progress for %q", args[3])
+		}
 		f, err := os.OpenFile(partial, os.O_CREATE|os.O_RDWR, 0600)
 		if err != nil {
 			return err
@@ -775,6 +796,7 @@ Environment: CONTROL_API, CONTROL_TOKEN
                                        Submit a durable task and optionally wait; --check only reports
                                        whether it would be accepted (advisory, submits nothing)
   task get|wait|cancel NODE ID [--spec] Inspect or manage a task; --spec adds its specification
+  task cancel NODE -- ID [--spec]      Cancel a literal task ID such as --tag
   task cancel NODE --tag TAG           Cancel your unfinished tasks carrying TAG; lists each outcome
   task logs NODE ID [--follow | --tail] [--offset BYTES]
   task list NODE [--limit N --cursor ID] [--tag TAG]  Page through task summaries, optionally by tag

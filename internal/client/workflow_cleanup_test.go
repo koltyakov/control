@@ -118,10 +118,10 @@ func TestWorkflowReconcileNotStartedEvidence(t *testing.T) {
 			switch q.ID {
 			case "parent":
 				parent := tc.parent
-				parent.ID, parent.Spec = "parent", model.TaskSpec{Capability: "workflow.run", Args: model.JSON(map[string]any{"steps": steps})}
+				parent.ID, parent.Spec = "parent", model.TaskSpec{ID: "parent", Capability: "workflow.run", Args: model.JSON(map[string]any{"steps": steps})}
 				_ = json.NewEncoder(w).Encode(model.Response{Result: model.JSON(parent)})
 			case "work":
-				_ = json.NewEncoder(w).Encode(model.Response{Result: model.JSON(model.Task{ID: "work", State: "failed"})})
+				_ = json.NewEncoder(w).Encode(model.Response{Result: model.JSON(model.Task{ID: "work", State: "failed", Spec: model.TaskSpec{ID: "work", Capability: "exec.run"}})})
 			default:
 				_ = json.NewEncoder(w).Encode(tc.reply)
 			}

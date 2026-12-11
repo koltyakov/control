@@ -364,22 +364,25 @@ func (c Client) resolveWorkflowPlan(ctx context.Context, plan model.WorkflowPlan
 		}
 		steps[i].Needs = needs
 	}
-	for i := range steps {
-		if steps[i].Task.ID != "" {
-			continue
-		}
-		// The same derivation as grant preparation, so the printed plan and
-		// the submitted plan agree on every route.
-		steps[i].Task.ID = identity.NewID()
-		if parent != "" {
-			steps[i].Task.ID = identity.ID([]byte(parent + "\x00" + steps[i].Name))
-		}
-	}
+	assignWorkflowIDs(steps, parent)
 	resolved := model.WorkflowPlan{Steps: steps, MaxParallel: plan.MaxParallel}
 	if _, err = resolved.Ordered(); err != nil {
 		return plan, nil, fmt.Errorf("resolved workflow plan: %w", err)
 	}
 	return resolved, describeResolvedPlan(resolved, names, from), nil
+}
+
+func assignWorkflowIDs(steps []model.WorkflowStep, parent string) {
+	for i := range steps {
+		if steps[i].Task.ID != "" {
+			continue
+		}
+		if parent == "" {
+			steps[i].Task.ID = identity.NewID()
+		} else {
+			steps[i].Task.ID = identity.ID([]byte(parent + "\x00" + steps[i].Name))
+		}
+	}
 }
 
 // checkPlacements validates selector use before any discovery and returns the

@@ -329,7 +329,7 @@ func (c Client) mcpServer(push *eventPush) *mcp.Server {
 		}
 		return c.Wake(ctx, spec)
 	})
-	local("control_workflow_reconcile", "Inspect a retained workflow plan and query its stable child IDs after interruption or uncertainty. Queries up to eight children concurrently, with six seconds per child and thirty seconds overall. Returns plan-ordered summaries and bounded errors for unavailable children. Each step repeats its plan when; notStarted marks a step the finished coordinator never recorded and whose destination has no such task. complete means every child was observed succeeded. Does not replay work or recreate grants.", map[string]any{"node": text, "id": text}, []string{"node", "id"}, func(ctx context.Context, args json.RawMessage) (any, error) {
+	local("control_workflow_reconcile", "Inspect a retained workflow plan and query its stable child IDs after interruption or uncertainty. Queries up to eight children concurrently, with six seconds per child and thirty seconds overall. Returns plan-ordered summaries and bounded errors. Each step repeats its plan when; notStarted marks a step the finished coordinator never recorded and whose destination has no such task. complete requires every child to match its planned instruction and succeed. workflow_child_unverified means the instruction or upstream output could not be matched. Does not replay work or recreate grants.", map[string]any{"node": text, "id": text}, []string{"node", "id"}, func(ctx context.Context, args json.RawMessage) (any, error) {
 		var q struct {
 			Node string `json:"node"`
 			ID   string `json:"id"`

@@ -8,8 +8,43 @@ import (
 	"testing"
 	"time"
 
+	"github.com/koltyakov/control/internal/identity"
 	"github.com/koltyakov/control/internal/model"
 )
+
+func TestWorkflowRejectsSharedChildBeforeGrants(t *testing.T) {
+	t.Parallel()
+	ctx, c, workers, _ := delegationCluster(t, true)
+	for _, tc := range []struct{ name, target, firstID, secondID string }{
+		{"identical", "second", "common", "common"},
+		{"alias", workers[1].Identity.ID, "Common", "common"},
+		{"generated", "second", "", identity.ID([]byte("generated\x00a"))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			child := model.TaskSpec{ID: tc.firstID, Capability: "test.owner", Args: json.RawMessage(`{}`)}
+			other := child
+			other.ID = tc.secondID
+			plan := model.WorkflowPlan{Steps: []model.WorkflowStep{
+				{Name: "a", Target: "second", Task: child},
+				{Name: "b", Target: tc.target, Task: other, Needs: []string{"a"}},
+			}}
+			spec := model.TaskSpec{ID: tc.name, Capability: "workflow.run", Args: model.JSON(plan)}
+			if report, err := c.CheckTask(ctx, "first", spec); err != nil || report.OK {
+				t.Fatal("check missed duplicate", report, err)
+			}
+			if _, err := c.StartTask(ctx, "first", spec, nil); err == nil || !strings.Contains(err.Error(), "same task ID") {
+				t.Fatal("duplicate steps could reuse one execution", err)
+			}
+			if err := c.Call(ctx, "first", "tasks.get", map[string]string{"id": spec.ID}, nil); err == nil || !strings.Contains(err.Error(), workerTaskNotFound) {
+				t.Fatal("parent reached coordinator", err)
+			}
+			var grants []model.Delegation
+			if err := c.Call(ctx, "second", "access.list", map[string]any{}, &grants); err != nil || len(grants) != 0 {
+				t.Fatal("duplicate plan left grants", len(grants), err)
+			}
+		})
+	}
+}
 
 // A fan-out resolves on the orchestrator through account routing, skips the
 // instruction-only System companion, runs with cleanup, keeps its machines on

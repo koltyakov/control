@@ -10,8 +10,70 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/koltyakov/control/internal/client"
 	"github.com/koltyakov/control/internal/model"
 )
+
+func TestCancelTaskIDsAndTags(t *testing.T) {
+	for _, tc := range []struct {
+		args           []string
+		method, params string
+	}{
+		{[]string{"-batch"}, "tasks.cancel", `{"id":"-batch"}`},
+		{[]string{"--tagged"}, "tasks.cancel", `{"id":"--tagged"}`},
+		{[]string{"--", "--tag", "--spec"}, "tasks.cancel", `{"id":"--tag"}`},
+		{[]string{"--", "--"}, "tasks.cancel", `{"id":"--"}`},
+		{[]string{"--tag", "batch"}, model.CancelTaggedTasks, `{"tag":"batch"}`},
+		{[]string{"--tag=batch"}, model.CancelTaggedTasks, `{"tag":"batch"}`},
+		{[]string{"-tag", "batch"}, model.CancelTaggedTasks, `{"tag":"batch"}`},
+		{[]string{"--"}, "", ""},
+		{[]string{"--tag"}, "", ""},
+		{[]string{"--tag="}, "", ""},
+		{[]string{"--", "--tag", "batch"}, "", ""},
+	} {
+		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
+			args := append([]string{"task", "cancel", "worker"}, tc.args...)
+			check := func(route string, calls []model.APICall, err error) {
+				t.Helper()
+				if tc.method == "" {
+					if err == nil || len(calls) != 0 {
+						t.Fatalf("%s: invalid cancellation sent: %v, %v", route, calls, err)
+					}
+					return
+				}
+				if err != nil || len(calls) != 1 || calls[0].Target != "worker" || calls[0].Method != tc.method || string(calls[0].Params) != tc.params {
+					t.Fatalf("%s: unexpected cancellation: %v, %v", route, calls, err)
+				}
+			}
+			var calls []model.APICall
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var q model.APICall
+				if err := json.NewDecoder(r.Body).Decode(&q); err != nil {
+					t.Error(err)
+				}
+				calls = append(calls, q)
+				_ = json.NewEncoder(w).Encode(model.Response{Result: json.RawMessage(`{}`)})
+			}))
+			_, err := captureUpdatePushOutput(t, func() error {
+				return run(t.Context(), append([]string{"--api", server.URL}, args...))
+			})
+			server.Close()
+			check("regular", calls, err)
+
+			peer := &frontPeer{}
+			_, _, err = runFront(t, peer, args...)
+			calls = nil
+			for _, request := range peer.sent() {
+				var call client.VaultCall
+				if request.op != client.VaultOpCall || json.Unmarshal(request.params, &call) != nil {
+					t.Fatalf("unexpected Vault request %v", request)
+				}
+				calls = append(calls, model.APICall{Target: call.Target, Method: call.Method, Params: call.Params})
+			}
+			check("Vault", calls, err)
+		})
+	}
+}
 
 func TestTaskTagCommands(t *testing.T) {
 	var mu sync.Mutex

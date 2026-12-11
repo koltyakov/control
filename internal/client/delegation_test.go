@@ -318,9 +318,41 @@ func TestDelegatedWorkflowAndDelivery(t *testing.T) {
 			if err := c.Call(ctx, "second", "access.list", map[string]any{}, &originalGrants); err != nil {
 				t.Fatal(err)
 			}
+			// The original request used names and omitted every child ID. A
+			// check must compare the same plan without making new grants.
+			check, err := c.CheckTask(ctx, "first", spec)
+			if err != nil || !check.OK {
+				t.Fatal("check of identical workflow", check, err)
+			}
+			var afterCheck []model.Delegation
+			if err := c.Call(ctx, "second", "access.list", map[string]any{}, &afterCheck); err != nil || len(afterCheck) != len(originalGrants) {
+				t.Fatal("preflight changed grants", len(originalGrants), len(afterCheck), err)
+			}
 			if string(results["remote"].Result) != `"delegated-output"` {
 				t.Fatal("dynamic workflow input was not delivered", results)
 			}
+			report, err := c.ReconcileWorkflow(ctx, "first", task.ID)
+			if err != nil || !report.Complete {
+				t.Fatal("reconcile granted inputs", report, err)
+			}
+			if vault := reconcileVaultFixture(t, finished, results); !vault.Complete {
+				t.Fatal("Vault rejected granted inputs", vault)
+			}
+			// Both outputs have identical bytes. Only index 1 was granted.
+			wrong := finished
+			plan := decodePlan(t, finished.Spec.Args)
+			plan[2].Inputs[0].Artifact = 0
+			wrong.Spec.Args = model.JSON(model.WorkflowPlan{Steps: plan})
+			if vault := reconcileVaultFixture(t, wrong, results); vault.Complete || vault.Steps[2].Task != nil || vault.Steps[2].Error == "" {
+				t.Fatal("wrong output index matched", vault)
+			}
+			// Even a matching token cannot replace the producer's evidence.
+			source := results["source"]
+			source.Artifacts[1].Size++
+			if vault := reconcileVaultFixture(t, finished, results); vault.Complete || vault.Steps[2].Task != nil || vault.Steps[2].Error == "" {
+				t.Fatal("inconsistent upstream output matched", vault)
+			}
+			source.Artifacts[1].Size--
 			if _, err := os.Stat(filepath.Join(workers[0].Config.DataDir, "artifacts", results["source"].Artifacts[0].ID)); !os.IsNotExist(err) {
 				t.Fatal("workflow artifact passed through coordinator storage")
 			}

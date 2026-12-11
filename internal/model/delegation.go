@@ -30,6 +30,17 @@ type DelegatedInput struct {
 	Artifact int    `json:"artifact"`
 }
 
+// ArtifactGrant is the signed payload of an artifact token. Only the source
+// and destination verify authority; clients can compare recorded provenance.
+type ArtifactGrant struct {
+	Subject  string `json:"subject"`
+	Artifact string `json:"artifact"`
+	Expires  int64  `json:"expires"`
+	Access   string `json:"access,omitempty"`
+	TaskID   string `json:"taskId,omitempty"`
+	Output   int    `json:"output,omitempty"`
+}
+
 // SameJSON compares decoded JSON, preserving numeric precision.
 func SameJSON(a, b json.RawMessage) bool {
 	x, errX := CanonicalJSON(a)

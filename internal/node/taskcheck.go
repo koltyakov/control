@@ -1,7 +1,6 @@
 package node
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -143,28 +142,12 @@ func finishTaskCheck(report model.TaskCheck) model.TaskCheck {
 	return report
 }
 
-// checkedTaskSpec repeats the normalization and bounds of startTaskContext,
-// except for generating a missing ID, and returns the idempotency digest.
-// TestTaskCheckDigestMatchesAcceptance keeps the two in step.
+// Acceptance assigns any missing ID before using this same check and digest.
 func checkedTaskSpec(spec model.TaskSpec) (model.TaskSpec, string, error) {
-	if len(spec.Args) == 0 {
-		spec.Args = model.JSON(map[string]any{})
-	}
-	var normalized any
-	decoder := json.NewDecoder(bytes.NewReader(spec.Args))
-	decoder.UseNumber()
-	if err := decoder.Decode(&normalized); err != nil {
-		return spec, "", err
-	}
-	spec.Args = model.JSON(normalized)
-	if spec.TimeoutSeconds == 0 {
-		spec.TimeoutSeconds = 3600
-	}
-	tags, err := model.NormalizeTaskTags(spec.Tags)
+	spec, err := spec.Normalized()
 	if err != nil {
 		return spec, "", err
 	}
-	spec.Tags = tags
 	encoded := model.JSON(spec)
 	if len(spec.Args) > 1<<20 || len(spec.Inputs) > 128 || len(spec.Outputs) > 128 || len(encoded) > 2<<20 {
 		return spec, "", errors.New("task specification exceeds limits: 1 MiB arguments, 128 inputs/outputs, 2 MiB total; use artifacts for bulk data")
@@ -244,21 +227,7 @@ func checkWorkflowPlan(args json.RawMessage) (string, string) {
 	if err != nil {
 		return model.TaskCheckFail, err.Error()
 	}
-	seen := map[string]string{}
-	for _, step := range plan.Steps {
-		if step.Task.ID == "" {
-			continue
-		}
-		if !safeID.MatchString(step.Task.ID) {
-			return model.TaskCheckFail, fmt.Sprintf("workflow step %s: invalid task ID", step.Name)
-		}
-		key := step.Target + "\x00" + strings.ToLower(step.Task.ID)
-		if other, ok := seen[key]; ok {
-			return model.TaskCheckFail, fmt.Sprintf("workflow steps %s and %s use the same task ID on the same target, ignoring case", other, step.Name)
-		}
-		seen[key] = step.Name
-	}
-	return model.TaskCheckPass, fmt.Sprintf("plan graph valid with %d steps; children were not contacted: their targets, capabilities, arguments, authority, grants and task IDs are checked only at submission", len(ordered))
+	return model.TaskCheckPass, fmt.Sprintf("plan graph valid with %d steps; children were not contacted: their capabilities, arguments, authority and retained task IDs are checked only at submission", len(ordered))
 }
 
 func checkPeerCall(args json.RawMessage) (string, string) {

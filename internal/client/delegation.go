@@ -13,22 +13,65 @@ import (
 	"github.com/koltyakov/control/internal/transport"
 )
 
+// normalizeWorkflow uses only directory reads. Checks and submissions must
+// compare the same concrete plan, including child IDs, at the coordinator.
+func normalizeWorkflow(ctx context.Context, peer *transport.Peer, plan *model.WorkflowPlan, parent string) error {
+	for i := range plan.Steps {
+		step := &plan.Steps[i]
+		destination, err := peer.Lookup(ctx, step.Target)
+		if err != nil {
+			return err
+		}
+		step.Target = destination.ID
+	}
+	assignWorkflowIDs(plan.Steps, parent)
+	return nil
+}
+
 // Prepare authority at the destinations before instructing the coordinating
 // worker. Grants are carried only by that invocation, never its local API.
 func prepareDelegations(ctx context.Context, peer *transport.Peer, target, method string, params json.RawMessage) (_ json.RawMessage, grants []model.Delegation, err error) {
 	capability, args := method, params
 	var task model.TaskSpec
-	if method == "tasks.start" {
+	check := method == model.TaskCheckMethod
+	if method == "tasks.start" || check {
 		if err = json.Unmarshal(params, &task); err != nil {
 			return nil, nil, err
 		}
-		if task.ID == "" {
+		if check && task.Capability != "workflow.run" {
+			return params, nil, nil
+		}
+		if task.ID == "" && !check {
 			task.ID = identity.NewID()
 		}
 		capability, args = task.Capability, task.Args
 	}
 	if capability != "peers.call" && capability != "workflow.run" && method != "artifacts.deliver" && method != model.ConnectionTestMethod {
 		return params, nil, nil
+	}
+	var workflow model.WorkflowPlan
+	if capability == "workflow.run" {
+		if err = json.Unmarshal(args, &workflow); err == nil {
+			_, err = workflow.Ordered()
+		}
+		if err != nil {
+			if check {
+				// Preserve the coordinator's structured validation report.
+				return params, nil, nil
+			}
+			return nil, nil, notSent(err)
+		}
+		if err = normalizeWorkflow(ctx, peer, &workflow, task.ID); err != nil {
+			return nil, nil, notSent(err)
+		}
+		if check {
+			// The coordinator validates the resolved IDs in its check report.
+			task.Args = model.JSON(workflow)
+			return model.JSON(task), nil, nil
+		}
+		if err = workflow.ValidateChildIDs(); err != nil {
+			return nil, nil, notSent(err)
+		}
 	}
 	coordinator, err := peer.Lookup(ctx, target)
 	if err != nil {
@@ -108,33 +151,14 @@ func prepareDelegations(ctx context.Context, peer *transport.Peer, target, metho
 		}
 		args = model.JSON(q)
 	case "workflow.run":
-		var workflow model.WorkflowPlan
-		if err = json.Unmarshal(args, &workflow); err != nil {
-			return nil, grants, err
-		}
-		if _, err = workflow.Ordered(); err != nil {
-			return nil, grants, err
-		}
 		// Refuse before any grant: an older coordinator would ignore when and
 		// run cleanup as an ordinary step.
 		if workflow.HasAlways() && !model.WorkflowAlwaysSupported(coordinator.Capabilities) {
 			return nil, grants, errWorkflowAlwaysUnsupported
 		}
 		byName := map[string]int{}
-		for i := range workflow.Steps {
-			step := &workflow.Steps[i]
+		for i, step := range workflow.Steps {
 			byName[step.Name] = i
-			destination, lookupErr := peer.Lookup(ctx, step.Target)
-			if lookupErr != nil {
-				return nil, grants, lookupErr
-			}
-			step.Target = destination.ID
-			if step.Task.ID == "" {
-				step.Task.ID = identity.NewID()
-				if method == "tasks.start" {
-					step.Task.ID = identity.ID([]byte(task.ID + "\x00" + step.Name))
-				}
-			}
 		}
 		plans := make([]model.Delegation, len(workflow.Steps))
 		for i, step := range workflow.Steps {

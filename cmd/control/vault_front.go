@@ -66,6 +66,7 @@ const vaultFrontUsage = `control vault frontend: requests go through the approve
   exec NODE [--detach] [--id ID] [--timeout DURATION] [--] COMMAND [ARG...]
   task start NODE JSON|@file [--wait] [--spec] [--check]
   task get|wait|cancel NODE ID [--spec]
+  task cancel NODE -- ID [--spec]      Cancel a literal task ID such as --tag
   task cancel NODE --tag TAG
   task logs NODE ID [--follow | --tail] [--offset BYTES]
   task list NODE [--limit N --cursor ID] [--tag TAG]
@@ -442,28 +443,33 @@ func (cli vaultFront) task(ctx context.Context, args []string) error {
 		}
 		return cli.print(report)
 	}
-	if method == "cancel" && len(args) > 2 && strings.HasPrefix(args[2], "-") {
-		return cli.cancelTagged(ctx, target, args[2:])
+	taskArgs := args[2:]
+	if method == "cancel" {
+		var tagged bool
+		taskArgs, tagged = taskCancelArgs(taskArgs)
+		if tagged {
+			return taskCancelTaggedCLI(ctx, target, taskArgs, cli.v.Call, cli.print)
+		}
 	}
-	if len(args) < 3 {
+	if len(taskArgs) == 0 {
 		return errors.New("task ID or specification is required")
 	}
 	if method == "logs" {
-		return cli.logs(ctx, target, args[2:])
+		return cli.logs(ctx, target, taskArgs)
 	}
 	if method != "get" && method != "cancel" && method != "wait" {
 		return errors.New("unknown task command")
 	}
 	f := flag.NewFlagSet("task "+method, flag.ContinueOnError)
 	includeSpec := f.Bool("spec", false, "include the submitted specification")
-	if err := f.Parse(args[3:]); err != nil {
+	if err := f.Parse(taskArgs[1:]); err != nil {
 		return err
 	}
 	if f.NArg() != 0 {
 		return fmt.Errorf("unexpected task %s arguments", method)
 	}
 	if method == "wait" {
-		task, err := cli.v.Wait(ctx, target, args[2])
+		task, err := cli.v.Wait(ctx, target, taskArgs[0])
 		if err != nil {
 			return err
 		}
@@ -476,7 +482,7 @@ func (cli vaultFront) task(ctx context.Context, args []string) error {
 		return nil
 	}
 	var task json.RawMessage
-	if err := cli.v.Call(ctx, target, "tasks."+method, map[string]any{"id": args[2]}, &task); err != nil {
+	if err := cli.v.Call(ctx, target, "tasks."+method, map[string]any{"id": taskArgs[0]}, &task); err != nil {
 		return err
 	}
 	return cli.printTask(task, *includeSpec)
@@ -527,37 +533,6 @@ func (cli vaultFront) taskStart(ctx context.Context, args []string) error {
 	}
 	if !report.OK {
 		return errors.New("task check failed; nothing was submitted, and the report is advisory")
-	}
-	return nil
-}
-
-func (cli vaultFront) cancelTagged(ctx context.Context, target string, args []string) error {
-	f := flag.NewFlagSet("task cancel", flag.ContinueOnError)
-	tag := f.String("tag", "", "cancel your unfinished tasks on NODE carrying this tag")
-	if err := f.Parse(args); err != nil {
-		return err
-	}
-	if f.NArg() != 0 || *tag == "" {
-		return errors.New("usage: control task cancel NODE --tag TAG, or control task cancel NODE ID [--spec]")
-	}
-	if err := model.ValidateTaskTag(*tag); err != nil {
-		return err
-	}
-	var result model.TaggedCancellation
-	if err := cli.v.Call(ctx, target, model.CancelTaggedTasks, map[string]any{"tag": *tag}, &result); err != nil {
-		return err
-	}
-	if err := cli.print(result); err != nil {
-		return err
-	}
-	failed := 0
-	for _, task := range result.Tasks {
-		if task.Outcome != model.TaggedCancelRequested {
-			failed++
-		}
-	}
-	if failed != 0 {
-		return fmt.Errorf("%d of %d tagged task cancellations failed; inspect them by ID", failed, len(result.Tasks))
 	}
 	return nil
 }

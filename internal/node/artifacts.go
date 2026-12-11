@@ -243,14 +243,7 @@ func (n *Node) importArtifactPinned(ctx context.Context, reader io.Reader, name 
 	return a, n.pinArtifactLocked(id), nil
 }
 
-type artifactGrant struct {
-	Subject  string `json:"subject"`
-	Artifact string `json:"artifact"`
-	Expires  int64  `json:"expires"`
-	Access   string `json:"access,omitempty"`
-	TaskID   string `json:"taskId,omitempty"`
-	Output   int    `json:"output,omitempty"`
-}
+type artifactGrant = model.ArtifactGrant
 
 func (n *Node) grantArtifact(a model.Artifact, subject string, ttl time.Duration) model.Artifact {
 	body := model.JSON(artifactGrant{Subject: subject, Artifact: a.ID, Expires: time.Now().Add(ttl).Unix()})

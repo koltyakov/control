@@ -250,36 +250,10 @@ func (n *Node) startTaskContext(parent context.Context, owner string, spec model
 	if !safeID.MatchString(spec.ID) {
 		return model.Task{}, errors.New("invalid task ID")
 	}
-	if len(spec.Args) == 0 {
-		spec.Args = model.JSON(map[string]any{})
-	}
-	var normalized any
-	decoder := json.NewDecoder(bytes.NewReader(spec.Args))
-	decoder.UseNumber()
-	if err := decoder.Decode(&normalized); err != nil {
-		return model.Task{}, err
-	}
-	spec.Args = model.JSON(normalized)
-	if spec.TimeoutSeconds == 0 {
-		spec.TimeoutSeconds = 3600
-	}
-	// Normalized tags make the digest order-insensitive; no tags encode as before.
-	tags, err := model.NormalizeTaskTags(spec.Tags)
+	spec, digest, err := checkedTaskSpec(spec)
 	if err != nil {
 		return model.Task{}, err
 	}
-	spec.Tags = tags
-	// One encoding of the final specification serves the size bound and the
-	// idempotency digest.
-	encoded := model.JSON(spec)
-	if len(spec.Args) > 1<<20 || len(spec.Inputs) > 128 || len(spec.Outputs) > 128 || len(encoded) > 2<<20 {
-		return model.Task{}, errors.New("task specification exceeds limits: 1 MiB arguments, 128 inputs/outputs, 2 MiB total; use artifacts for bulk data")
-	}
-	if spec.TimeoutSeconds < 1 || spec.TimeoutSeconds > 86400 {
-		return model.Task{}, errors.New("task timeout must be 1..86400 seconds")
-	}
-	sum := sha256.Sum256(encoded)
-	digest := hex.EncodeToString(sum[:])
 	// Durable submissions remain reconcilable while a machine is disabled. A
 	// concurrent submission of the same ID waits for the first to settle.
 	reservation := &acceptance{done: make(chan struct{}), leaseID: spec.LeaseID}

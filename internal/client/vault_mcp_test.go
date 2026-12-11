@@ -361,7 +361,7 @@ func TestVaultReconcileNeverInfersNotStarted(t *testing.T) {
 		case "wf":
 			return model.JSON(model.Task{ID: "wf", State: "failed", Spec: model.TaskSpec{ID: "wf", Capability: "workflow.run", Args: plan}, Result: json.RawMessage(`{}`)}), nil
 		case "child-a":
-			return model.JSON(model.Task{ID: "child-a", State: "succeeded"}), nil
+			return model.JSON(model.Task{ID: "child-a", State: "succeeded", Spec: model.TaskSpec{ID: "child-a", Capability: "exec.run", Args: json.RawMessage(`{}`)}}), nil
 		}
 		return nil, &model.RPCError{Code: "op_failed", Outcome: "unknown", Message: workerTaskNotFound}
 	}}

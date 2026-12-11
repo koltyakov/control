@@ -10,7 +10,6 @@ import (
 	"net"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/koltyakov/control/internal/clipboard"
@@ -598,78 +597,5 @@ func (v *Vault) UploadState(ctx context.Context, node, id string, abort bool) (u
 // replied, so notStarted is never inferred here; absent children are reported
 // with their errors instead.
 func (v *Vault) ReconcileWorkflow(ctx context.Context, target, id string) (WorkflowReconciliation, error) {
-	var report WorkflowReconciliation
-	observe, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	var parent model.Task
-	if err := v.Call(observe, target, "tasks.get", map[string]any{"id": id}, &parent); err != nil {
-		return report, err
-	}
-	report.Parent = model.SummarizeTask(parent)
-	if parent.Pruned || parent.Spec.Capability != "workflow.run" {
-		return report, errors.New("reconciliation requires a retained workflow.run task")
-	}
-	var plan struct {
-		Steps []model.WorkflowStep `json:"steps"`
-	}
-	if err := json.Unmarshal(parent.Spec.Args, &plan); err != nil {
-		return report, err
-	}
-	if len(plan.Steps) < 1 || len(plan.Steps) > 100 {
-		return report, errors.New("invalid persisted workflow plan")
-	}
-	report.Steps = make([]WorkflowObservation, len(plan.Steps))
-	jobs := make(chan int, len(plan.Steps))
-	for i, step := range plan.Steps {
-		report.Steps[i] = WorkflowObservation{Name: step.Name, Target: step.Target, ID: step.Task.ID, When: step.When}
-		jobs <- i
-	}
-	close(jobs)
-	var wg sync.WaitGroup
-	var denied sync.Once
-	var authorization error
-	for range min(8, len(plan.Steps)) {
-		wg.Go(func() {
-			for i := range jobs {
-				observation := &report.Steps[i]
-				if observation.ID == "" {
-					observation.Error = "plan has no stable child ID; consult the workflow log"
-					continue
-				}
-				poll, done := context.WithTimeout(observe, 6*time.Second)
-				var task model.Task
-				err := poll.Err()
-				if err == nil {
-					err = v.Call(poll, observation.Target, "tasks.get", map[string]any{"id": observation.ID}, &task)
-				}
-				done()
-				if err != nil {
-					if VaultAuthorizationError(err) {
-						denied.Do(func() { authorization = err })
-					}
-					rpc := model.OperationError(err, "unknown")
-					observation.Error, observation.Code, observation.Outcome = rpc.Message, rpc.Code, rpc.Outcome
-					if len(observation.Error) > 1024 {
-						observation.Error = strings.Clone(observation.Error[:1024])
-						observation.ErrorTruncated = true
-					}
-					continue
-				}
-				summary := model.SummarizeTask(task)
-				observation.Task = &summary
-			}
-		})
-	}
-	wg.Wait()
-	if authorization != nil {
-		// A refused or lost grant is the answer, not a per-step detail.
-		return report, authorization
-	}
-	report.Complete = true
-	for _, observation := range report.Steps {
-		if observation.Task == nil || observation.Task.State != "succeeded" {
-			report.Complete = false
-		}
-	}
-	return report, ctx.Err()
+	return workflowReader{call: v.Call, vault: true}.reconcile(ctx, target, id)
 }

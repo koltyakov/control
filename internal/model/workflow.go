@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 )
 
 const MaxWorkflowParallel = 16
@@ -94,6 +95,26 @@ func (s WorkflowStep) Ready(completed map[string]bool) bool {
 	return true
 }
 
+// ValidateChildIDs checks the destination's case-folded task namespace. Repeat
+// it after resolving aliases and filling in generated IDs, before issuing grants.
+func (p WorkflowPlan) ValidateChildIDs() error {
+	seen := make(map[[2]string]string, len(p.Steps))
+	for _, step := range p.Steps {
+		if step.Task.ID == "" {
+			continue
+		}
+		if !TaskIDPattern.MatchString(step.Task.ID) {
+			return fmt.Errorf("workflow step %s: invalid task ID", step.Name)
+		}
+		key := [2]string{step.Target, strings.ToLower(step.Task.ID)}
+		if other, ok := seen[key]; ok {
+			return fmt.Errorf("workflow steps %s and %s use the same task ID on the same target, ignoring case", other, step.Name)
+		}
+		seen[key] = step.Name
+	}
+	return nil
+}
+
 // Ordered validates the whole graph before issuing grants or starting children.
 func (p WorkflowPlan) Ordered() ([]WorkflowStep, error) {
 	if len(p.Steps) == 0 || len(p.Steps) > 100 {
@@ -108,6 +129,9 @@ func (p WorkflowPlan) Ordered() ([]WorkflowStep, error) {
 			return nil, errors.New("workflow step names must be nonempty and unique")
 		}
 		known[step.Name] = true
+	}
+	if err := p.ValidateChildIDs(); err != nil {
+		return nil, err
 	}
 	for _, step := range p.Steps {
 		if step.Task.Capability == "workflow.run" {

@@ -364,9 +364,9 @@ func TestMCPWorkflowReconcileReportsChildCounts(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	steps := []model.WorkflowStep{
-		{Name: "a", Target: "worker", Task: model.TaskSpec{ID: "child-a"}},
-		{Name: "b", Target: "worker", Task: model.TaskSpec{ID: "child-b"}},
-		{Name: "c", Target: "worker", Task: model.TaskSpec{ID: "child-c"}},
+		{Name: "a", Target: "worker", Task: model.TaskSpec{ID: "child-a", Capability: "files.list"}},
+		{Name: "b", Target: "worker", Task: model.TaskSpec{ID: "child-b", Capability: "files.list"}},
+		{Name: "c", Target: "worker", Task: model.TaskSpec{ID: "child-c", Capability: "files.list"}},
 	}
 	var requests atomic.Int32
 	worker := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -375,10 +375,10 @@ func TestMCPWorkflowReconcileReportsChildCounts(t *testing.T) {
 		_ = json.NewDecoder(r.Body).Decode(&call)
 		var q struct{ ID string }
 		_ = json.Unmarshal(call.Params, &q)
-		task := model.Task{ID: q.ID, State: "succeeded"}
+		task := model.Task{ID: q.ID, State: "succeeded", Spec: model.TaskSpec{ID: q.ID, Capability: "files.list"}}
 		switch q.ID {
 		case "parent":
-			task = model.Task{ID: "parent", State: "running", Spec: model.TaskSpec{Capability: "workflow.run", Args: model.JSON(map[string]any{"steps": steps})}}
+			task = model.Task{ID: "parent", State: "running", Spec: model.TaskSpec{ID: "parent", Capability: "workflow.run", Args: model.JSON(map[string]any{"steps": steps})}}
 		case "child-c":
 			// A slower child lets earlier counts be sent before the call ends.
 			time.Sleep(20 * progressUnit)
