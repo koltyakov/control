@@ -75,6 +75,9 @@ type Node struct {
 	FleetVaultCheck bool `json:"fleetVaultCheck,omitempty"`
 	// UpdateUntil is gateway-owned display grace, not connection presence.
 	UpdateUntil time.Time `json:"updateUntil,omitzero"`
+	// GatewayReconnectUntil covers just the connection closed by a gateway
+	// switch. Unlike a node's own restart, it ends at registration.
+	GatewayReconnectUntil time.Time `json:"gatewayReconnectUntil,omitzero"`
 	// ProxyEndpoints are explicitly configured CONNECT proxies on this worker.
 	// Readiness is reported separately in health; advertisement is not proof.
 	ProxyEndpoints []ProxyEndpoint `json:"proxyEndpoints,omitempty"`

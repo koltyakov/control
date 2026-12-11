@@ -154,15 +154,15 @@ func TestGatewaySwitchOnlyGivesGraceToConnectedNodes(t *testing.T) {
 	g, d, _ := updateStatusFixture(t)
 	server := httptest.NewServer(g.Handler())
 	defer server.Close()
-	connect := func(name string) *websocket.Conn {
+	connect := func(name string) (*identity.Identity, *websocket.Conn) {
 		t.Helper()
 		id, err := identity.Load(t.TempDir())
 		if err != nil {
 			t.Fatal(err)
 		}
-		return rawPeer(t, server.URL, commonKey, name, legacyUser, id)
+		return id, rawPeer(t, server.URL, commonKey, name, legacyUser, id)
 	}
-	offline := connect("offline")
+	_, offline := connect("offline")
 	_ = offline.CloseNow()
 	deadline := time.Now().Add(5 * time.Second)
 	for {
@@ -177,7 +177,7 @@ func TestGatewaySwitchOnlyGivesGraceToConnectedNodes(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	connect("connected")
+	connected, _ := connect("connected")
 	if !g.reserveRestart(1) {
 		t.Fatal("gateway restart refused")
 	}
@@ -199,7 +199,7 @@ func TestGatewaySwitchOnlyGivesGraceToConnectedNodes(t *testing.T) {
 	if err := admin.JSON(t.Context(), "GET", "/v1/status", nil, &pool); err != nil || len(pool.Nodes) != 2 {
 		t.Fatal("status", err)
 	}
-	var rollout struct{ NodeProgress map[string]string }
+	var rollout struct{ NodeProgress, NodeAdmission map[string]string }
 	if err := admin.JSON(t.Context(), "GET", "/v1/admin/updates", nil, &rollout); err != nil {
 		t.Fatal(err)
 	}
@@ -208,10 +208,33 @@ func TestGatewaySwitchOnlyGivesGraceToConnectedNodes(t *testing.T) {
 		if n.Name == "connected" {
 			state, detail, progress = "update", "reconnecting", "reconnecting"
 		}
-		if n.Online || n.Status != state || n.UpdateState != detail || rollout.NodeProgress[n.ID] != progress {
+		if n.Online || n.Status != state || n.UpdateState != detail || rollout.NodeProgress[n.ID] != progress || rollout.NodeAdmission[n.ID] != "unknown" {
 			t.Fatalf("after switch: %+v, progress %q", n, rollout.NodeProgress[n.ID])
 		}
 	}
+	// The raw peer has no matching platform and never acknowledges a
+	// deployment. Reconnection alone must restore its actual health.
+	rawPeer(t, s.URL, commonKey, "connected", legacyUser, connected)
+	reopened.mu.Lock()
+	n, c := reopened.nodes[connected.ID], reopened.peers[connected.ID]
+	reopened.mu.Unlock()
+	if !n.GatewayReconnectUntil.IsZero() || !reopened.receiveHealth(n, c, model.JSON(model.NodeHealth{ActiveCount: 1, System: model.SystemInfo{SampledAt: time.Now()}})) {
+		t.Fatal("gateway reconnect did not restore normal reporting")
+	}
+	var live model.PoolActivitySnapshot
+	if err := admin.JSON(t.Context(), "GET", "/v1/status", nil, &live); err != nil {
+		t.Fatal(err)
+	}
+	for _, snapshot := range live.Nodes {
+		if snapshot.ID != connected.ID {
+			continue
+		}
+		if !snapshot.Online || snapshot.Status != "summary" || snapshot.ActiveCount != 1 || snapshot.UpdateState != "" {
+			t.Fatalf("gateway grace hid live health: %+v", snapshot)
+		}
+		return
+	}
+	t.Fatal("reconnected node missing from snapshot")
 }
 
 func TestCommitDisconnectBeforeRestartReport(t *testing.T) {
@@ -387,7 +410,7 @@ func TestResumedUpdateClearsGraceAndRestoresHealthDurably(t *testing.T) {
 
 func TestProxyParkedChildShowsWaitingForProxy(t *testing.T) {
 	dir := t.TempDir()
-	g, err := New(dir, commonKey)
+	g, err := New(dir, commonKey, Options{SuperuserKey: superKey})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -419,6 +442,17 @@ func TestProxyParkedChildShowsWaitingForProxy(t *testing.T) {
 	if !g.receiveUpdateStatus(n, c, model.JSON(held)) {
 		t.Fatal("proxy reservation status rejected")
 	}
+	checkAdmission := func(want string) {
+		t.Helper()
+		var rollout struct{ NodeProgress, NodeAdmission map[string]string }
+		if err := (testAdmin{URL: s.URL, Key: superKey}).JSON(t.Context(), "GET", "/v1/admin/updates", nil, &rollout); err != nil {
+			t.Fatal(err)
+		}
+		if rollout.NodeProgress[n.ID] != "waiting-proxy" || rollout.NodeAdmission[n.ID] != want {
+			t.Fatalf("proxy hold: %+v, want admission %q", rollout, want)
+		}
+	}
+	checkAdmission("paused")
 	g.mu.Lock()
 	if g.nodes[id.ID].UpdateUntil.IsZero() {
 		g.mu.Unlock()
@@ -439,6 +473,7 @@ func TestProxyParkedChildShowsWaitingForProxy(t *testing.T) {
 			if latest.UpdateUntil.Sub(latest.LastSeen) != time.Minute {
 				t.Fatal("park disconnect did not extend the display grace")
 			}
+			checkAdmission("unknown")
 			return
 		}
 		if time.Now().After(deadline) {

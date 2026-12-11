@@ -91,7 +91,7 @@
  * @typedef {{id: number, at: string, userId: string, fleet?: string, actor: string, via: string, keyId?: string, action: string, target?: string, targetId?: string, detail?: string, sourceIp?: string}} AuditEvent
  * @typedef {{events: AuditEvent[], next?: number}} AuditPage
  * @typedef {{state?: string, software?: Software, paused?: boolean, error?: string}} UpdateStatus
- * @typedef {{deployment?: {id: string, manifest: {version: string}, phase: string, source: string, updatedAt: string, error?: string, gatewayState?: string, deferred?: string[]}, gatewayUpdate?: {state: string, relayCarriers?: number}, nodes: Record<string, UpdateStatus>, nodeProgress?: Record<string, string>}} UpdateResult
+ * @typedef {{deployment?: {id: string, manifest: {version: string}, phase: string, source: string, updatedAt: string, error?: string, gatewayState?: string, deferred?: string[]}, gatewayUpdate?: {state: string, relayCarriers?: number}, nodes: Record<string, UpdateStatus>, nodeProgress?: Record<string, string>, nodeAdmission?: Record<string, "open" | "paused" | "unknown">}} UpdateResult
  * @typedef {{status: string, reason?: string}} StartupResult
  * @typedef {{key: string, secrets: {name: string, updatedAt: string}[]}} SecretList
  * @typedef {{id: string, expiresAt: number, key: string, nonce: string, ciphertext: string}} SecretEnvelope
@@ -1822,8 +1822,11 @@ function renderUpdates(result) {
   const rows = Object.entries(acknowledgments).map(([id, s]) => {
     const name = state.snapshot?.nodes.find((n) => n.id === id)?.name;
     const progress = result.nodeProgress?.[id] || s.state;
-    const unknown = deferred.has(id) || ["offline-pending", "reconnecting", "awaiting-status", "restarting", "waiting-proxy"].includes(progress || "");
-    return `<tr><td>${name ? `<strong>${esc(name)}</strong><small class="mono muted id-line">${esc(id.slice(0, 16))}</small>` : `<span class="mono">${esc(id)}</span>`}</td><td>${esc(s.software?.version)}</td><td>${deferred.has(id) ? "Deferred, awaiting confirmation" : esc(progress || "Awaiting status")}</td><td>${unknown ? "Unknown" : s.paused ? "Paused" : "Open"}</td><td${s.error ? "" : ' class="muted"'}>${esc(s.error || "None")}</td></tr>`;
+    // The operator's fleet snapshot omits other fleets. Use the same global
+    // observation as progress, even when the machine has no visible name.
+    const admission = deferred.has(id) ? "unknown" : result.nodeAdmission?.[id];
+    const label = admission === "paused" ? "Paused" : admission === "open" ? "Open" : "Unknown";
+    return `<tr><td>${name ? `<strong>${esc(name)}</strong><small class="mono muted id-line">${esc(id.slice(0, 16))}</small>` : `<span class="mono">${esc(id)}</span>`}</td><td>${esc(s.software?.version)}</td><td>${deferred.has(id) ? "Deferred, awaiting confirmation" : esc(progress || "Awaiting status")}</td><td>${label}</td><td${s.error ? "" : ' class="muted"'}>${esc(s.error || "None")}</td></tr>`;
   });
   return (
     panel(

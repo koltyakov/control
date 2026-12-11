@@ -430,6 +430,7 @@ func sameEnrollment(a, b model.Node) bool {
 	a.Online, b.Online = false, false
 	a.LastSeen, b.LastSeen = time.Time{}, time.Time{}
 	a.UpdateUntil, b.UpdateUntil = time.Time{}, time.Time{}
+	a.GatewayReconnectUntil, b.GatewayReconnectUntil = time.Time{}, time.Time{}
 	a.ControlPending, b.ControlPending = false, false
 	return string(model.JSON(a)) == string(model.JSON(b))
 }
@@ -625,6 +626,7 @@ func (g *Gateway) connectPeer(w http.ResponseWriter, r *http.Request, client boo
 		g.nodes[system.ID] = paired
 	}
 	n.UpdateUntil = previous.UpdateUntil // Never trust enrollment's display grace.
+	n.GatewayReconnectUntil = time.Time{}
 	n.ProxyManagementPending = previous.ProxyManagementPending
 	n.LANPeers = retainedLANPeers(previous.LANPeers, n.WakeInterfaces)
 	previousOwner := g.owners[ownerID]
@@ -746,7 +748,7 @@ func (g *Gateway) connectPeer(w http.ResponseWriter, r *http.Request, client boo
 			if g.closed && g.restarting {
 				// The gateway switches before offering updates. Only peers it
 				// disconnects get grace, in the normal shutdown presence batch.
-				latest.UpdateUntil = latest.LastSeen.Add(time.Minute)
+				latest.GatewayReconnectUntil = latest.LastSeen.Add(time.Minute)
 			} else if g.updateDisconnect(latest) {
 				latest.UpdateUntil = latest.LastSeen.Add(time.Minute)
 				restartGrace = true

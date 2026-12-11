@@ -4242,6 +4242,18 @@ try {
   await page.getByText("browser-owner", { exact: true }).waitFor();
   await pageLink(page, "updates");
   await page.getByText("Selected version", { exact: true }).waitFor();
+  // Global update status includes workers outside the operator's snapshot.
+  // Identical progress can mean either a live reservation or a parked peer.
+  const admissions = await page.evaluate(() => {
+    const host = document.createElement("div");
+    host.innerHTML = renderUpdates({
+      nodes: { connected: { paused: true }, parked: { paused: true }, restarting: { paused: true }, resumed: {} },
+      nodeProgress: { connected: "waiting-proxy", parked: "waiting-proxy", restarting: "restarting", resumed: "applied" },
+      nodeAdmission: { connected: "paused", parked: "unknown", restarting: "paused", resumed: "open" },
+    });
+    return [...host.querySelectorAll("tbody tr")].map((row) => row.cells[3].textContent);
+  });
+  assert.deepEqual(admissions, ["Paused", "Unknown", "Paused", "Open"]);
   assert.deepEqual(errors, []);
   console.log(
     "Console browser smoke passed: login, fleet isolation, search, machine context menus, confirmed lifecycle actions, rename, owner labels, escaped keys, enrollment commands, confirmed invitation replacement, access lock and allowances, orchestrator keys, stale views, themes, mobile layout, notifications, clearing and retention, desktop notifications, password change, logout, and operator pages.",

@@ -156,7 +156,7 @@ func nodeUpdating(n model.Node, status update.Status, now time.Time, d *update.D
 	if fresh && updateStartupRefreshRequired(d, status) {
 		return true
 	}
-	if now.Before(n.UpdateUntil) {
+	if now.Before(n.UpdateUntil) || !n.Online && now.Before(n.GatewayReconnectUntil) {
 		return true
 	}
 	if !fresh || d == nil || status.ID != d.ID {
@@ -231,35 +231,44 @@ func (g *Gateway) updateRoutes(mux *http.ServeMux) {
 		_ = json.NewEncoder(w).Encode(d)
 	}))
 	mux.HandleFunc("GET /v1/admin/updates", g.admin(func(w http.ResponseWriter, r *http.Request) {
+		d := g.updates.Current()
 		g.mu.Lock()
-		statuses := map[string]update.Status{}
-		disconnected := map[string]time.Time{}
+		now := time.Now()
+		statuses := make(map[string]update.Status, len(g.nodes))
+		progress := make(map[string]string, len(g.nodes))
 		for id, node := range g.nodes {
-			statuses[id] = update.Status{Software: node.Software}
-			if !node.Online {
-				disconnected[id] = node.UpdateUntil
+			status, ok := g.updateStatus[id]
+			if !ok {
+				status.Software = node.Software
 			}
-		}
-		for id, status := range g.updateStatus {
 			statuses[id] = status
+			if !node.Online {
+				progress[id] = disconnectedProgress(d, node, status, now)
+			}
 		}
 		g.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
-		d := g.updates.Current()
-		progress := map[string]string{}
-		now := time.Now()
+		admission := make(map[string]string, len(statuses))
 		for id, status := range statuses {
-			if until, offline := disconnected[id]; offline {
-				progress[id] = disconnectedProgress(d, id, status, until, now)
-			} else {
-				progress[id] = g.nodeUpdateProgress(d, status, now)
+			admission[id] = "unknown"
+			if _, disconnected := progress[id]; disconnected {
+				continue
+			}
+			progress[id] = g.nodeUpdateProgress(d, status, now)
+			// A parked child and a connected child can both be waiting
+			// for a proxy. Only a live report tells us about admission.
+			if d != nil && status.ID == d.ID && now.Sub(status.SeenAt) < updateStatusFreshness {
+				admission[id] = "open"
+				if status.Paused {
+					admission[id] = "paused"
+				}
 			}
 		}
 		gatewayProgress := g.gatewayBlockers()
 		if d != nil {
 			gatewayProgress["state"] = d.GatewayState
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"deployment": d, "gateway": g.options.Software, "nodes": statuses, "nodeProgress": progress, "gatewayUpdate": gatewayProgress})
+		_ = json.NewEncoder(w).Encode(map[string]any{"deployment": d, "gateway": g.options.Software, "nodes": statuses, "nodeProgress": progress, "nodeAdmission": admission, "gatewayUpdate": gatewayProgress})
 	}))
 	mux.HandleFunc("POST /v1/admin/updates/check", g.admin(func(w http.ResponseWriter, r *http.Request) {
 		d, err := g.fetchRelease(r.Context())
@@ -768,14 +777,17 @@ func (g *Gateway) nodeMayUpdate(d *update.Deployment, s update.Status, gatewaySo
 	return gatewaySoftwareCurrent
 }
 
-func disconnectedProgress(d *update.Deployment, id string, s update.Status, until, now time.Time) string {
-	if !now.Before(until) {
+func disconnectedProgress(d *update.Deployment, n model.Node, s update.Status, now time.Time) string {
+	if !now.Before(n.UpdateUntil) {
+		if now.Before(n.GatewayReconnectUntil) {
+			return "reconnecting"
+		}
 		return "offline-pending"
 	}
 	if proxyHeld(d, s) {
 		return "waiting-proxy"
 	}
-	if d != nil && (s.ID == d.ID && s.State == "restarting" || slices.Contains(d.InFlight, id)) {
+	if d != nil && (s.ID == d.ID && s.State == "restarting" || slices.Contains(d.InFlight, n.ID)) {
 		return "restarting"
 	}
 	return "reconnecting"

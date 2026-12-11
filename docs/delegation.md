@@ -44,6 +44,8 @@ Run `control task reconcile COORDINATOR PARENT_ID`, or MCP `control_workflow_rec
 
 Child reads run with at most eight concurrent queries, six seconds per child and thirty seconds overall. Reports retain plan order and healthy observations when another child times out. Query errors include bounded messages, codes and delivery outcomes. Cancellation stops and joins pending readers. See [recovery limits](protocol.md#bounded-task-results-and-recovery).
 
+If a producer is unavailable or its task was pruned, a consumer whose own instruction matches can still show `observedState` alongside `workflow_upstream_unverified`. This tells you what the consumer reported. It cannot confirm the input's origin or count toward `complete`.
+
 ## Inspect and revoke access
 
 ```sh

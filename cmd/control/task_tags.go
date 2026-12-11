@@ -22,6 +22,7 @@ func taskPageParams(limit int, cursor, tag string) map[string]any {
 
 // Task IDs can start with hyphens. Only the tag option selects batch
 // cancellation; "--" forces the next argument to be an ID, even "--tag".
+// A misplaced display flag or help request must never cancel a task.
 func taskCancelArgs(args []string) (remaining []string, tagged bool) {
 	if len(args) == 0 {
 		return args, false
@@ -30,6 +31,10 @@ func taskCancelArgs(args []string) (remaining []string, tagged bool) {
 		return args[1:], false
 	}
 	option, _, _ := strings.Cut(args[0], "=")
+	switch option {
+	case "--spec", "-spec", "--help", "-help", "-h", "--h":
+		return nil, false
+	}
 	return args, option == "--tag" || option == "-tag"
 }
 

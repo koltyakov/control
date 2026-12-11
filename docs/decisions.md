@@ -1943,3 +1943,7 @@ Preflight and submission use the same directory resolution and child ID derivati
 With [gateway-first rollout](#d169-gateway-first-rollout-order), the gateway disconnects nodes before offering them the deployment. Save a minute of display grace for those connections in the shutdown presence batch. A node's own restart can also lose the final status packet. Accept a fresh paused `ready` report together with durable commit intent as evidence for display grace only. Neither case proves availability or completion. The console keeps updating rows visible through these gaps and counts only connected hosts as online.
 
 Both Hybrid profiles used to report `downloading` before either checked the [shared cache](#d109-machine-wide-managed-update-download-cache). Report `checking-cache` until a network fetch is needed. Both phases still delay gateway and proxy maintenance because a cache miss can start a download immediately.
+
+## D219: End gateway switch grace at registration
+
+The gateway can restart before a node has received an offer, so that node may have no update to acknowledge. Track the gateway disconnect in [D218](#d218-managed-restart-and-cache-progress) separately from a node restart or proxy hold. Registration ends only the gateway grace. This restores live health without weakening the confirmation required by [D050](#d050-end-update-display-on-confirmed-resumption).

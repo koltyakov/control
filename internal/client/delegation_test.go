@@ -349,10 +349,21 @@ func TestDelegatedWorkflowAndDelivery(t *testing.T) {
 			// Even a matching token cannot replace the producer's evidence.
 			source := results["source"]
 			source.Artifacts[1].Size++
-			if vault := reconcileVaultFixture(t, finished, results); vault.Complete || vault.Steps[2].Task != nil || vault.Steps[2].Error == "" {
+			if vault := reconcileVaultFixture(t, finished, results); vault.Complete || vault.Steps[2].Task != nil ||
+				vault.Steps[2].Code != "workflow_child_unverified" || vault.Steps[2].ObservedState != "" {
 				t.Fatal("inconsistent upstream output matched", vault)
 			}
 			source.Artifacts[1].Size--
+			// Losing a producer record is different from a proven mismatch.
+			// Preserve the consumer's reported state only as a diagnostic.
+			results["source"] = model.Task{ID: source.ID, Pruned: true}
+			pruned := reconcileVaultFixture(t, finished, results)
+			consumer := pruned.Steps[2]
+			if pruned.Complete || consumer.Task != nil || consumer.Code != "workflow_upstream_unverified" ||
+				consumer.Outcome != "unknown" || consumer.ObservedState != "succeeded" || pruned.Steps[1].Task == nil {
+				t.Fatal("lost or trusted an unverified consumer", pruned)
+			}
+			results["source"] = source
 			if _, err := os.Stat(filepath.Join(workers[0].Config.DataDir, "artifacts", results["source"].Artifacts[0].ID)); !os.IsNotExist(err) {
 				t.Fatal("workflow artifact passed through coordinator storage")
 			}

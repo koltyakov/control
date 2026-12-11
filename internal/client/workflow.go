@@ -22,16 +22,19 @@ type WorkflowReconciliation struct {
 // NotStarted means the terminal coordinator recorded no child for the step and
 // its destination reports no such task. When echoes the plan's step condition.
 type WorkflowObservation struct {
-	Name           string             `json:"name"`
-	Target         string             `json:"target"`
-	ID             string             `json:"id"`
-	When           string             `json:"when,omitempty"`
-	Task           *model.TaskSummary `json:"task,omitempty"`
-	NotStarted     bool               `json:"notStarted,omitempty"`
-	Error          string             `json:"error,omitempty"`
-	Code           string             `json:"code,omitempty"`
-	Outcome        string             `json:"outcome,omitempty"`
-	ErrorTruncated bool               `json:"errorTruncated,omitempty"`
+	Name   string             `json:"name"`
+	Target string             `json:"target"`
+	ID     string             `json:"id"`
+	When   string             `json:"when,omitempty"`
+	Task   *model.TaskSummary `json:"task,omitempty"`
+	// ObservedState is diagnostic only. The child matched locally, but an
+	// upstream record was unavailable to verify its input provenance.
+	ObservedState  string `json:"observedState,omitempty"`
+	NotStarted     bool   `json:"notStarted,omitempty"`
+	Error          string `json:"error,omitempty"`
+	Code           string `json:"code,omitempty"`
+	Outcome        string `json:"outcome,omitempty"`
+	ErrorTruncated bool   `json:"errorTruncated,omitempty"`
 }
 
 // workerTaskNotFound is the destination's reply for an ID it never accepted.
@@ -170,14 +173,26 @@ func (r workflowReader) reconcile(ctx context.Context, target, id string) (Workf
 		if report.Steps[i].Task == nil {
 			continue
 		}
+		missing := false
 		for k, input := range step.Inputs {
 			j := index[input.Step]
 			source := report.Steps[j].Task
+			if source == nil {
+				// Still check the other inputs. A proven mismatch must take
+				// precedence over missing evidence for a different input.
+				missing = true
+				continue
+			}
 			outputs := evidence[j].outputs
-			if source == nil || source.State != "succeeded" || input.Artifact >= len(outputs) || outputs[input.Artifact] != evidence[i].inputs[k] {
+			if source.State != "succeeded" || input.Artifact >= len(outputs) || outputs[input.Artifact] != evidence[i].inputs[k] {
 				report.Steps[i].unverified("cannot match child input to the planned upstream output")
 				break
 			}
+		}
+		if o := &report.Steps[i]; missing && o.Task != nil {
+			o.ObservedState = o.Task.State
+			o.Task = nil
+			o.Code, o.Outcome, o.Error = "workflow_upstream_unverified", "unknown", "cannot verify child input without a verified upstream task"
 		}
 	}
 	report.Complete = true

@@ -98,7 +98,7 @@ func (g *Gateway) status(w http.ResponseWriter, r *http.Request) {
 		if nodeUpdating(n, entry.status, result.ObservedAt, deployment) {
 			snapshot.Status = "update"
 			if manager && !n.Online {
-				snapshot.UpdateState = disconnectedProgress(deployment, n.ID, entry.status, n.UpdateUntil, result.ObservedAt)
+				snapshot.UpdateState = disconnectedProgress(deployment, n, entry.status, result.ObservedAt)
 			} else if manager {
 				snapshot.UpdateState = g.nodeUpdateProgress(deployment, entry.status, result.ObservedAt)
 			}
