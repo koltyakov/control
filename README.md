@@ -20,7 +20,7 @@ Once `studio` accepts the task, you can close your laptop. The job keeps running
 
 Your machines connect to a gateway you run. Each account has its own private fleet. You don't need an SSH server on each machine.
 
-[Get started](#get-started) · [Connect an AI client](#4-connect-an-ai-client) · [Examples](#examples) · [Permissions and limits](#permissions-and-limits)
+[Get started](#get-started) · [Connect an AI client](#4-connect-an-ai-client) · [Use cases](#what-you-can-ask-your-agent) · [CLI examples](#examples) · [Permissions and limits](#permissions-and-limits)
 
 <p align="center">
   <picture>
@@ -107,6 +107,48 @@ Restart your AI client and try:
 
 The agent uses your saved login and can see what each worker can run. You can give it [runbooks](docs/runbooks.md) for repeatable jobs and [limit which workers it can access](docs/console.md#lock-worker-access).
 
+## What you can ask your agent
+
+You can troubleshoot a VPS without installing an AI agent on it. When you run the agent on your laptop, its requests to the AI provider come from your laptop's network. Control runs the commands on the VPS and returns the results.
+
+> The API on `vps` started returning 502s after yesterday's deploy. Check the service logs and compare its config with `staging`. What changed?
+
+This also works when a worker's VPN blocks the model API, as long as the worker can reach your Control gateway.
+
+### Reach services on another network
+
+| Goal | Try asking |
+| --- | --- |
+| [Open a remote dev server](#open-a-dev-server-in-either-direction) | The app is running on port 3000 on `studio`. Give me a local URL I can open on my laptop. |
+| [Reach a private web console](docs/tunnels.md) | Open my home router's admin page through `home-pc`. Keep it accessible only from this laptop. |
+| [Chrome via an HTTPS proxy](docs/tunnels.md#https-proxies-over-http2) | Launch a separate Chrome profile on my Mac and route its traffic through `office` so I can test the intranet. |
+| [Use the worker's VPN](docs/tunnels.md#socks-proxies) | Start a SOCKS5 proxy through `office` so I can reach several internal services without connecting my laptop to the VPN. |
+
+### Use apps where they're installed
+
+You can [configure MCP servers on a worker](docs/protocol.md#ai-cli-and-mcp-configuration) and call their tools from another machine. For example, run Power BI Desktop and its MCP server on Windows while you work on macOS. For desktop and browser automation, set up the linked tool on the machine running the app.
+
+| Goal | Try asking |
+| --- | --- |
+| [Query Power BI from a Mac](https://github.com/microsoft/powerbi-modeling-mcp) | Use the Power BI MCP server on `win-bi` to check the Gross Margin measure in the open Sales model. Why is the total blank? |
+| [Desktop automation (RPA)](docs/desktop.md) | Use agent-desktop on `win-office` to open the accounting app, export last month's invoices as CSV, and send the file back here. |
+| [An existing Chrome tab](https://github.com/koltyakov/browser-bridge) | Use Browser Bridge in the Chrome window I enabled on `office`. In the Reports tab, filter by region and export the results. |
+| [A new browser session](docs/browser.md) | Use agent-browser to open the internal portal on `office`. Let me sign in, then download the monthly report. |
+
+### Manage and test across machines
+
+Name the machines or describe a group. Your agent can combine steps in one request, using the tools and permissions available on each worker.
+
+> Apply OS and package updates to all my Linux workers, one at a time. Tell me which ones need a reboot.
+
+> Install Nginx on `server-b`, copy the site configuration from `server-a`, and validate it before reloading.
+
+> Run Varro's AI and fuzzy tests in real VS Code instances on Linux, Windows, and macOS. Collect the logs on `nas` and show me which failures are specific to one platform.
+
+> If the VPN on `office` drops, have `notifier` send me a Telegram message. Let me know when it's back up, too.
+
+For ongoing notifications, ask your agent to set up a [monitor and subscription](docs/events.md#send-a-telegram-message-when-a-vpn-drops). The workers keep watching and sending alerts after you close the chat.
+
 ## Examples
 
 ### Start a long job and check on it later
@@ -128,9 +170,17 @@ Press Ctrl+C to stop following the logs. To stop the job itself, run `control ta
 
 If you lose the connection during submission, check the same ID before starting another job. Control never automatically reruns an interrupted task. Use a new ID for each new job. See [task recovery and retention](docs/protocol.md#bounded-task-results-and-recovery).
 
-### Open your local dev server on another machine
+### Open a dev server in either direction
 
-If your app runs on port 3000 on your laptop, start a reverse tunnel there:
+If the app runs on `studio`, run this on your laptop:
+
+```sh
+control tunnel studio 127.0.0.1:3000
+```
+
+Control picks a free local port. If it prints `listening on 127.0.0.1:51432`, open `http://127.0.0.1:51432` on your laptop. You can forward other TCP services the same way, including an HTTP endpoint for an MCP server.
+
+If the app runs on your laptop and you want to test it on `studio`, start a reverse tunnel on your laptop instead:
 
 ```sh
 control tunnel studio 127.0.0.1:3000 --reverse --listen 127.0.0.1:3000
@@ -150,16 +200,14 @@ control task start source --wait "@examples/workflow-task.json"
 
 You can also [choose workers by label](docs/protocol.md#target-selection-and-fan-out) or [run a step on every matching machine](examples/workflow-fanout-task.json).
 
-### More things to try
+### Everyday commands
 
 | Goal | Start here |
 | --- | --- |
 | See which machines are busy | Run [`control dashboard`](docs/dashboard.md) or open the [web console](docs/console.md) at your gateway URL. Set a separate browser password with `control console password`. |
-| Open a remote terminal | [Enable interactive shells](docs/protocol.md#interactive-shells), then run `control shell studio -- bash` for a Linux or macOS worker, or `control shell studio -- powershell` for Windows. |
+| Open a remote terminal without SSH | [Enable interactive shells](docs/protocol.md#interactive-shells), then run `control shell studio -- bash` for a Linux or macOS worker, or `control shell studio -- powershell` for Windows. |
 | Send a file to a worker | Run `control upload start studio ./clip.mov clip.mov` to [upload a file](docs/uploads.md) or [paste from your clipboard](docs/clipboard.md). |
 | Wake a sleeping computer | Set up [Wake-on-LAN](docs/wake.md) with another worker on the same network. |
-| Export a report after signing in | Set up [browser automation](docs/browser.md) or [desktop automation](docs/desktop.md) on the worker. |
-| Get notified when a VPN drops | [Set up a monitor and a Telegram notification](docs/events.md#send-a-telegram-message-when-a-vpn-drops). |
 
 ## Permissions and limits
 
