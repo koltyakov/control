@@ -212,6 +212,22 @@
 .machine-table tbody tr {
   cursor: pointer;
 }
+/* When the columns fit, stick directly to the page scroller. Clipping keeps
+   the rounded corners without making the wrapper a scroll container. */
+.machine-table.fits {
+  overflow: clip;
+}
+.machine-table thead {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--table-head);
+}
+@media (min-width: 651px) {
+  .machine-table tbody :focus {
+    scroll-margin-top: 46px;
+  }
+}
 /* Leave the name the remaining space. Live text must not resize the tracks. */
 .machine-table table {
   table-layout: fixed;
@@ -228,6 +244,9 @@
 }
 .machine-table th {
   font-weight: 600;
+  /* A collapsed border scrolls away with the table. */
+  border-bottom: 0;
+  box-shadow: inset 0 -1px var(--border);
 }
 .machine-table td {
   padding-block: 11px;

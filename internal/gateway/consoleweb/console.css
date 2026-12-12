@@ -394,7 +394,7 @@ meter:-moz-meter-sub-sub-optimum::-moz-meter-bar {
   align-items: center;
   gap: 6px;
   font-size: 13px;
-  color: var(--action);
+  color: var(--muted);
   font-weight: 600;
 }
 .panel-heading > a:hover {

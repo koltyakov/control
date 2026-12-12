@@ -189,6 +189,31 @@ function machineTable(rows, showGPUs) {
   return `<div class="table-wrap machine-table${showGPUs ? " has-gpus" : ""}" role="region" aria-label="Machines" tabindex="0"><table><colgroup>${tracks}</colgroup><thead><tr>${head}</tr></thead><tbody>${rows.join("")}</tbody></table></div>`;
 }
 
+const machineViewport = $(".content-scroll");
+// On narrow screens the horizontal scroller becomes the sticky container.
+// Offset the same header inside it so the columns still scroll sideways together.
+/** @returns {void} */
+function pinOverflowHeader() {
+  const wrap = find(".machine-table:not(.fits)", machineViewport);
+  if (!wrap) return;
+  const top = machineViewport.getBoundingClientRect().top - wrap.getBoundingClientRect().top;
+  $("thead", wrap).style.top = Math.max(0, top) + "px";
+}
+/** @param {number} [scrollLeft] Horizontal position before a refresh. @returns {void} */
+export function layoutMachineTable(scrollLeft) {
+  const wrap = find(".machine-table", machineViewport);
+  if (!wrap) return;
+  const fits = wrap.scrollWidth <= wrap.clientWidth;
+  wrap.classList.toggle("fits", fits);
+  if (fits) $("thead", wrap).style.removeProperty("top");
+  else {
+    if (scrollLeft) wrap.scrollLeft = scrollLeft;
+    pinOverflowHeader();
+  }
+}
+machineViewport.addEventListener("scroll", pinOverflowHeader);
+new ResizeObserver(() => layoutMachineTable()).observe($("#content"));
+
 // An offline User selection can still show its online System companion's
 // telemetry. Keep the selected identity for details, actions, and routing.
 /** @param {Machine} node @returns {Machine} */

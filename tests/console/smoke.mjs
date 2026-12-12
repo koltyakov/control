@@ -2295,6 +2295,39 @@ async function assertCustomMachineOrder(page, snapshot) {
     await page.keyboard.press("Escape");
     await page.mouse.up();
     assert.equal(await page.locator(".machine-drag-preview").count(), 0, "Cancelling must stop the auto-scroll drag and remove its preview");
+    const table = page.locator(".machine-table");
+    for (const width of [1440, 768]) {
+      await page.setViewportSize({ width, height: 800 });
+      await page.locator(".content-scroll").evaluate((el) => { el.scrollTop = el.scrollHeight; });
+      await page.waitForFunction(() => {
+        const viewport = document.querySelector(".content-scroll").getBoundingClientRect();
+        return Math.abs(document.querySelector(".machine-table thead").getBoundingClientRect().top - viewport.top) < 1;
+      });
+      const left = await table.evaluate((el) => {
+        el.scrollLeft = el.scrollWidth;
+        return el.scrollLeft;
+      });
+      assert.equal(left > 0, width === 768, "Only the narrower table should need horizontal scrolling");
+      await refreshPage(page);
+      const geometry = await table.evaluate((el) => {
+        const viewport = el.closest(".content-scroll").getBoundingClientRect(),
+          header = el.querySelector("thead").getBoundingClientRect(),
+          disk = el.querySelector('[data-sort="disk"]').closest("th").getBoundingClientRect(),
+          cell = el.querySelector(".disk-column").getBoundingClientRect();
+        return {
+          scrolled: el.getBoundingClientRect().top < viewport.top - header.height,
+          top: header.top - viewport.top,
+          aligned: Math.abs(disk.left - cell.left) < 1,
+          visible: !!document.elementFromPoint(disk.left + 8, disk.top + 8)?.closest("thead"),
+          left: el.scrollLeft,
+        };
+      });
+      assert.ok(geometry.scrolled && Math.abs(geometry.top) < 1 && geometry.visible, `Machine headers must stay above scrolled rows at ${width}px`);
+      assert.ok(geometry.aligned && geometry.left === left, `Columns must stay aligned after refresh at ${width}px`);
+    }
+    await page.setViewportSize({ width: 390, height: 844 });
+    assert.equal(await table.locator("thead").isVisible(), false, "Stacked rows use inline labels");
+    await page.setViewportSize({ width: 1440, height: 1000 });
     nodes = previousNodes;
     await refreshPage(page);
 

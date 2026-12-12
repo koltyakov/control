@@ -5,7 +5,7 @@ import { api } from "./api.js";
 import { state, changes } from "./state.js";
 import { $, find, errorMessage, formFields, age, empty, clock, enhanceSelects, toast, clearToast } from "./ui.js";
 import { drawMesh, revealPassword } from "./login.js";
-import { tableActions, loadMachineOrder, groupedMachines, renderOverview, renderMachinesPage } from "./machines.js";
+import { tableActions, loadMachineOrder, groupedMachines, renderOverview, renderMachinesPage, layoutMachineTable } from "./machines.js";
 import { machineDrag, cancelMachineDrag } from "./machine-drag.js";
 import { closeDialog, formDialog, closeRowMenu, syncRowMenu, toggleRowMenu } from "./dialogs.js";
 import { lockActionsByName, loadLockView, renderLock } from "./access-lock.js";
@@ -196,6 +196,7 @@ export function render() {
   // Polling may update the snapshot, but cannot replace a captured drag handle.
   if (machineDrag) return;
   const content = $("#page-content");
+  const machineScrollLeft = find(".machine-table", content)?.scrollLeft || 0;
   const active = document.activeElement;
   let focusSelector = "";
   /** @type {[number | null, number | null] | undefined} */
@@ -239,6 +240,8 @@ export function render() {
   }
   enhanceSelects(content);
   content.setAttribute("aria-busy", "false");
+  if (state.page === "overview" || state.page === "machines")
+    layoutMachineTable(machineScrollLeft);
   const replacement = focusSelector && find(focusSelector, content);
   if (replacement) {
     replacement.focus({ preventScroll: true });

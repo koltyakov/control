@@ -98,13 +98,14 @@ function positionMachineDrag() {
   const scroller = $(".content-scroll"),
     viewport = scroller.getBoundingClientRect(),
     table = $(".machine-table").getBoundingClientRect(),
+    visibleTop = Math.max(viewport.top, $(".machine-table thead").getBoundingClientRect().bottom),
     source = drag.rows.find((row) => row.key === drag.key),
     first = drag.rows[0],
     last = drag.rows[drag.rows.length - 1];
   if (!source || !first || !last) return;
   const valid = drag.x >= Math.max(table.left, viewport.left) &&
     drag.x <= Math.min(table.right, viewport.right) &&
-    drag.y >= Math.max(first.top - scroller.scrollTop, viewport.top) &&
+    drag.y >= Math.max(first.top - scroller.scrollTop, visibleTop) &&
     drag.y <= Math.min(last.top + last.height - scroller.scrollTop, viewport.bottom),
     remaining = drag.rows.filter((row) => row !== source);
   // Use the original row midpoints, not the shifted rows under the pointer.
@@ -138,7 +139,7 @@ function positionMachineDrag() {
     drag.placeholder.style.top = top - scroller.scrollTop + "px";
     drag.placeholder.style.height = source.height + "px";
     // Keep the slot inside the scroll viewport, including during auto-scroll.
-    drag.placeholder.style.clipPath = `inset(${Math.max(0, viewport.top - top + scroller.scrollTop)}px 0 ${Math.max(0, top - scroller.scrollTop + source.height - viewport.bottom)}px 0)`;
+    drag.placeholder.style.clipPath = `inset(${Math.max(0, visibleTop - top + scroller.scrollTop)}px 0 ${Math.max(0, top - scroller.scrollTop + source.height - viewport.bottom)}px 0)`;
     drag.placeholder.dataset.position = String(index + 1);
     $("small", drag.placeholder).textContent = `Position ${index + 1} of ${drag.rows.length}`;
   }
