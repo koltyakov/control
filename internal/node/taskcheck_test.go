@@ -428,6 +428,11 @@ func TestTaskCheckChangesNothing(t *testing.T) {
 	if _, err = n.waitTask(ctx, self, "finished", 20*time.Second); err != nil {
 		t.Fatal(err)
 	}
+	// waitTask can observe the terminal record before the task goroutine
+	// releases its work ticket. Only the blocked task should remain active.
+	settle, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	eventually(t, settle, func() bool { active, _ := n.work.State(); return active == 1 })
 	grantCtx, cancelGrant := context.WithCancel(ctx)
 	defer cancelGrant()
 	if err = n.addDelegation(&delegationState{grant: model.Delegation{ID: "grant", Owner: self, Subject: "worker", Method: "tasks.start", Params: model.JSON(checkSpec("granted", `{"n":3}`))}, ctx: grantCtx, cancel: cancelGrant, lastActivity: time.Now()}); err != nil {

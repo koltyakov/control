@@ -432,6 +432,17 @@ nav a.active {
 @media (min-width: 961px) {
   .collapsed .console-header {
     flex-basis: 72px;
+    background: var(--rail);
+    border-color: var(--rail);
+  }
+  .collapsed :is(nav, #collapse-nav, .profile, .brand) {
+    --focus: #a6c6ff;
+    --hover: var(--rail-hover);
+    --soft: var(--rail-hover);
+    --text: white;
+    --muted: var(--rail-icon);
+    --nav-text: var(--rail-icon);
+    --sidebar: var(--rail);
   }
   .collapsed .brand-row {
     flex-basis: 116px;
@@ -443,8 +454,17 @@ nav a.active {
   }
   .collapsed nav a {
     justify-content: center;
+    padding: 0;
     font-size: 0;
     gap: 0;
+  }
+  .collapsed nav a.active {
+    color: white;
+    background: var(--primary);
+  }
+  .collapsed :is(nav, #collapse-nav) .icon {
+    width: 18px;
+    height: 18px;
   }
   .collapsed .profile {
     justify-content: center;
@@ -476,23 +496,13 @@ main:focus-visible {
   flex-shrink: 0;
 }
 #freshness {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
   color: var(--muted);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
   margin-right: 6px;
 }
-#freshness::after {
-  content: "";
-  background: var(--accent);
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-}
-#freshness.delayed::after {
-  background: #f28b28;
+#freshness.delayed {
+  color: var(--yellow);
 }
 .heading-actions .primary {
   margin-left: 6px;
@@ -725,10 +735,11 @@ meter:-moz-meter-sub-sub-optimum::-moz-meter-bar {
   align-items: center;
   gap: 6px;
   font-size: 13px;
-  color: var(--action);
-  font-weight: 600;
+  color: var(--muted);
+  font-weight: 500;
 }
 .panel-heading > a:hover {
+  color: var(--text);
   text-decoration: underline;
   text-underline-offset: 4px;
 }
@@ -1008,12 +1019,15 @@ meter:-moz-meter-sub-sub-optimum::-moz-meter-bar {
   align-items: baseline;
   gap: 2px 8px;
 }
+.availability-links .online .stat-value {
+  font-size: 22px;
+  line-height: 1.1;
+  font-weight: 600;
+}
 .availability-links [data-filter="offline"] {
   color: var(--muted);
   font-size: 13px;
-}
-.availability-links .bad {
-  color: var(--red);
+  font-weight: 400;
 }
 .availability a:hover {
   text-decoration: underline;
@@ -1040,7 +1054,7 @@ meter:-moz-meter-sub-sub-optimum::-moz-meter-bar {
   background: var(--bar-warn);
 }
 .availability-bar .offline {
-  background: var(--bar-bad);
+  background: color-mix(in srgb, var(--muted) 35%, var(--track));
 }
 .workload {
   display: flex;

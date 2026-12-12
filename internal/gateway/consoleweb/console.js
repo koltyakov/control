@@ -1169,13 +1169,13 @@ function table(headers, rows, className = "") {
 /** @type {[string, string, string?][]} */
 const machineColumns = [
   ["Machine", "name"],
-  ["Actions", "actions"],
   ["Status", "status"],
   ["Connections", "peers"],
   ["CPU", "cpu", "cpu"],
   ["GPU/NPU", "gpu", "cpu"],
   ["Memory", "memory", "memory"],
   ["Disk", "disk", "disk"],
+  ["Actions", "actions"],
 ];
 /** @param {string[]} rows @param {boolean} showGPUs @returns {string} */
 function machineTable(rows, showGPUs) {
@@ -1548,13 +1548,13 @@ function machineRows(nodes, showGPUs) {
         <div class="machine-text"><div class="machine-title"><button class="machine-name" data-action="details" data-id="${esc(n.id)}" title="${esc(n.targetName || n.name)}">${esc(n.name)}</button>${contextChips(n)}${proxyChips(n)}</div>
           <small>${esc(osName(n.os))} · ${esc(n.system?.arch || n.software?.arch || "Unknown")}<span class="machine-version" title="${esc(version)}"> · ${esc(version)}</span></small>
         </div></div></td>
-      <td class="machine-actions"><button class="icon-button machine-menu-button" data-action="machine-menu" data-id="${esc(n.id)}" aria-label="Actions for ${esc(n.name)}" aria-haspopup="menu" aria-controls="machine-menu" aria-expanded="false">${icon("more")}</button></td>
       <td class="status-column">${badge(machineState(n))}${detail ? `<small>${esc(detail)}</small>` : ""}</td>
       <td class="resource-column connection-column" data-label="Connections">${connectionCell(metrics)}</td>
       <td class="resource-column cpu-column" data-label="CPU">${meter(sys?.cpuUsagePercent, "CPU utilization")}${metrics.system?.logicalCPUs ? `<small>${plural(metrics.system.logicalCPUs, "core")}</small>` : ""}</td>
       ${gpuColumn}
       <td class="resource-column memory-column" data-label="Memory">${meter(memory, "Memory utilization")}${memory == null ? "" : `<small>${capacity(sys.memoryUsedBytes, sys.memoryTotalBytes)}</small>`}</td>
       <td class="resource-column disk-column" data-label="Disk">${meter(diskPercent, "Disk utilization")}${diskPercent == null ? "" : `<small>${capacity(disk.usedBytes, disk.totalBytes)}</small>`}</td>
+      <td class="machine-actions"><button class="icon-button machine-menu-button" data-action="machine-menu" data-id="${esc(n.id)}" aria-label="Actions for ${esc(n.name)}" aria-haspopup="menu" aria-controls="machine-menu" aria-expanded="false">${icon("more")}</button></td>
     </tr>`;
   });
 }
@@ -1732,8 +1732,8 @@ function renderOverview() {
     <section class="fleet-summary" aria-label="Fleet status">
       <div class="availability">
         <div class="availability-links">
-          <a class="stat online" href="#machines" data-action="filter-machines" data-filter="online"><span class="stat-value">${online}</span> of ${nodes.length}<span class="sr-only"> machines</span> online</a>
-          <a class="stat${offline ? " bad" : ""}" href="#machines" data-action="filter-machines" data-filter="offline"><span class="stat-value">${offline}</span> offline</a>
+          <a class="stat online" href="#machines" data-action="filter-machines" data-filter="online"><span class="stat-value">${online}</span> online</a>
+          <a class="stat" href="#machines" data-action="filter-machines" data-filter="offline"><span class="stat-value">${offline}</span> offline</a>
         </div>
         <div class="availability-bar" aria-hidden="true">
           ${online ? `<svg width="${percent(online, nodes.length)}%" class="online"></svg>` : ""}
@@ -2521,12 +2521,10 @@ function banner(message) {
 /** @returns {void} */
 function updateFreshness() {
   const indicator = $("#freshness"),
-    time = age(state.updatedAt);
-  indicator.hidden = time === "Unknown" || state.page === "account";
-  if (indicator.hidden || !state.updatedAt) return;
-  const elapsed = Date.now() - Date.parse(state.updatedAt);
-  indicator.title = `Updated ${time} ago`;
-  indicator.textContent = elapsed < 10000 ? "" : indicator.title;
+    elapsed = state.updatedAt ? Date.now() - Date.parse(state.updatedAt) : 0;
+  indicator.hidden = !Number.isFinite(elapsed) || elapsed < 10000 || state.page === "account";
+  if (indicator.hidden) return;
+  indicator.textContent = `Updated ${age(state.updatedAt)} ago`;
   indicator.classList.toggle("delayed", elapsed > 30000);
 }
 setInterval(() => {

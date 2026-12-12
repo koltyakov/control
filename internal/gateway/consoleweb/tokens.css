@@ -3,6 +3,9 @@
   --bg: #0d1525;
   --login-bg: #0c1426;
   --sidebar: #111c30;
+  --rail: #080f1e;
+  --rail-icon: #c1cde2;
+  --rail-hover: #293a56;
   --panel: #152137;
   --input: #101a2d;
   --text: #e6ecf3;
@@ -37,6 +40,7 @@
   --bg: #f4f7fb;
   --login-bg: #eef4fb;
   --sidebar: #ffffff;
+  --rail: #18263f;
   --panel: #ffffff;
   --input: #ffffff;
   --text: #162239;
