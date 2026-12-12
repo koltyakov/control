@@ -25,11 +25,11 @@ You don't need to learn Control's commands. The agent finds your machines, sees 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./assets/console-overview-dark.png" />
-    <img src="./assets/console-overview-light.png" alt="Web console overview listing four machines with their status, connections, CPU, and memory" width="820" />
+    <img src="./assets/console-overview-light.png" alt="Fleet overview showing gateway health and four machines with their status, connections, CPU, memory, and disk usage" width="820" />
   </picture>
 </p>
 
-<p align="center"><em>The web console overview, showing the sample fleet from the browser test fixture.</em></p>
+<p align="center"><em>The web console showing a sample fleet with three active operations on render-windows.</em></p>
 
 Control is self-hosted, MIT licensed, and one CGO-free Go binary.
 
