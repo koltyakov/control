@@ -134,6 +134,15 @@ func TestEventHintsReachAnySourceSubscription(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("no request", subscriptionState(t, consumer, "self"))
 	}
+	// A task can send its webhook before the engine counts the firing.
+	// Each cursor advances only after the engine accounts for the page.
+	for id, node := range map[string]*Node{"all": source, "self": consumer} {
+		epoch, head := node.eventPosition()
+		want := model.EventCursor{Epoch: epoch, Seq: head}.String()
+		eventually(t, ctx, func() bool {
+			return subscriptionState(t, consumer, id).Cursors[node.Identity.ID] == want
+		})
+	}
 	if state := subscriptionState(t, consumer, "self"); state.Fired != 1 || state.Expired != 1 || len(consumer.eventShares.list()) != 0 {
 		t.Fatalf("%+v", state)
 	}
