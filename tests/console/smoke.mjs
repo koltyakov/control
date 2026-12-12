@@ -940,16 +940,22 @@ async function assertOwnerLabels(page, token) {
     assert.deepEqual((await drawerLabels()).sort(), ["gpu=none", "zone=lab"]);
     await page.getByRole("button", { name: "Edit labels for renamed-worker", exact: true }).click();
     await page.getByRole("dialog", { name: "Labels for renamed-worker", exact: true }).waitFor();
-    await page.getByText("gpu=none, zone=lab", { exact: true }).waitFor();
-    const owner = page.getByLabel("Owner labels", { exact: true }),
-      removed = page.getByLabel("Removed labels", { exact: true });
-    assert.equal(await owner.inputValue(), "");
-    await owner.fill("pool=render\ngpu=a100\nbad key=x");
+    const gpu = page.getByLabel("Value for gpu", { exact: true }),
+      zone = page.getByLabel("Value for zone", { exact: true });
+    assert.equal(await gpu.inputValue(), "none");
+    assert.equal(await zone.inputValue(), "lab");
+    await page.getByRole("button", { name: "Remove zone", exact: true }).click();
+    await page.mouse.click(10, 100);
+    assert.ok(await zone.isDisabled(), "A pending removal must protect the form from backdrop clicks");
+    await gpu.fill("a100");
+    await page.getByRole("button", { name: "Add label", exact: true }).click();
+    const key = page.getByPlaceholder("Key", { exact: true }).and(page.locator("input:not([readonly])"));
+    await key.fill("bad key");
+    await page.getByLabel("Label value", { exact: true }).fill("render");
     await page.locator("#modal-form button[type=submit]").click();
-    await page.locator("#modal-form .form-error").filter({ hasText: "must be KEY=VALUE" }).waitFor();
+    await page.locator("#modal-form .form-error").filter({ hasText: "for the key" }).waitFor();
     assert.equal(patches.length, 0, "Invalid labels must not be sent");
-    await owner.fill("pool=render\ngpu=a100");
-    await removed.fill("zone");
+    await key.fill("pool");
     await page.locator("#modal-form button[type=submit]").click();
     await page.locator("#dialog").waitFor({ state: "hidden" });
     assert.equal(patches.length, 1, "Saving labels must send one patch");
@@ -969,17 +975,22 @@ async function assertOwnerLabels(page, token) {
       await page.locator("#dialog .label-chip.owner", { hasText: "gpu=a100" }).getAttribute("title"),
       "Set by the fleet owner; the node reports gpu=none",
     );
-    // Clearing both fields resets every owner entry; unchanged saves send nothing.
+    // Undoing a local edit and saving must leave existing overrides alone.
     await page.getByRole("button", { name: "Edit labels for renamed-worker", exact: true }).click();
-    assert.equal(await owner.inputValue(), "gpu=a100\npool=render");
-    assert.equal(await removed.inputValue(), "zone");
+    assert.equal(await gpu.inputValue(), "a100");
+    assert.ok(await zone.isDisabled());
+    await page.getByRole("button", { name: "Remove pool", exact: true }).click();
+    await page.getByRole("button", { name: "Restore pool", exact: true }).click();
     await page.locator("#modal-form button[type=submit]").click();
     await page.locator("#dialog").waitFor({ state: "hidden" });
     assert.equal(patches.length, 1, "An unchanged label form must not send a patch");
     await openDrawer();
     await page.getByRole("button", { name: "Edit labels for renamed-worker", exact: true }).click();
-    await owner.fill("");
-    await removed.fill("");
+    await page.getByRole("button", { name: "Use node value: none", exact: true }).click();
+    assert.equal(await gpu.inputValue(), "none");
+    await page.getByRole("button", { name: "Remove pool", exact: true }).click();
+    await page.getByRole("button", { name: "Restore zone", exact: true }).click();
+    assert.ok(await zone.isEnabled());
     await page.locator("#modal-form button[type=submit]").click();
     await page.locator("#dialog").waitFor({ state: "hidden" });
     assert.equal(patches.length, 2);
@@ -1064,14 +1075,14 @@ async function assertDrawerRefresh(page, token) {
     // Another dialog replaces the drawer and is never overwritten by it.
     await edit.click();
     await page.getByRole("dialog", { name: "Labels for renamed-worker", exact: true }).waitFor();
-    const owner = page.getByLabel("Owner labels", { exact: true });
-    await owner.fill("draft=1");
+    const owner = page.getByLabel("Value for cli", { exact: true });
+    await owner.fill("draft");
     await setLabels({ set: { later: "1" } });
     await until(async () => {
       await page.evaluate(() => refresh(true));
       return page.evaluate(() => state.snapshot?.nodes.some((n) => n.ownerLabels?.later === "1"));
     }, "Snapshot did not include the label set under the editor");
-    assert.equal(await owner.inputValue(), "draft=1", "Refresh replaced the label editor");
+    assert.equal(await owner.inputValue(), "draft", "Refresh replaced the label editor");
     await page.keyboard.press("Escape");
     await page.locator("#dialog").waitFor({ state: "hidden" });
     assert.equal(await page.evaluate(() => state.details), null, "A closed drawer still receives refreshes");
@@ -1136,6 +1147,8 @@ async function assertAsyncConsoleOwnership(browser) {
       const submitted = await page.locator("#modal-form button[type=submit]").elementHandle();
       await submitted.click();
       const request = await held.pending;
+      await page.mouse.click(10, 100);
+      assert.ok(await page.locator("#modal-form").isVisible(), "An unchanged form is still protected during submission");
       await page.locator("#modal-form [data-action=close]").click();
       await page.getByRole("button", { name: "Create key", exact: false }).click();
       await request.fulfill({ status, body: status === 409 ? "name has an existing invitation" : undefined });
@@ -1181,6 +1194,7 @@ async function assertAsyncConsoleOwnership(browser) {
       else await request.fulfill({ json: { token: "ctl_async_private_token" } });
       await page.waitForFunction((button) => !button.disabled, submitted);
       if (outcome === "success") {
+        await page.mouse.click(10, 100);
         assert.equal(await page.locator("#secret-value").textContent(), "ctl_async_private_token");
         await page.getByRole("button", { name: "Done", exact: true }).click();
       } else if (outcome === "uncertain") {
@@ -1719,7 +1733,7 @@ async function assertPageBoundsAndLastUsed() {
   });
   try {
     await login(page, "@operator");
-    const pages = [["overview", "Overview"], ["keys", "Access keys"], ["users", "Accounts"]];
+    const pages = [["overview", "Fleet overview"], ["keys", "Access keys"], ["users", "Accounts"]];
     for (const width of [1440, 1024, 390]) {
       await page.setViewportSize({ width, height: 900 });
       let reference;
@@ -1837,6 +1851,7 @@ async function keyAction(page, row, action) {
 }
 
 async function pageLink(page, hash) {
+  if (await page.locator("#nav-toggle").isVisible()) await page.locator("#nav-toggle").click();
   await page.locator(`nav a[href="#${hash}"]`).click();
   await page.waitForFunction(
     (expected) =>
@@ -1966,6 +1981,15 @@ async function assertOverviewFullFleet(page, snapshot) {
     assert.equal(await page.locator("#machine-search").inputValue(), "");
     assert.equal(await names.count(), 14, "All machines must retain offline and disabled hosts without duplicating Hybrid contexts");
     assert.equal(await page.locator('[data-action="filter-state"][aria-pressed="true"]').getAttribute("data-filter"), "all");
+    const picker = page.getByRole("combobox", {name: "Filter machines by state"});
+    assert.equal(await picker.inputValue(), "all");
+    await picker.selectOption("offline");
+    await refreshPage(page);
+    assert.equal(await picker.inputValue(), "offline");
+    assert.deepEqual(await names.allTextContents(), ["offline-host"]);
+    await picker.selectOption("all");
+    await pageLink(page, "keys");
+    assert.equal(await page.locator("#navigation").isVisible(), false, "Selecting a page closes the phone navigation");
   } finally {
     await page.setViewportSize({ width: 1440, height: 1000 });
     await page.unroute("**/console/api/status");
@@ -2585,6 +2609,8 @@ async function assertWorkerSecrets(page) {
   await page.getByRole("button", { name: "Add secret", exact: true }).click();
   await page.getByLabel("Secret name", { exact: true }).fill("cancelled.password");
   await page.getByLabel("Secret value", { exact: true }).fill("private-cancelled-create");
+  await page.mouse.click(10, 100);
+  assert.ok(await page.locator("#secret-editor").isVisible(), "A backdrop click discarded a draft outside a form");
   await page.getByRole("button", { name: "Cancel", exact: true }).click();
   await page.getByText("No secrets defined.", { exact: true }).waitFor();
   await assertPanel();
@@ -3606,6 +3632,23 @@ try {
       name: "Actions for browser-worker",
       exact: true,
     });
+  await worker.click();
+  await page.locator("dialog.machine-drawer").waitFor();
+  await page.mouse.click(10, 100);
+  assert.equal(await page.locator("#dialog").isVisible(), false, "A backdrop click closes the details drawer");
+  await page.locator(".heading-actions [data-action=add]").click();
+  const draft = page.locator("#modal-form input[name=name]");
+  await draft.fill("draft-machine");
+  await page.mouse.click(10, 100);
+  assert.equal(await draft.inputValue(), "draft-machine");
+  await draft.fill("");
+  const platform = page.locator("#modal-form select[name=os]");
+  await platform.selectOption("darwin");
+  await page.mouse.click(10, 100);
+  assert.equal(await platform.inputValue(), "darwin");
+  await platform.selectOption("linux");
+  await page.mouse.click(10, 100);
+  assert.equal(await page.locator("#dialog").isVisible(), false, "Reverting all fields restores backdrop dismissal");
   let machineMutations = 0;
   page.on("request", (request) => {
     if (

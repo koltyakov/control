@@ -72,13 +72,16 @@
           data-action="theme"
           aria-label="Switch color theme"
         >
-          <span data-icon="theme"></span>
+          <span data-icon="moon"></span><span data-icon="sun"></span>
         </button>
       </header>
       <div class="login-main">
         <form id="login-form" class="login-card">
           <div class="login-intro">
-            <h1>Sign in</h1>
+            <div>
+              <h1>Sign in</h1>
+              <div class="login-host"><span data-icon="gateway"></span><span id="login-host"></span></div>
+            </div>
             <span class="login-key" aria-hidden="true"></span>
           </div>
           <label
@@ -91,20 +94,26 @@
               maxlength="64"
               autofocus
           /></label>
-          <label
-            >Password<input
+          <label for="login-password">Browser password</label>
+          <div class="password-field">
+            <input
+              id="login-password"
               name="password"
               type="password"
               autocomplete="current-password"
               required
               maxlength="1024"
-          /></label>
+            />
+            <button type="button" id="show-password" class="icon-button" aria-label="Show password" aria-controls="login-password">
+              <span data-icon="eye"></span>
+            </button>
+          </div>
           <p id="login-error" class="form-error" role="alert"></p>
           <button type="submit" class="primary wide">
             <span class="login-submit">Sign in</span>
           </button>
           <details class="login-help">
-            <summary>How to get a password</summary>
+            <summary><span data-icon="terminal"></span>How to get a password</summary>
             <p>
               Run this with your saved CLI login. It shows your username and
               sets a browser password.
@@ -122,27 +131,30 @@
               </button>
             </div>
             <p>
-              Operators can run <code>control console password NAME</code> for
-              another account. CLI account keys cannot be used here.
+              A CLI key won’t work here. If you can’t set a password, ask your
+              gateway operator.
             </p>
           </details>
         </form>
       </div>
-      <footer class="login-footer">
-        AI-driven fleet of worker agents.
-      </footer>
     </section>
     <div id="app" class="app" hidden>
       <header class="console-header">
         <div class="topbar">
-          <a
-            href="#overview"
-            data-page="overview"
-            class="brand"
-            aria-label="Control overview"
-            ><span class="brand-mark" aria-hidden="true"></span>control</a
-          >
-          <nav aria-label="Main navigation">
+          <div class="brand-row">
+            <button class="icon-button" id="nav-toggle" popovertarget="navigation" aria-label="Open navigation">
+              <span data-icon="menu"></span>
+            </button>
+            <a href="#overview" data-page="overview" class="brand" aria-label="Control overview">
+              <span class="brand-mark" aria-hidden="true"></span><span>control</span>
+            </a>
+            <button class="icon-button" id="collapse-nav" aria-label="Collapse sidebar" aria-expanded="true" aria-controls="navigation">
+              <span data-icon="sidebar"></span>
+            </button>
+          </div>
+          <nav id="navigation" aria-label="Main navigation">
+            <div class="nav-group">Fleet</div>
+            <a href="#overview" data-page="overview"><span data-icon="overview"></span>Overview</a>
             <a href="#machines" data-page="machines"
               ><span data-icon="machine"></span>Machines<span
                 id="nav-count"
@@ -153,19 +165,22 @@
             <a href="#invitations" data-page="invitations"
               ><span data-icon="invitation"></span>Invitations</a
             >
+            <div class="nav-group">Security</div>
             <a href="#keys" data-page="keys"
               ><span data-icon="key"></span>Access keys</a
             >
             <a href="#lock" data-page="lock"
               ><span data-icon="lock"></span>Access lock</a
             >
+            <div class="nav-group">Monitoring</div>
             <a href="#events" data-page="events"
-              ><span data-icon="events"></span>Events</a
+              ><span data-icon="events"></span>Events<span id="nav-unread" class="nav-count" hidden></span></a
             >
             <a href="#activity" data-page="activity"
               ><span data-icon="activity"></span>Activity</a
             >
             <div id="operator-nav" hidden>
+              <div class="nav-group">Administration</div>
               <a href="#users" data-page="users"
                 ><span data-icon="users"></span>Accounts</a
               >
@@ -173,17 +188,11 @@
                 ><span data-icon="update"></span>Updates</a
               >
             </div>
-            <button
-              id="nav-more"
-              class="nav-more"
-              popovertarget="nav-more-menu"
-              aria-label="More pages"
-              hidden
-            >
-              <span data-icon="more"></span>
-            </button>
           </nav>
-          <div id="nav-more-menu" class="account-menu nav-menu" popover></div>
+          <div class="sidebar-gateway">
+            <span data-icon="gateway"></span>
+            <div><strong>Gateway</strong><small id="gateway-host"></small></div>
+          </div>
           <button
             id="bell"
             class="bell"
@@ -232,8 +241,8 @@
             popovertarget="account-menu"
             aria-label="Account menu"
           >
-            <span id="avatar" class="avatar">U</span
-            ><span id="profile-name">Account</span
+            <span class="avatar" aria-hidden="true"><span id="avatar">U</span></span
+            ><span class="profile-identity"><strong id="profile-name">Account</strong><small id="profile-role"></small></span
             ><span data-icon="chevron"></span>
           </button>
           <div id="account-menu" class="account-menu" popover>
@@ -269,6 +278,7 @@
           <div class="page-heading">
             <h1 id="page-title">Overview</h1>
             <div class="heading-actions">
+              <span id="freshness" hidden></span>
               <button
                 data-action="refresh"
                 class="secondary square"

@@ -831,6 +831,8 @@ function updateBell() {
     label = count > 99 ? "99+" : count + (more ? "+" : "");
   badge.hidden = !count;
   badge.textContent = label;
+  $("#nav-unread").hidden = !count;
+  $("#nav-unread").textContent = label;
   $("#bell").setAttribute("aria-label", count ? `Notifications, ${label} unread` : "Notifications");
   $("#bell-menu [data-action=events-read]").hidden = !count;
   $("#bell-menu [data-action=notices-clear]").hidden = !notices().length;

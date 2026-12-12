@@ -211,6 +211,14 @@ const esc = (value) =>
 // Static paths only. Fleet-provided values never select SVG markup.
 /** @type {Record<string, string>} */
 const icons = {
+  overview: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
+  sidebar: '<rect x="2" y="3" width="20" height="18" rx="2"/><path d="M9 3v18"/>',
+  menu: '<path d="M2 5h20M2 12h20M2 19h20"/>',
+  eye: '<path d="M1 12Q12 -5 23 12Q12 29 1 12Z"/><circle cx="12" cy="12" r="3"/>',
+  hidden: '<path d="M3 3l18 18M9 4.5Q16 2 23 12l-3 4M5 7l-4 5q7 10 15 7M9 9a4 4 0 0 0 6 6"/>',
+  terminal: '<rect x="2" y="4" width="20" height="16" rx="2"/><path d="m6 9 3 3-3 3m6 0h5"/>',
+  moon: '<path d="M21 13A9 9 0 1 1 11 3a9 9 0 0 0 10 10Z"/>',
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/>',
   machine:
     '<rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/>',
   laptop:
@@ -232,13 +240,12 @@ const icons = {
     '<rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10v4m5-4v4m5-4v4M7 18v3m5-3v3m5-3v3"/>',
   disk:
     '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 14h18m-5 2.5h.01m2.99 0h.01"/>',
-  theme:
-    '<circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18Z" fill="currentColor" stroke="none"/>',
   refresh:
     '<path d="M3 12a9 9 0 0 1 9-9c2.52 0 4.93 1 6.74 2.74L21 8M21 3v5h-5M21 12a9 9 0 0 1-9 9c-2.52 0-4.93-1-6.74-2.74L3 16M8 16H3v5"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   edit: '<path d="m16 3 5 5M4 20l4-1L21 6a2.1 2.1 0 0 0-3-3L5 16l-1 4Z"/>',
   trash: '<path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/>',
+  undo: '<path d="m9 4-6 6 6 6M3 10h12a6 6 0 0 1 0 12h-2"/>',
   close: '<path d="m6 6 12 12M6 18 18 6"/>',
   arrow: '<path d="M4 12h16m-6-6 6 6-6 6"/>',
   copy: '<rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/>',
@@ -294,7 +301,7 @@ let machineDrag = null;
 let suppressMachineClick = false;
 /** @type {Record<string, string>} */
 const pages = {
-  overview: "Overview",
+  overview: "Fleet overview",
   machines: "Machines",
   invitations: "Invitations",
   keys: "Access keys",
@@ -307,8 +314,10 @@ const pages = {
 };
 const lightScheme = matchMedia("(prefers-color-scheme: light)");
 let themeChoice = "system";
+let sidebarCollapsed = false;
 try {
   themeChoice = localStorage.getItem("control-theme") || "system";
+  sidebarCollapsed = localStorage.getItem("control-sidebar-collapsed") === "true";
 } catch {
   /* Storage is optional. */
 }
@@ -343,67 +352,48 @@ document.addEventListener("keydown", (event) => {
 document.addEventListener("pointerdown", () => {
   delete document.documentElement.dataset.keyboard;
 });
-// The menu opens below its button; popovers otherwise center in the viewport.
-$("#account-menu").addEventListener("beforetoggle", (event) => {
-  if (event.newState !== "open") return;
-  const box = $("#account-button").getBoundingClientRect();
-  $("#account-menu").style.top = box.bottom + 6 + "px";
-  $("#account-menu").style.right =
-    document.documentElement.clientWidth - box.right + "px";
-});
-
-$("#nav-more-menu").addEventListener("beforetoggle", (event) => {
-  if (event.newState !== "open") return;
-  const box = $("#nav-more").getBoundingClientRect();
-  $("#nav-more-menu").style.top = box.bottom + 6 + "px";
-  $("#nav-more-menu").style.left = Math.max(12, box.left - 8) + "px";
-});
-// Links that do not fit move, from the end, into the "More" menu.
+// Use the same links and notification trigger in the sidebar and phone header.
+const narrowScreen = matchMedia("(max-width: 960px)");
 /** @returns {void} */
-function fitNav() {
-  const nav = $("nav"),
-    more = $("#nav-more"),
-    operator = $("#operator-nav");
-  const links = [.../** @type {NodeListOf<HTMLAnchorElement>} */ (nav.querySelectorAll("a[data-page]"))].filter(
-    (a) => !operator.hidden || !operator.contains(a),
-  );
-  links.forEach((a) => a.classList.remove("nav-hidden"));
-  operator.classList.remove("nav-hidden");
-  more.hidden = true;
-  /** @type {HTMLAnchorElement[]} */
-  const overflowed = [];
-  if (nav.scrollWidth > nav.clientWidth) {
-    more.hidden = false;
-    while (
-      nav.scrollWidth > nav.clientWidth &&
-      overflowed.length < links.length
-    ) {
-      const link = links[links.length - 1 - overflowed.length];
-      link.classList.add("nav-hidden");
-      overflowed.unshift(link);
-    }
-    // Drop the operator divider once all of its links have moved.
-    operator.classList.toggle(
-      "nav-hidden",
-      [...operator.querySelectorAll("a")].every((a) => overflowed.includes(a)),
-    );
-  }
-  $("#nav-more-menu").innerHTML = overflowed
-    .map((a) => {
-      const label = [...a.childNodes]
-        .filter((node) => node.nodeType === Node.TEXT_NODE)
-        .map((node) => node.textContent)
-        .join("")
-        .trim();
-      return `<a href="${a.getAttribute("href")}" data-page="${a.dataset.page}" class="menu-item${a.dataset.page === state.page ? " active" : ""}">${a.querySelector("[data-icon]")?.innerHTML || ""}${esc(label)}</a>`;
-    })
-    .join("");
-  more.classList.toggle(
-    "active",
-    overflowed.some((a) => a.dataset.page === state.page),
+function layoutNavigation() {
+  const mobile = narrowScreen.matches;
+  applySidebar(!mobile && sidebarCollapsed);
+  $("#navigation").popover = mobile ? "auto" : null;
+  $(mobile ? "#account-button" : ".heading-actions [data-action=add]").before(
+    $("[data-action=refresh]"), $("#bell"),
   );
 }
-new ResizeObserver(fitNav).observe($(".topbar"));
+layoutNavigation();
+narrowScreen.addEventListener("change", layoutNavigation);
+/** @param {boolean} collapsed @returns {void} */
+function applySidebar(collapsed) {
+  $("#app").classList.toggle("collapsed", collapsed);
+  $("#collapse-nav").setAttribute("aria-expanded", String(!collapsed));
+  $("#collapse-nav").setAttribute("aria-label", collapsed ? "Expand sidebar" : "Collapse sidebar");
+  for (const link of document.querySelectorAll("#navigation a")) {
+    if (collapsed) link.setAttribute("title", pages[link.getAttribute("data-page") || ""]);
+    else link.removeAttribute("title");
+  }
+}
+$("#collapse-nav").addEventListener("click", () => {
+  sidebarCollapsed = !sidebarCollapsed;
+  applySidebar(sidebarCollapsed);
+  try {
+    localStorage.setItem("control-sidebar-collapsed", String(sidebarCollapsed));
+  } catch {
+    /* Storage is optional. */
+  }
+});
+$("#login-host").textContent = location.host;
+/** @param {boolean} visible @returns {void} */
+function revealPassword(visible) {
+  $("#login-password").setAttribute("type", visible ? "text" : "password");
+  $("#show-password").setAttribute("aria-label", visible ? "Hide password" : "Show password");
+  $("#show-password").innerHTML = icon(visible ? "hidden" : "eye");
+}
+$("#show-password").addEventListener("click", () => {
+  revealPassword($("#login-password").getAttribute("type") === "password");
+});
 
 /**
  * @template {keyof GetAPI} P
@@ -525,6 +515,7 @@ function showLogin() {
   drawMesh();
   history.replaceState(null, "", "/login");
   $("input[name=password]", $("#login-form")).value = "";
+  revealPassword(false);
   $("#login-form input[name=username]").focus();
 }
 
@@ -540,13 +531,14 @@ function showApp(session) {
   $("#menu-name").textContent = session.username;
   $("#menu-role").textContent =
     session.role === "superuser" ? "Gateway operator" : "Fleet owner";
+  $("#profile-role").textContent = $("#menu-role").textContent;
+  $("#gateway-host").textContent = location.host;
   $("#avatar").textContent = session.username
     .replace("@", "")
     .slice(0, 1)
     .toUpperCase();
   $("#operator-nav").hidden = session.role !== "superuser";
   startNotices();
-  fitNav();
   history.replaceState(null, "", "/console" + (location.hash || "#overview"));
   navigate();
 }
@@ -690,6 +682,12 @@ function drawMesh() {
     separation = Math.min(width, height) * 0.38;
   /** @type {Point[]} */
   const hubs = [];
+  // Leave a clear cell for each device on either side of the form.
+  const showDevices = left > 194 && height > 520;
+  if (showDevices) {
+    hubs.push([left * 0.38, height * 0.36], [left * 0.68, height * 0.71],
+      [width - left * 0.56, height * 0.73], [width - left * 0.55, height * 0.30]);
+  }
   for (let attempt = 0; attempt < 400 && hubs.length < 4; attempt++) {
     const hub = /** @type {Point} */ ([
       width * (0.06 + Math.random() * 0.88),
@@ -712,8 +710,8 @@ function drawMesh() {
         Math.exp(-((x - hx) ** 2 + (y - hy) ** 2) / (2 * sigma * sigma)),
       ),
     );
-  const near = diagonal * 0.032,
-    far = diagonal * 0.13,
+  const near = diagonal * 0.072,
+    far = diagonal * 0.108,
     spacing = /** @param {Point} point */ (point) => far - (far - near) * influence(point);
   // Nodes may sit just outside the layer so links run off every edge.
   const margin = far,
@@ -833,8 +831,16 @@ function drawMesh() {
   points.forEach(([x, y], index) => {
     const position = { cx: x.toFixed(1), cy: y.toFixed(1) };
     if (index < hubs.length) {
-      nodes.push(svgElement("circle", { ...position, r: 22, class: "halo" }));
-      nodes.push(svgElement("circle", { ...position, r: 7, class: "hub" }));
+      if (showDevices) {
+        const device = svgElement("g", { class: "device", transform: `translate(${x} ${y})` });
+        const shape = ["gateway", "laptop", "gateway", "machine"][index];
+        device.innerHTML = `<circle r="44" class="halo"/><circle r="31" class="hub"/>
+          <rect x="-21" y="-21" width="42" height="42" rx="12"/>
+          <g transform="translate(-10 -10) scale(.833)" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${icons[shape]}</g>`;
+        nodes.push(device);
+        return;
+      }
+      nodes.push(svgElement("circle", { ...position, r: 6, class: "busy" }));
     }
     const timings = targets.get(index);
     if (timings) {
@@ -907,6 +913,13 @@ function bytes(value) {
     i++;
   }
   return (i ? n.toFixed(n < 10 ? 1 : 0) : n) + " " + units[i];
+}
+/** @param {number | undefined} used @param {number | undefined} total @returns {string} */
+function capacity(used, total) {
+  if (used == null || !total) return "Unknown";
+  const [value, unit] = bytes(used).split(" ");
+  const limit = bytes(total);
+  return `${limit.endsWith(" " + unit) ? value : bytes(used)} / ${limit}`;
 }
 /** @param {number | null | undefined} used @param {number | null | undefined} total @returns {number | null} */
 function percent(used, total) {
@@ -1156,6 +1169,7 @@ function table(headers, rows, className = "") {
 /** @type {[string, string, string?][]} */
 const machineColumns = [
   ["Machine", "name"],
+  ["Actions", "actions"],
   ["Status", "status"],
   ["Connections", "peers"],
   ["CPU", "cpu", "cpu"],
@@ -1169,6 +1183,7 @@ function machineTable(rows, showGPUs) {
     tracks = columns.map(([, key]) => `<col class="${key}-track">`).join(""),
     head = columns
     .map(([label, key, resourceIcon]) => {
+      if (key === "actions") return `<th scope="col"><span class="sr-only">${label}</span></th>`;
       const selected = state.sort === key;
       return `<th scope="col" aria-sort="${selected ? (state.descending ? "descending" : "ascending") : "none"}"><button class="sort-button${selected ? " sorted" : ""}" data-action="sort" data-sort="${key}">${resourceIcon ? icon(resourceIcon) : ""}${label}<span aria-hidden="true">${selected ? (state.descending ? "↓" : "↑") : "↕"}</span></button></th>`;
     })
@@ -1527,7 +1542,20 @@ function machineRows(nodes, showGPUs) {
     const platformIcon =
       (/** @type {Record<string, string>} */ ({ darwin: "laptop", windows: "windows", linux: "gateway" }))[n.os] ||
       "machine";
-    return `<tr data-id="${esc(n.id)}" data-order-key="${esc(machineOrderKey(n))}"><td class="name-column"><div class="machine-cell"><button type="button" class="os-icon machine-drag-handle" data-action="drag-machine" data-order-key="${esc(machineOrderKey(n))}" aria-label="Reorder ${esc(n.name)}" aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" title="Drag to reorder. Keyboard: Alt+Up or Alt+Down.">${icon(platformIcon)}</button><div class="machine-text"><div class="machine-title"><button class="machine-name" data-action="details" data-id="${esc(n.id)}" title="${esc(n.targetName || n.name)}">${esc(n.name)}</button>${contextChips(n)}${proxyChips(n)}</div><small>${esc(osName(n.os))} · ${esc(n.system?.arch || n.software?.arch || "Unknown")}<span class="machine-version" title="${esc(version)}"> · ${esc(version)}</span></small></div><button class="icon-button machine-menu-button" data-action="machine-menu" data-id="${esc(n.id)}" aria-label="Actions for ${esc(n.name)}" aria-haspopup="menu" aria-controls="machine-menu" aria-expanded="false">${icon("more")}</button></div></td><td class="status-column">${badge(machineState(n))}${detail ? `<small>${esc(detail)}</small>` : ""}</td><td class="resource-column connection-column" data-label="Connections">${connectionCell(metrics)}</td><td class="resource-column cpu-column" data-label="CPU">${meter(sys?.cpuUsagePercent, "CPU utilization")}${metrics.system?.logicalCPUs ? `<small>${plural(metrics.system.logicalCPUs, "core")}</small>` : ""}</td>${gpuColumn}<td class="resource-column memory-column" data-label="Memory">${meter(memory, "Memory utilization")}${memory == null ? "" : `<small>${bytes(sys.memoryUsedBytes)} of ${bytes(sys.memoryTotalBytes)}</small>`}</td><td class="resource-column disk-column" data-label="Disk">${meter(diskPercent, "Disk utilization")}${diskPercent == null ? "" : `<small>${bytes(disk.usedBytes)} of ${bytes(disk.totalBytes)}</small>`}</td></tr>`;
+    return `<tr data-id="${esc(n.id)}" data-order-key="${esc(machineOrderKey(n))}">
+      <td class="name-column"><div class="machine-cell">
+        <button type="button" class="os-icon machine-drag-handle" data-action="drag-machine" data-order-key="${esc(machineOrderKey(n))}" aria-label="Reorder ${esc(n.name)}" aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" title="Drag to reorder. Keyboard: Alt+Up or Alt+Down.">${icon(platformIcon)}</button>
+        <div class="machine-text"><div class="machine-title"><button class="machine-name" data-action="details" data-id="${esc(n.id)}" title="${esc(n.targetName || n.name)}">${esc(n.name)}</button>${contextChips(n)}${proxyChips(n)}</div>
+          <small>${esc(osName(n.os))} · ${esc(n.system?.arch || n.software?.arch || "Unknown")}<span class="machine-version" title="${esc(version)}"> · ${esc(version)}</span></small>
+        </div></div></td>
+      <td class="machine-actions"><button class="icon-button machine-menu-button" data-action="machine-menu" data-id="${esc(n.id)}" aria-label="Actions for ${esc(n.name)}" aria-haspopup="menu" aria-controls="machine-menu" aria-expanded="false">${icon("more")}</button></td>
+      <td class="status-column">${badge(machineState(n))}${detail ? `<small>${esc(detail)}</small>` : ""}</td>
+      <td class="resource-column connection-column" data-label="Connections">${connectionCell(metrics)}</td>
+      <td class="resource-column cpu-column" data-label="CPU">${meter(sys?.cpuUsagePercent, "CPU utilization")}${metrics.system?.logicalCPUs ? `<small>${plural(metrics.system.logicalCPUs, "core")}</small>` : ""}</td>
+      ${gpuColumn}
+      <td class="resource-column memory-column" data-label="Memory">${meter(memory, "Memory utilization")}${memory == null ? "" : `<small>${capacity(sys.memoryUsedBytes, sys.memoryTotalBytes)}</small>`}</td>
+      <td class="resource-column disk-column" data-label="Disk">${meter(diskPercent, "Disk utilization")}${diskPercent == null ? "" : `<small>${capacity(disk.usedBytes, disk.totalBytes)}</small>`}</td>
+    </tr>`;
   });
 }
 /** @param {Machine[]} nodes @returns {MachineGroup[]} */
@@ -1610,10 +1638,15 @@ function inState(n, filter) {
 }
 /** @param {Machine[]} nodes @returns {string} */
 function stateFilter(nodes) {
-  return `<div class="state-filter" role="group" aria-label="Filter machines by state">${stateFilters
-    .map(([key, label]) => {
-      const count = nodes.filter((n) => inState(n, key)).length;
-      if (key === "updating" && !count && state.filter !== key) return "";
+  const filters = stateFilters.map(([key, label]) => ({
+    key, label, count: nodes.filter((n) => inState(n, key)).length,
+  })).filter(({key, count}) => key !== "updating" || count || state.filter === key);
+  const options = filters.map(({key, label, count}) =>
+    `<option value="${key}"${state.filter === key ? " selected" : ""}>${label} ${count}</option>`,
+  ).join("");
+  return `<select id="machine-state" aria-label="Filter machines by state">${options}</select>
+    <div class="state-filter" role="group" aria-label="Filter machines by state">${filters
+    .map(({key, label, count}) => {
       return `<button data-action="filter-state" data-filter="${key}" aria-pressed="${state.filter === key}"${count || key === "all" ? "" : ' class="empty-state"'}>${label}<span>${count}</span></button>`;
     })
     .join("")}</div>`;
@@ -1643,7 +1676,7 @@ function machinePanel(overview) {
       );
   if (overview)
     return panel(
-      "Machines",
+      `Machines <span class="machine-count">${rows.length}</span>`,
       body,
       all.length
         ? `<a href="#machines" data-action="filter-machines" data-filter="all">${all.length > rows.length ? "View all " + all.length : "All machines"}${icon("arrow")}</a>`
@@ -1654,7 +1687,7 @@ function machinePanel(overview) {
     : nodes.length === all.length
       ? plural(all.length, "machine")
       : `${nodes.length} of ${all.length}`;
-  return `<section class="panel"><div class="table-tools"><label class="search">${icon("search")}<input id="machine-search" type="search" aria-label="Search machines" placeholder="Search names, platforms, or labels" value="${esc(state.search)}"></label>${stateFilter(all)}<span class="result-count">${count}</span></div>${body}</section>`;
+  return `<section class="panel"><div class="table-tools"><label class="search">${icon("search")}<input id="machine-search" type="search" aria-label="Search machines" placeholder="Search machines" title="Search names, platforms, or labels" value="${esc(state.search)}"></label>${stateFilter(all)}</div>${body}<div class="result-count">${count}</div></section>`;
 }
 /** @returns {string} */
 function gatewayPanel() {
@@ -1666,14 +1699,20 @@ function gatewayPanel() {
   const sampleStale =
     sampled !== "Unknown" && Date.now() - Date.parse(sys.sampledAt || "") > 60000;
   const facts = [
-    g?.software?.version && "Version " + esc(g.software.version),
+    g?.software?.version && esc(g.software.version),
     uptime !== "Unknown" && "Up " + esc(uptime),
     sampleStale && `<span class="warn-text">Sampled ${esc(sampled)} ago</span>`,
   ].filter(Boolean);
   /** @param {string} name @param {string} resourceIcon @param {number | null | undefined} value @param {string} text @returns {string} */
   const metric = (name, resourceIcon, value, text) =>
     `<div class="gateway-metric"><div class="metric-heading"><span class="resource-label">${icon(resourceIcon)}${esc(name)}</span><strong>${esc(text)}</strong></div>${value == null ? '<div class="metric-empty" aria-hidden="true"></div>' : meter(value, name)}</div>`;
-  return `<section class="gateway-card" aria-label="Gateway health"><div class="gateway-identity"><span class="gateway-icon">${icon("gateway")}</span><div><span class="gateway-label">Gateway</span><strong>${esc(g.url || location.host)}</strong>${facts.length ? `<small>${facts.join(" · ")}</small>` : ""}</div></div><div class="gateway-metrics" title="${sampled === "Unknown" ? "Sample time unknown" : "Sampled " + esc(sampled) + " ago"}">${metric("CPU", "cpu", sys.cpuUsagePercent, sys.cpuUsagePercent == null ? "Unknown" : Math.round(sys.cpuUsagePercent) + "%")}${metric("Memory", "memory", percent(sys.memoryUsedBytes, sys.memoryTotalBytes), sys.memoryTotalBytes ? bytes(sys.memoryUsedBytes) + " of " + bytes(sys.memoryTotalBytes) : "Unknown")}${metric("State disk", "disk", percent(disk?.usedBytes, disk?.totalBytes), disk?.totalBytes ? bytes(disk.usedBytes) + " of " + bytes(disk.totalBytes) : "Unknown")}</div></section>`;
+  return `<section class="gateway-card" aria-label="Gateway health">
+    <div class="gateway-identity" title="${esc(g.url || location.host)}">${icon("gateway")}<strong>Gateway</strong><small>${facts.join(" · ")}</small></div>
+    <div class="gateway-metrics" title="${sampled === "Unknown" ? "Sample time unknown" : "Sampled " + esc(sampled) + " ago"}">
+      ${metric("CPU", "cpu", sys.cpuUsagePercent, sys.cpuUsagePercent == null ? "Unknown" : Math.round(sys.cpuUsagePercent) + "%")}
+      ${metric("Memory", "memory", percent(sys.memoryUsedBytes, sys.memoryTotalBytes), capacity(sys.memoryUsedBytes, sys.memoryTotalBytes))}
+      ${metric("State disk", "disk", percent(disk?.usedBytes, disk?.totalBytes), capacity(disk?.usedBytes, disk?.totalBytes))}
+    </div></section>`;
 }
 /** @returns {string} */
 function renderOverview() {
@@ -1685,11 +1724,30 @@ function renderOverview() {
     reported = raw.filter(
       (n) => n.online && ["summary", "ready"].includes(n.status),
     );
-  const work = reported.reduce((sum, n) => sum + n.activeCount, 0);
-  /** @param {string} label @param {number} value @param {string} filter @param {string} tone @returns {string} */
-  const stat = (label, value, filter, tone) =>
-    `<a class="stat ${tone}" href="#machines" data-action="filter-machines" data-filter="${filter}"><span class="stat-label">${tone ? '<span class="status-dot"></span>' : ""}${label}</span><span class="stat-value">${value}</span></a>`;
-  return `${gatewayPanel()}<div class="fleet-summary${updating ? " with-updates" : ""}">${stat("Online", online, "online", online ? "good" : "")}${stat("Offline", offline, "offline", offline ? "bad" : "")}${updating ? stat("Updating", updating, "updating", "warn") : ""}${stat("Active work", work, "busy", work ? "warn" : "")}</div>${machinePanel(true)}`;
+  const work = reported.reduce((sum, n) => sum + n.activeCount, 0),
+    active = groupedMachines(reported.filter((n) => n.activeCount > 0)).length;
+  // A connected host can also be updating. Only offline hosts count as outages.
+  const restarting = nodes.length - online - offline;
+  return `<div class="overview-summary">
+    <section class="fleet-summary" aria-label="Fleet status">
+      <div class="availability">
+        <div class="availability-links">
+          <a class="stat online" href="#machines" data-action="filter-machines" data-filter="online"><span class="stat-value">${online}</span> of ${nodes.length}<span class="sr-only"> machines</span> online</a>
+          <a class="stat${offline ? " bad" : ""}" href="#machines" data-action="filter-machines" data-filter="offline"><span class="stat-value">${offline}</span> offline</a>
+        </div>
+        <div class="availability-bar" aria-hidden="true">
+          ${online ? `<svg width="${percent(online, nodes.length)}%" class="online"></svg>` : ""}
+          ${restarting ? `<svg width="${percent(restarting, nodes.length)}%" class="restarting"></svg>` : ""}
+          ${offline ? `<svg width="${percent(offline, nodes.length)}%" class="offline"></svg>` : ""}
+        </div>
+        ${updating ? `<a class="stat warn-text" href="#machines" data-action="filter-machines" data-filter="updating"><span class="stat-value">${updating}</span> updating</a>` : ""}
+      </div>
+      <a class="stat workload" href="#machines" data-action="filter-machines" data-filter="busy">
+        ${icon("activity")}<span>${work} active ${work === 1 ? "operation" : "operations"}<small>Across ${plural(active, "machine")}</small></span>
+      </a>
+    </section>
+    ${gatewayPanel()}
+  </div>${machinePanel(true)}`;
 }
 // Clear history without deleting credentials or incomplete Hybrid retirement state.
 /** @param {Invitation[]} items @returns {Invitation[]} */
@@ -2390,6 +2448,10 @@ function render() {
       // Replacing an input can lose keystrokes, selection, or an open dropdown.
       const template = document.createElement("template");
       template.innerHTML = machinePanel(false);
+      const filter = $("#machine-state", content),
+        next = $("#machine-state", template.content);
+      // Moving individual options out of a single-select changes its selection.
+      if (filter.innerHTML !== next.innerHTML) filter.innerHTML = next.innerHTML;
       for (const selector of [
         ".table-wrap, .empty",
         ".result-count",
@@ -2449,12 +2511,27 @@ function clock(value) {
 /** @param {string} message @returns {void} */
 function banner(message) {
   state.stale = !!message;
+  updateFreshness();
   $("#stale-banner").hidden = !message;
   $("#stale-banner").textContent =
     message && state.updatedAt
       ? message + " Last update " + clock(state.updatedAt) + "."
       : message;
 }
+/** @returns {void} */
+function updateFreshness() {
+  const indicator = $("#freshness"),
+    time = age(state.updatedAt);
+  indicator.hidden = time === "Unknown" || state.page === "account";
+  if (indicator.hidden || !state.updatedAt) return;
+  const elapsed = Date.now() - Date.parse(state.updatedAt);
+  indicator.title = `Updated ${time} ago`;
+  indicator.textContent = elapsed < 10000 ? "" : indicator.title;
+  indicator.classList.toggle("delayed", elapsed > 30000);
+}
+setInterval(() => {
+  if (state.session && !document.hidden) updateFreshness();
+}, 1000);
 /** @param {boolean} [manual] @returns {Promise<void>} */
 async function refresh(manual = false) {
   // Hidden tabs pause polling unless desktop notifications are on, but the
@@ -2466,7 +2543,7 @@ async function refresh(manual = false) {
   const page = state.page,
     session = state.session,
     generation = auditGeneration,
-    button = $(".heading-actions [data-action=refresh]");
+    button = $("[data-action=refresh]");
   if (manual) button.classList.add("spinning");
   try {
     const snapshot = await api("status");
@@ -2475,6 +2552,8 @@ async function refresh(manual = false) {
     syncNotices(manual);
     updateInstallationProxies();
     $("#nav-count").textContent = String(groupedMachines(snapshot.nodes).length);
+    $("#gateway-host").textContent = snapshot.gateway?.url || location.host;
+    $("#gateway-host").title = $("#gateway-host").textContent;
     /** @type {Auxiliary | null} */
     let auxiliary = null;
     switch (page) {
@@ -2543,7 +2622,7 @@ function navigate() {
   const title = pages[page];
   $("#page-title").textContent = title;
   // Refresh never re-renders the password form, so it has nothing to update there.
-  $(".heading-actions [data-action=refresh]").hidden = page === "account";
+  $("[data-action=refresh]").hidden = page === "account";
   // Invitations carries its own Add machine button in the panel heading.
   $(".heading-actions [data-action=add]").hidden = ![
     "overview",
@@ -2555,7 +2634,6 @@ function navigate() {
     if (a.dataset.page === page) a.setAttribute("aria-current", "page");
     else a.removeAttribute("aria-current");
   });
-  fitNav();
   $(".content-scroll").scrollTop = 0;
   render();
   // A previous page's request cannot prevent the new page fetching its data.
@@ -2685,11 +2763,23 @@ $("#machine-menu").addEventListener("beforetoggle", (event) => {
     .querySelectorAll('[aria-controls="machine-menu"][aria-expanded="true"]')
     .forEach((button) => button.setAttribute("aria-expanded", "false"));
 });
+// Backdrop events target the dialog itself, as do clicks on its inner padding.
+/** @param {MouseEvent} event @returns {boolean} */
+function onBackdrop(event) {
+  if (event.target !== $("#dialog")) return false;
+  const box = $("#dialog").getBoundingClientRect();
+  return event.clientX < box.left || event.clientX >= box.right ||
+    event.clientY < box.top || event.clientY >= box.bottom;
+}
+let backdropPress = false;
 // Native light-dismiss can close a context menu on its opening right-button
 // release. Use a manual popover and dismiss only on a new primary press outside.
 document.addEventListener(
   "pointerdown",
   (event) => {
+    // The first press outside a nested menu dismisses just that menu.
+    backdropPress = event.button === 0 && !event.ctrlKey && onBackdrop(event) &&
+      !find("#dialog :popover-open");
     if (
       event.button !== 0 ||
       event.ctrlKey ||
@@ -2772,6 +2862,10 @@ document.addEventListener("input", (event) => {
   $("#machine-search").setSelectionRange(start, start);
 });
 document.addEventListener("change", (event) => {
+  if (event.target instanceof HTMLSelectElement && event.target.id === "machine-state") {
+    state.filter = event.target.value;
+    render();
+  }
   if (event.target instanceof HTMLSelectElement && event.target.id === "audit-category") {
     state.auditCategory = event.target.value;
     auditGeneration++;
@@ -2790,6 +2884,8 @@ let selectCount = 0;
 /** @param {ParentNode} root @returns {void} */
 function enhanceSelects(root) {
   /** @type {NodeListOf<EnhancedSelect>} */ (root.querySelectorAll("select")).forEach((select) => {
+    // The narrow Machines layout uses the phone's own picker.
+    if (select.id === "machine-state") return;
     if (select.syncListbox) {
       select.syncListbox();
       return;
@@ -2954,6 +3050,30 @@ function toast(message, action) {
 }
 /** @type {HTMLFormElement | null} */
 let pendingIssuance = null;
+// Compare to native defaults at dismissal time. Reverting an edit makes the
+// form clean again, without keeping a second copy of entered credentials.
+/** @returns {boolean} */
+function dialogHasEdits() {
+  if (find("#label-rows [data-label-change]")) return true;
+  for (const field of $("#dialog-body").querySelectorAll("input, textarea, select")) {
+    if (field instanceof HTMLSelectElement) {
+      const initial = [...field.options].find((option) => option.defaultSelected) || field.options[0];
+      if (field.selectedIndex !== (initial?.index ?? -1)) return true;
+    } else if (field instanceof HTMLInputElement && ["checkbox", "radio"].includes(field.type)) {
+      if (field.checked !== field.defaultChecked) return true;
+    } else if (field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement) {
+      if (field.validity.badInput || field.value !== field.defaultValue) return true;
+    }
+  }
+  return false;
+}
+$("#dialog").addEventListener("click", (event) => {
+  // A drag that starts in the panel and ends outside must not dismiss it.
+  if (!backdropPress || !onBackdrop(event)) return;
+  backdropPress = false;
+  if (find('#dialog-body :is([aria-busy="true"], [data-save-entry]:disabled, #secret-value)') || dialogHasEdits()) return;
+  closeDialog();
+});
 /** @param {boolean} [force] @returns {void} */
 function closeDialog(force = false) {
   if (!force && pendingIssuance?.isConnected) return;
@@ -2971,6 +3091,7 @@ $("#dialog").addEventListener("cancel", (event) => {
 });
 /** @param {string} title @param {string} html @param {string} [className] @returns {void} */
 function dialog(title, html, className = "") {
+  backdropPress = false;
   closeRowMenu();
   // Any other dialog replaces the drawer; machineDetails sets this again.
   state.details = null;
@@ -3001,6 +3122,7 @@ function formDialog(title, html, handler, label = "Save", danger = false, classN
     if (button.disabled) return;
     const fields = formFields(form);
     button.disabled = true;
+    form.setAttribute("aria-busy", "true");
     if (issuance) {
       pendingIssuance = form;
       $("button[data-action=close]", form).disabled = true;
@@ -3035,6 +3157,7 @@ function formDialog(title, html, handler, label = "Save", danger = false, classN
       if (pendingIssuance === form) pendingIssuance = null;
       if (issuance) $("button[data-action=close]", form).disabled = false;
       button.disabled = false;
+      form.removeAttribute("aria-busy");
     }
   });
 }
@@ -3664,36 +3787,41 @@ function labelChips(n) {
       (key) =>
         `<span class="label-chip removed" title="Removed by the fleet owner"><s>${esc(key)}${Object.hasOwn(reported, key) ? "=" + esc(reported[key]) : ""}</s><span class="label-origin">removed</span></span>`,
     );
-  // The same block container holds "None", so Edit labels sits below the
-  // value in both cases instead of beside the empty-state text.
   return `<span class="labels">${chips.length || removed.length ? chips.join("") + removed.join("") : "None"}</span>`;
 }
 const labelKeyPattern = /^[A-Za-z0-9]([A-Za-z0-9._-]{0,61}[A-Za-z0-9])?$/,
   labelValuePattern = /^[A-Za-z0-9._:/@+-]{1,128}$/;
-/** @param {string} text @returns {string[]} */
-const labelLines = (text) => text.split("\n").map((line) => line.trim()).filter(Boolean);
-// The gateway applies a patch, so send only differences from what was shown.
-/** @param {Machine} node @param {string} setText @param {string} removeText @returns {LabelPatch | null} */
-function labelPatch(node, setText, removeText) {
+// Preserve untouched overrides and send only differences from the opening snapshot.
+/** @param {Machine} node @param {HTMLElement} rows @returns {LabelPatch | null} */
+function labelPatch(node, rows) {
   const owner = node.ownerLabels || {},
-    removed = node.removedLabels || [];
-  /** @type {Map<string, string>} */
-  const set = new Map();
-  for (const line of labelLines(setText)) {
-    const at = line.indexOf("="),
-      key = at < 0 ? "" : line.slice(0, at).trim(),
-      value = at < 0 ? "" : line.slice(at + 1).trim();
-    if (!labelKeyPattern.test(key) || !labelValuePattern.test(value))
-      throw new Error(`"${line}" must be KEY=VALUE. Keys use letters, digits, dots, hyphens or underscores; values may also use : / @ +.`);
-    if (set.has(key)) throw new Error(key + " is listed more than once.");
-    set.set(key, value);
-  }
+    removed = node.removedLabels || [],
+    reported = reportedLabels(node),
+    set = new Map(Object.entries(owner)),
+    hide = new Set(removed);
   /** @type {Set<string>} */
-  const hide = new Set();
-  for (const key of labelLines(removeText)) {
-    if (!labelKeyPattern.test(key)) throw new Error(`"${key}" is not a valid label key.`);
-    if (set.has(key)) throw new Error(key + " cannot be both set and removed.");
-    hide.add(key);
+  const seen = new Set();
+  for (const row of rows.children) {
+    const keyField = $("input[data-key]", row),
+      valueField = $("input[data-value]", row),
+      key = keyField.value.trim(),
+      value = valueField.value.trim();
+    if (!keyField.readOnly && !key && !value) continue;
+    if (seen.has(key)) throw new Error(key + " is listed more than once.");
+    seen.add(key);
+    if (keyField.readOnly && !row.hasAttribute("data-label-change") && valueField.value === valueField.defaultValue) continue;
+    if (!labelKeyPattern.test(key))
+      throw new Error("Use 1–63 letters, digits, dots, hyphens or underscores for the key. Start and end with a letter or digit.");
+    set.delete(key);
+    hide.delete(key);
+    if (row.classList.contains("is-removed")) {
+      // Owner-only labels disappear on reset. Node labels need a persistent removal.
+      if (Object.hasOwn(reported, key) || removed.includes(key)) hide.add(key);
+      continue;
+    }
+    if (Object.hasOwn(reported, key) ? valueField.value === reported[key] : removed.includes(key) && !value) continue;
+    if (!labelValuePattern.test(value)) throw new Error(`Enter a value for ${key} using 1–128 letters, digits or . _ : / @ + -`);
+    set.set(key, value);
   }
   if (set.size + hide.size > 32) throw new Error("A machine may have at most 32 owner label entries, including removals.");
   /** @type {Record<string, string>} */
@@ -3708,15 +3836,36 @@ function labelPatch(node, setText, removeText) {
   if (reset.length) patch.reset = reset;
   return patch.set || patch.remove || patch.reset ? patch : null;
 }
+/** @param {string} [key] @param {string} [value] @param {boolean} [removed] @param {string} [original] @returns {string} */
+function labelRow(key = "", value = "", removed = false, original) {
+  const locked = key && !labelKeyPattern.test(key),
+    action = removed ? "Restore" : "Remove";
+  return `<div class="label-row${removed ? " is-removed" : ""}">
+    <input data-key aria-label="Label key" placeholder="Key" value="${esc(key)}" ${key ? "readonly" : ""} spellcheck="false" autocomplete="off" autocapitalize="off">
+    <input data-value aria-label="${key ? `Value for ${esc(key)}` : "Label value"}" placeholder="${removed && !value ? "Hidden" : "Value"}" value="${esc(value)}" ${removed || locked ? "disabled" : ""} spellcheck="false" autocomplete="off" autocapitalize="off">
+    ${locked ? `<span title="Edit this key in the node configuration">${icon("lock")}</span>` :
+      `<button type="button" class="icon-button" data-toggle-label title="${action} label" aria-label="${action} ${key ? esc(key) : "new label"}">${icon(removed ? "undo" : "trash")}</button>`}
+    ${original !== undefined ? `<button type="button" class="text-button" data-reset-label>Use node value: ${esc(original)}</button>` : ""}
+  </div>`;
+}
 /** @param {Machine} node @returns {void} */
 function editLabels(node) {
-  const reported = Object.entries(reportedLabels(node)),
-    owner = Object.entries(node.ownerLabels || {});
+  const reported = reportedLabels(node),
+    owner = node.ownerLabels || {},
+    removed = new Set(node.removedLabels || []),
+    labels = { ...reported, ...node.labels, ...owner },
+    keys = new Set([...Object.keys(labels), ...removed]);
   formDialog(
     "Labels for " + node.name,
-    `<p>Owner labels are stored on the gateway and apply at once to discovery and selection, including workflow fan-out. They grant no access. The node's own configuration is not changed.</p><p class="field-help">Reported by the node: ${reported.length ? `<span class="mono">${esc(reported.map(([key, value]) => key + "=" + value).join(", "))}</span>` : "none"}</p><label for="owner-labels">Owner labels</label><textarea id="owner-labels" name="set" rows="4" spellcheck="false" autocomplete="off" autocapitalize="off" aria-describedby="owner-labels-help">${esc(owner.map(([key, value]) => key + "=" + value).join("\n"))}</textarea><p id="owner-labels-help" class="field-help">One KEY=VALUE per line. An owner value replaces the node's value for the same key.</p><label for="removed-labels">Removed labels</label><textarea id="removed-labels" name="remove" rows="2" spellcheck="false" autocomplete="off" autocapitalize="off" aria-describedby="removed-labels-help">${esc((node.removedLabels || []).join("\n"))}</textarea><p id="removed-labels-help" class="field-help">One key per line. Hides a node-reported label until you delete the line.</p>`,
-    async (fields, current) => {
-      const patch = labelPatch(node, fields.set || "", fields.remove || "");
+    `<p>Saving changes which machines match your fleet filters.</p>
+    <div class="label-columns" aria-hidden="true"><span>Key</span><span>Value</span></div>
+    <div id="label-rows">${keys.size ? [...keys].map((key) => labelRow(key,
+      Object.hasOwn(labels, key) ? labels[key] : "", removed.has(key),
+      Object.hasOwn(owner, key) && Object.hasOwn(reported, key) ? reported[key] : undefined,
+    )).join("") : labelRow()}</div>
+    <button type="button" class="text-button" id="add-label">${icon("plus")}Add label</button>`,
+    async (_, current) => {
+      const patch = labelPatch(node, rows);
       if (!patch) return;
       await api(`fleet/nodes/${encodeURIComponent(node.id)}`, "PATCH", { labels: patch });
       if (!current()) return;
@@ -3724,6 +3873,48 @@ function editLabels(node) {
     },
     "Save labels",
   );
+  const rows = $("#label-rows"),
+    add = $("#add-label");
+  add.addEventListener("click", () => {
+    rows.insertAdjacentHTML("beforeend", labelRow());
+    $(".label-row:last-child input[data-key]", rows).focus();
+  });
+  rows.addEventListener("click", (event) => {
+    const button = event.target instanceof Element && event.target.closest("button");
+    if (!button) return;
+    const row = button.closest(".label-row");
+    if (!(row instanceof HTMLElement)) return;
+    const keyField = $("input[data-key]", row),
+      key = keyField.value,
+      value = $("input[data-value]", row);
+    if (!keyField.readOnly) {
+      row.remove();
+      add.focus();
+      return;
+    }
+    if (button.hasAttribute("data-reset-label")) {
+      value.value = reported[key];
+      row.dataset.labelChange = "reset";
+      button.hidden = true;
+      value.focus();
+      return;
+    }
+    const hidden = row.classList.toggle("is-removed");
+    if (row.dataset.labelChange !== "reset") row.toggleAttribute("data-label-change", hidden !== removed.has(key));
+    value.disabled = hidden;
+    button.title = hidden ? "Restore label" : "Remove label";
+    button.setAttribute("aria-label", (hidden ? "Restore " : "Remove ") + key);
+    button.innerHTML = icon(hidden ? "undo" : "trash");
+  });
+  rows.addEventListener("input", (event) => {
+    if (!(event.target instanceof HTMLInputElement)) return;
+    const row = event.target.closest(".label-row");
+    if (row instanceof HTMLElement && row.dataset.labelChange === "reset") {
+      delete row.dataset.labelChange;
+      const reset = find("[data-reset-label]", row);
+      if (reset) reset.hidden = false;
+    }
+  });
 }
 /** @param {Machine} n @returns {string} */
 function machineDetailsHTML(n) {
@@ -3737,11 +3928,29 @@ function machineDetailsHTML(n) {
       (live.disks || [])
         .filter((disk) => disk.totalBytes > 0)
         .map(
-          (disk) =>
-            `<div class="disk-usage">${meter(percent(disk.usedBytes, disk.totalBytes), "Disk utilization for " + disk.path)}<small class="muted mono">${esc(disk.path)}</small><small class="muted">${bytes(disk.usedBytes)} of ${bytes(disk.totalBytes)}</small></div>`,
+          (disk, _, disks) => {
+            const showPath = disks.length > 1 || disk.path !== "/";
+            return `<div class="disk-usage">${meter(percent(disk.usedBytes, disk.totalBytes), "Disk utilization for " + disk.path)}<small class="muted">${bytes(disk.usedBytes)} of ${bytes(disk.totalBytes)}${showPath && disk.path ? ` · ${esc(disk.path)}` : ""}</small></div>`;
+          },
         )
         .join("") || meter(null, "Disk utilization")
-    }</dd><dt>Processor</dt><dd>${esc(sys.cpuModel || "Unknown")}${sys.logicalCPUs ? " · " + esc(sys.logicalCPUs) + " cores" : ""}</dd><dt>Sampled</dt><dd>${esc(date(sys.sampledAt))}${n.online ? "" : `<small class="muted">Cached while offline</small>`}</dd></dl></section>${activitySection(n)}${proxySection(n)}<section class="drawer-section"><h3>System</h3><dl class="metadata"><dt>Platform</dt><dd>${esc(platformText(n) || "Unknown")}</dd>${n.runAs ? `<dt>Runs as</dt><dd>${runAsLabels[n.runAs][1]}</dd>` : ""}<dt>Version</dt><dd>${esc(n.software?.version || "Unknown")}</dd><dt>Labels</dt><dd>${labelChips(n)}<button class="secondary compact label-edit" data-action="labels" data-id="${esc(n.id)}" aria-label="Edit labels for ${esc(n.name)}">Edit labels</button></dd>${n.online ? "" : `<dt>Last seen</dt><dd>${esc(date(n.lastSeen))}</dd>`}<dt>Identity</dt><dd class="mono">${esc(n.id)}</dd></dl></section>${!n.online && n.wakeVia ? `<p class="drawer-note">Wake sends a Wake-on-LAN packet from ${esc(n.wakeVia)}, an online machine on the same LAN. The machine appears online once its node starts.</p>` : ""}<div class="drawer-actions">${!n.online && n.wakeVia ? `<button class="primary" data-action="wake" data-id="${esc(n.id)}">Wake</button>` : ""}<button class="secondary" data-action="rename" data-id="${esc(n.id)}">Rename</button><button class="secondary" data-action="toggle" data-id="${esc(n.id)}">${n.disabled ? "Enable" : "Disable"}</button><button class="secondary square machine-menu-button" data-action="machine-menu" data-id="${esc(n.id)}" aria-label="More actions for ${esc(n.name)}" aria-haspopup="menu" aria-controls="machine-menu" aria-expanded="false">${icon("more")}</button></div>`
+    }</dd><dt>Processor</dt><dd>${esc(sys.cpuModel || "Unknown")}${sys.logicalCPUs ? " · " + esc(sys.logicalCPUs) + " cores" : ""}</dd><dt>Sampled</dt><dd>${esc(date(sys.sampledAt))}${n.online ? "" : `<small class="muted">Cached while offline</small>`}</dd></dl></section>
+    ${activitySection(n)}${proxySection(n)}
+    <section class="drawer-section"><h3>System</h3><dl class="metadata">
+      <dt>Platform</dt><dd>${esc(platformText(n) || "Unknown")}</dd>
+      ${n.runAs ? `<dt>Runs as</dt><dd>${runAsLabels[n.runAs][1]}</dd>` : ""}
+      <dt>Version</dt><dd>${esc(n.software?.version || "Unknown")}</dd>
+      <dt>Labels</dt><dd class="metadata-action">
+        ${labelChips(n)}
+        <button type="button" class="icon-button" data-action="labels" data-id="${esc(n.id)}" aria-label="Edit labels for ${esc(n.name)}" title="Edit labels">${icon("edit")}</button>
+      </dd>
+      ${n.online ? "" : `<dt>Last seen</dt><dd>${esc(date(n.lastSeen))}</dd>`}
+      <dt>Identity</dt><dd class="metadata-action">
+        <span class="mono" id="machine-identity" title="${esc(n.id)}">${esc(n.id)}</span>
+        <button type="button" class="icon-button" data-action="copy" data-copy="#machine-identity" aria-label="Copy machine identity" title="Copy machine identity">${icon("copy")}</button>
+      </dd>
+    </dl></section>
+    ${!n.online && n.wakeVia ? `<p class="drawer-note">Wake sends a Wake-on-LAN packet from ${esc(n.wakeVia)}, an online machine on the same LAN. The machine appears online once its node starts.</p>` : ""}<div class="drawer-actions">${!n.online && n.wakeVia ? `<button class="primary" data-action="wake" data-id="${esc(n.id)}">Wake</button>` : ""}<button class="secondary" data-action="rename" data-id="${esc(n.id)}">Rename</button><button class="secondary" data-action="toggle" data-id="${esc(n.id)}">${n.disabled ? "Enable" : "Disable"}</button><button class="secondary square machine-menu-button" data-action="machine-menu" data-id="${esc(n.id)}" aria-label="More actions for ${esc(n.name)}" aria-haspopup="menu" aria-controls="machine-menu" aria-expanded="false">${icon("more")}</button></div>`
   );
 }
 /** @param {string | undefined} id @returns {void} */
