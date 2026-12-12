@@ -19,6 +19,7 @@ import (
 	"github.com/koltyakov/control/internal/identity"
 	"github.com/koltyakov/control/internal/model"
 	"github.com/koltyakov/control/internal/store"
+	"github.com/koltyakov/control/internal/transport"
 )
 
 type retainedTunnel struct {
@@ -45,7 +46,8 @@ type tunnelService struct {
 
 // RunTunnelService owns the retained listeners independently of CLI/MCP processes.
 // It must run under a user service manager for host-login and crash recovery.
-func RunTunnelService(ctx context.Context, dir string) error {
+// Peer options apply only to this invocation, never to the saved profile.
+func RunTunnelService(ctx context.Context, dir string, peerOptions ...transport.Options) error {
 	dir, err := filepath.Abs(dir)
 	if err != nil {
 		return err
@@ -69,6 +71,7 @@ func RunTunnelService(ctx context.Context, dir string) error {
 	if !cfg.AccountRouting || cfg.Gateway.URL == "" || cfg.Gateway.Key == "" || cfg.StateDir == "" || filepath.Base(dir) != tunnelScope(cfg) {
 		return errors.New("invalid tunnel service profile")
 	}
+	cfg.PeerOptions = peerOptions
 	m, err := newTunnelService(ctx, dir, cfg)
 	if err != nil {
 		return err

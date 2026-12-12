@@ -10,17 +10,17 @@
   <a href="LICENSE"><img src="https://img.shields.io/github/license/koltyakov/control" alt="MIT licence" /></a>
 </p>
 
-Tell your AI agent what you need and which machine should do it.
-
-Control joins your Windows, Linux, and macOS machines into a private fleet and gives each one a name. After that you work in plain language. Mention a machine in a request to Claude Code, Codex, OpenCode, Cursor, or another MCP client, and the agent does the work there:
+Control is a self-hosted tool for running jobs on your Windows, Linux, and macOS machines. Pick a machine by name in your terminal or ask an AI agent like Claude Code, Codex, or OpenCode:
 
 > Build the release on `win-build` and tell me if any tests fail.
 
-> Encode yesterday's recording on `gpu-box` and put the result on `nas`.
+> Encode yesterday's recording on `studio` and copy the result to `nas`.
 
-> Something is filling the disk on `linux-worker`. Find out what.
+Once `studio` accepts the task, you can close your laptop. The job keeps running on `studio`. When you come back, ask how it went or check the logs yourself.
 
-You don't need to learn Control's commands. The agent finds your machines, sees what each one can do, starts the work, follows it, and brings back the result. Long work runs as a task on `win-build`, not in your chat session. Close the laptop and it keeps going. Come back later and ask how it went.
+Your machines connect to a gateway you run. Each account has its own private fleet. You don't need an SSH server on each machine.
+
+[Get started](#get-started) · [Connect an AI client](#4-connect-an-ai-client) · [Examples](#examples) · [Permissions and limits](#permissions-and-limits)
 
 <p align="center">
   <picture>
@@ -29,278 +29,17 @@ You don't need to learn Control's commands. The agent finds your machines, sees 
   </picture>
 </p>
 
-<p align="center"><em>The web console showing a sample fleet with three active operations on render-windows.</em></p>
-
-Control is self-hosted, MIT licensed, and one CGO-free Go binary.
-
-## You describe the work, the agent runs it
-
-One command connects your AI client, and a second adds the skill that teaches it Control's CLI:
-
-```sh
-control install-mcp claude
-control install-skill claude
-```
-
-Supported names are `opencode`, `codex`, `claude`, `cursor`, `copilot`, `windsurf`, `antigravity`, and `agents`. See [connect an AI client](#4-connect-an-ai-client).
-
-To approve a local CLI command or agent session, see [Control Vault](docs/vault.md). To restrict an access key to selected workers, use the [fleet access lock in the web console](docs/console.md#lock-worker-access).
-
-From then on the agent has what it needs to turn a sentence into work on a named machine:
-
-- Machine names, with each machine's OS, resources, and current load.
-- A description of what each machine can run, with the input schema for every capability.
-- Tools to run commands, follow logs, move files, open tunnels, and plan steps across machines.
-- Your saved [runbooks](docs/runbooks.md), which tell it how you want repeatable work done on a given machine.
-
-You pick the machine and the outcome. The agent picks the commands. It can use whatever is installed on that machine and permitted by its profile, and [the limits below](#what-an-agent-can-and-cannot-do) apply to it.
-
-AI agents are optional. Everything an agent does goes through the same client as the CLI, so you can run the same work by hand or from a script:
-
-```sh
-control exec gpu-box -- nvidia-smi
-control exec win-build --detach --id build-42 --timeout 4h -- msbuild app.sln
-control task logs win-build build-42 --follow
-```
-
-## What you can ask for
-
-Each example below gives a request you might make, then the CLI that does the same work. An agent chooses its own steps, so treat the commands as the equivalent, not a transcript.
-
-### Run long jobs that outlive your session
-
-> Start the release build on `worker`. It takes a few hours, so check on it when I ask.
-
-```sh
-control exec worker --detach --id job-001 --timeout 4h -- COMMAND ARG...
-control task logs worker job-001 --follow
-control task wait worker job-001
-control task cancel worker job-001
-```
-
-Every task has an ID. Submitting the same ID and specification again is acknowledged as the existing task, not run twice. A worker restart does not rerun an interrupted task. After a lost response you query the same ID; Control never retries a side effect on its own. Use a new ID for new work.
-
-For a structured request whose result you need immediately, submit and wait in one invocation:
-
-```sh
-control task start worker --wait '{"id":"list-001","capability":"files.list","args":{}}'
-```
-
-Workers keep finished records, logs, and workspaces for seven days and up to 10,000 tasks by default. `control task list NODE --limit 100` pages through them, and `control task reconcile NODE ID` inspects an interrupted workflow's child tasks without replaying them. See [task recovery and limits](docs/protocol.md#bounded-task-results-and-recovery).
-
-A busy worker still accepts independent work. By default it runs four commands and eight built-in file or HTTP operations at once, and queues the rest. See [worker concurrency](docs/protocol.md#worker-concurrency).
-
-### Open a remote terminal without SSH
-
-Set `"shellEnabled": true` in the target node's config and restart that node. From a local terminal with an account login:
-
-```sh
-control shell linux-box -- bash
-control shell windows-box -- cmd
-control shell windows-box -- powershell
-control shell windows-box -- pwsh
-```
-
-Use a shell installed on the worker. A User shell starts in the remote user's home directory. A System shell starts in the worker's `workDir`. The session runs as the worker's OS account, supports keyboard input and resizing, and ends on exit or disconnect. There is no SSH server or additional listening port. See [interactive shells](docs/protocol.md#interactive-shells) for permissions and limits.
-
-### Chain steps across machines
-
-> Generate a test clip on `source`, encode it on `worker`, and tell me when both steps are done.
-
-A workflow is one task that plans steps on several machines. Steps run in sequence by default, or up to 16 at once with `maxParallel`. This is [examples/workflow-task.json](examples/workflow-task.json), which the Compose suite runs across separate containers. A machine named `source` generates a video, and a machine named `worker` fetches it directly from `source` and encodes it:
-
-```json
-{
-  "id": "media-workflow-001",
-  "capability": "workflow.run",
-  "args": {
-    "steps": [
-      {
-        "name": "generate",
-        "target": "source",
-        "task": {
-          "capability": "exec.run",
-          "args": {
-            "command": "ffmpeg",
-            "args": ["-y", "-f", "lavfi", "-i", "testsrc=size=320x240:rate=10", "-t", "1", "-c:v", "mpeg4", "source.mp4"]
-          },
-          "outputs": ["source.mp4"]
-        }
-      },
-      {
-        "name": "encode",
-        "target": "worker",
-        "needs": ["generate"],
-        "inputs": [{ "step": "generate", "artifact": 0, "path": "input.mp4" }],
-        "task": {
-          "capability": "exec.run",
-          "args": {
-            "command": "ffmpeg",
-            "args": ["-y", "-i", "input.mp4", "-vf", "scale=160:-2", "-c:v", "mpeg4", "output.mp4"]
-          },
-          "outputs": ["output.mp4"]
-        }
-      }
-    ]
-  }
-}
-```
-
-```sh
-control task start source --wait @examples/workflow-task.json
-```
-
-A step can also pick its machine when you submit. `{"select": {...}}` chooses one eligible machine, and `{"each": {"labels": {"env": "prod"}}}` runs the step on every match. A step marked `"when": "always"` is planned cleanup that still runs after a failure. [examples/workflow-fanout-task.json](examples/workflow-fanout-task.json) rotates logs on every `env=prod` machine and then removes a lock file on each one. See [target selection and fan-out](docs/protocol.md#target-selection-and-fan-out) and [cleanup steps](docs/protocol.md#cleanup-steps).
-
-### Move large files
-
-> Copy `./input.mp4` to `worker`, and bring back `output.mp4` when the encode finishes.
-
-```sh
-control upload start worker ./input.mp4 incoming/input.mp4 --id input-001
-control upload status worker input-001
-control artifact export worker output.mp4
-control artifact get worker ARTIFACT_ID ./output.mp4
-```
-
-[Uploads](docs/uploads.md) use one stream, keep durable checkpoints, and resume only when you ask. They never overwrite an existing file. Artifacts are identified by SHA-256, and downloads resume and verify the hash. Inside a workflow, a step's output travels from the worker that produced it to the worker that needs it, without passing through your laptop.
-
-### Reach private networks and local dev servers
-
-> I need the database that only `worker` can reach. Put it on my local port 15432.
-
-```sh
-control tunnel worker db.internal:5432 --listen 127.0.0.1:15432
-control tunnel worker 127.0.0.1:3000 --reverse --listen 127.0.0.1:3000
-control tunnel worker --socks --listen 127.0.0.1:1080
-control tunnel worker --https-proxy --listen 127.0.0.1:8443
-```
-
-The first command reaches a database that only `worker` can see. The second serves your local dev server on `worker`'s loopback, so a browser there can open `http://localhost:3000`. The last two create application-configured SOCKS5 and HTTPS/HTTP2 CONNECT proxies through the worker. `control tunnel start` keeps a fixed-destination tunnel after the invoking command exits. See [tunnels](docs/tunnels.md) and [fleet streaming](docs/streaming.md).
-
-A worker can also make an HTTP request from its own network with `http.request`, and `control clipboard paste worker` sends your [clipboard](docs/clipboard.md) to it.
-
-### Drive desktop apps and browsers
-
-> Open the admin page in the browser on `worker`. I'll sign in, then you export the monthly report.
-
-Both are opt-in per worker and use upstream tools you install there. [`desktop.run`](docs/desktop.md) operates agent-desktop, and [`browser.run`](docs/browser.md) operates agent-browser.
-
-```sh
-control call worker desktop.run '{"command":"snapshot","app":"Example login"}'
-control call worker desktop.run '{"command":"setValue","ref":"@SNAPSHOT:e2","secret":"app.password"}'
-control browser view worker --port 4848
-```
-
-`setValue` fills a field from a secret stored on the worker, so the password never appears in the request. `control browser view` forwards the worker's browser dashboard to a loopback URL on your machine. When a site needs a login or a one-time code, you pause the agent, [sign in yourself](docs/browser.md#human-takeover-and-2fa), and hand back.
-
-### Use credentials without putting them in a prompt
-
-> Check which AWS identity `worker` is using. The keys are stored there as `aws.access-key-id` and `aws.secret-access-key`.
-
-Store a credential on the worker yourself, at a hidden prompt:
-
-```sh
-control secrets set aws.secret-access-key
-```
-
-Then refer to it by name:
-
-```sh
-control call worker exec.run '{"command":"aws","args":["sts","get-caller-identity"],"envSecrets":{"AWS_ACCESS_KEY_ID":"aws.access-key-id","AWS_SECRET_ACCESS_KEY":"aws.secret-access-key"}}'
-```
-
-The request and the stored task hold names only. The worker resolves each name when the command starts and masks the values in the returned text and logs. Control has no command, RPC method, or MCP tool that reads a secret's value back. A [use policy](docs/secrets.md#restrict-where-a-secret-can-be-used) can restrict a secret to named consumers and HTTP destinations. [Worker-local secrets](docs/secrets.md) describes what this does and does not protect.
-
-### React to events while you are away
-
-> When the VPN on `gatehouse` drops, have `notifier` send me a Telegram message. The bot token stays on `notifier`.
-
-A [monitor](docs/events.md#monitor-something-periodically) on one machine records an event when a state changes. A [subscription](docs/events.md#subscribe-a-worker-to-events) on another machine runs one command that you fixed in advance. Scripts can record events too:
-
-```sh
-control event emit backup.done '{"host":"db1"}'
-control event follow --type 'backup.*'
-```
-
-If seeing the event is enough, [share it with the web console](docs/events.md#show-events-in-the-web-console) instead of subscribing:
-
-```sh
-control event share gatehouse '{"id":"console","types":["vpn.*"],"console":true}'
-```
-
-For a subscription no orchestrator has to be online, only the gateway. An event is data, so the machine that records it cannot choose what another one runs. Shares, subscriptions and monitors stay until you remove them, also when the key that created them is revoked. See [events](docs/events.md) for the complete example and what is guaranteed.
-
-### Watch and manage the fleet
-
-> Which machines are online, and which has the most free memory? Wake `workstation` if it's asleep.
-
-```sh
-control machines
-control dashboard
-control system worker --refresh
-control speedtest worker --size 64 --json
-control diagnostics worker
-control wake workstation
-```
-
-`control dashboard` is a [terminal dashboard](docs/dashboard.md), and the gateway URL serves the [web console](docs/console.md). [Wake-on-LAN](docs/wake.md) starts an offline machine through a peer on the same LAN. [Runbooks](docs/runbooks.md) hold shared or machine-specific instructions for repeatable work; `control runbooks` lists them and never executes them. [Leases](docs/protocol.md#shared-pool-leases) reserve a machine for workflows that need exclusive execution.
-
-A worker can run AI software of its own too. Its profile can name installed [AI CLIs and MCP servers](docs/protocol.md#ai-cli-and-mcp-configuration), which run as the node's OS user.
-
-## What an agent can and cannot do
-
-Handing a fleet to an AI agent is a real risk, so here is what Control enforces.
-
-- **Fleets are private.** The gateway scopes discovery, signalling, relay, and enrollment to the account that owns the machines.
-- **Only a logged-in client starts work.** Your CLI or MCP session, authenticated with your account key, can run work on your machines. An enrolled machine can discover its peers but cannot run commands on them by its own authority. A script or AI CLI running on a worker does not inherit yours. What runs without you are the [event rules](docs/events.md) you stored on a machine, each with one fixed action on that machine.
-- **Worker-to-worker work needs a grant for that exact instruction.** When one worker must act on another, your client asks the destination for a grant that names the requesting worker, the method, and the arguments. Grants expire after one hour idle. You can list and revoke them, and revoking cancels the tasks and streams admitted under them. See [authority and delegation](docs/delegation.md).
-- **Each worker can narrow its callers.** `allow` rules in the node profile restrict which methods a caller may use, including your own account client.
-- **Credentials stay on the worker.** Secrets are referenced by name, resolved at execution, and masked in returned text.
-- **Nothing is replayed.** Control does not automatically retry a task, an upload, or an action with an uncertain outcome.
-- **Peers verify each other.** Machines keep persistent Ed25519 identities and use mutually authenticated TLS on both direct and relayed connections.
-- **Releases are signed.** Public releases carry pinned Ed25519 manifest signatures, and a missing or unknown key fails closed.
-
-What it does not do:
-
-- **There is no execution sandbox.** A command runs with the OS permissions of the node that executes it. An agent using your login can run whatever your workers allow, so choose `allow` rules and each node's [startup context](docs/installation.md#choose-a-startup-context) with that in mind.
-- **Secrets guard against accidental exposure, not extraction.** The store is not encrypted, and an unrestricted command on the same worker can read it. Masking covers text results. It does not cover screenshots, files, or live browser frames.
-- **You trust the gateway** for naming, membership, and executable distribution.
-
-See [security boundaries](docs/principles.md#authority-is-explicit-at-the-destination) and [what secrets protect](docs/secrets.md#what-this-protects).
-
-## How it differs from SSH over a mesh VPN
-
-SSH over a mesh VPN gives you reachability and a shell. Control works one level up:
-
-- Work is a task with an ID, a state, retained logs, and a result, on Windows as much as on Linux and macOS. Nothing assumes a Unix shell on the remote machine.
-- Files are hashed artifacts that workers hand to each other.
-- An AI client gets structured tools and per-machine capability descriptions, not a raw terminal.
-- Machines cannot command each other without a grant from the destination.
-
-## Architecture
-
-![Architecture](./assets/architecture.svg)
-
-Orchestrators coordinate work. Worker nodes execute it and exchange files directly. These are operation roles, not machine types, and the same node can do either. The gateway handles enrollment, discovery, connections, and fleet administration. It does not execute work.
-
-Peers connect directly over WebRTC and fall back to a WebSocket relay through the gateway. A local HTTP API handles node-local operations. See [architecture](docs/architecture.md) and [terminology](docs/terminology.md).
+<p align="center"><em>The web console shows three active operations on render-windows.</em></p>
 
 ## Get started
 
-You need one gateway that every machine can reach over HTTPS. There is no hosted gateway. The supported path is a small Linux VPS with a domain.
+You'll need a gateway URL and an account key. Ask your gateway operator for both, or follow the [Linux VPS guide](docs/gateway.md) to set up HTTPS and create your first account. If you already use expose, see the [expose guide](docs/expose.md).
 
-To watch a gateway and three nodes work together before deploying anything, the Compose test pool runs them in Docker. See [keep a deployment for debugging](docs/testing.md#keep-a-deployment-for-debugging). It is a test fixture, not an installation path.
+Want to try Control locally first? The [Docker Compose test fleet](docs/testing.md#keep-a-deployment-for-debugging) runs a gateway and three workers.
 
-### 1. Run a gateway
+### 1. Install the CLI and log in
 
-Follow the [Linux VPS guide](docs/gateway.md) for Ubuntu/Debian setup with systemd, Caddy HTTPS, and user accounts. Already running expose? Use the [expose gateway guide](docs/expose.md) instead of Caddy.
-
-Point a domain at the VPS, allow TCP 80/443, and keep the gateway on `127.0.0.1:7330` behind the proxy. Create accounts with `control users create NAME`. Give users their own account keys, never the gateway superuser key.
-
-The gateway URL also serves the [web console](docs/console.md). Set a separate browser password with `control console password`; operators sign in as `@operator`. Operators can provision an existing user's browser login with `control console password NAME`. CLI account keys are not browser passwords.
-
-### 2. Install the CLI and log in
+Install the command-line tool on the computer you'll use to start jobs. You only need [local worker setup](docs/installation.md#configure-the-main-host-once) if you also want to run jobs there.
 
 Linux or macOS:
 
@@ -308,110 +47,161 @@ Linux or macOS:
 curl -fsSL https://raw.githubusercontent.com/koltyakov/control/main/scripts/install.sh | sh
 ```
 
-Windows, from PowerShell, CMD, or Bash:
+Windows:
 
 ```powershell
 powershell.exe -NoProfile -c "irm https://raw.githubusercontent.com/koltyakov/control/main/scripts/install.ps1|iex"
 ```
 
-The installers download the latest GitHub release. On Windows, open a new terminal to reload PATH.
+On Windows, open a new terminal after installation. On Linux or macOS, add `~/.local/bin` to your `PATH` if needed.
 
-Log in with the account key supplied by your gateway operator:
+Replace the URL below with yours and enter your account key at the prompt. If you're already logged in as the gateway operator, [switch to your own account](docs/gateway.md#6-provision-the-first-fleet).
 
 ```sh
 control login --gateway https://control.example.com
-control machines
+control machines --compact
 ```
 
-Login saves the validated URL and key. Remote work needs no local node:
+If your fleet already has an online worker, [run your first command](#3-run-your-first-command) using its name.
+
+### 2. Add a worker
+
+A worker is a machine that runs your commands. On the computer where you just logged in, create an invitation for a worker named `studio`. Choose `linux`, `windows`, or `macos` to match the worker:
 
 ```sh
-control exec worker -- hostname
-control call worker node.describe
+control machines add studio --platform linux --service user
 ```
 
-`control machines --compact` returns short records, and `--node NAME` filters to one machine. See [discovery options](docs/protocol.md#gateway-observation).
+Copy the one-time command that Control prints. Run it **on the worker** in Bash on Linux or macOS, or in PowerShell on Windows. The invitation expires after 15 minutes by default. The worker doesn't need your account key.
 
-To also run this machine as a worker:
+With `--service user`, commands run as the user who installed the worker. The worker may stop at logout. For boot-time startup, see [User, System, and Hybrid options](docs/installation.md#choose-a-startup-context).
+
+### 3. Run your first command
+
+Back on your computer, check that `studio` shows `"online": true`, then ask it for its hostname:
 
 ```sh
-control setup --name main --client opencode
+control machines --compact
+control exec studio -- hostname
 ```
 
-Setup reuses your login and installs node startup, MCP, and the skill. On Windows, it requires Administrator PowerShell by default; `--service user` selects startup at login under your normal account.
+Look for `"state": "succeeded"` and the worker's hostname in `result.stdout`. The hostname can differ from the name you chose in Control.
 
-### 3. Add machines
-
-```sh
-control machines add win-worker --platform windows --service user
-control machines add mac-worker --platform macos --service user
-control machines add linux-worker --platform linux --service system
-control machines add workstation --platform linux --service hybrid
-```
-
-Each command prints a one-time install command. Run it on its target under the intended user. Windows uses PowerShell and requests UAC for firewall setup. macOS uses Bash; Linux system mode needs sudo and systemd. Installers detect amd64/arm64, verify the binary, and enroll and start the node without an account key. Verify with `control machines` and `control call win-worker node.describe`.
-
-Use `auto` or omit the name for the target's hostname. Installation URLs use an 8-character, single-use ticket and expire after 15 minutes by default. Nodes generate separate full-length security credentials. Press `a` in the dashboard to add a machine. Use `--force` when adding or renaming to retract a conflicting pending invitation, never an enrolled identity. See [platform requirements](docs/installation.md#install-workers-on-each-platform).
-
-User context has the installing user's files and credentials but may stop at logout. System context starts at boot as root on Linux/macOS or LocalService on Windows. See [startup contexts](docs/installation.md#choose-a-startup-context).
-
-Hybrid installs isolated User and System profiles. Address `workstation` for User work or explicitly choose `workstation-system` for System work. The System companion runs as root or Windows LocalSystem and requires exact instruction grants. It is never selected automatically or used as a fallback. See [Hybrid installation](docs/installation.md#hybrid-user-and-system-contexts).
+If you can't reach the worker, run [`control doctor studio`](docs/connections.md#diagnose-a-connection) to check your login, gateway, and connection.
 
 ### 4. Connect an AI client
 
-Install on the orchestrator. The regular MCP server exposes tools and serves the bundled Control skill on demand to hosts that support MCP Skills. Use `install-skill` for a local copy or for hosts without that extension. Both commands install globally by default.
+If you use an AI client, connect it to Control through MCP on the computer where you logged in. For Claude Code, run:
 
 ```sh
-control install-mcp opencode
-control install-skill opencode
+control install-mcp claude
 ```
 
-Replace `opencode` with `codex`, `claude`, `cursor`, `copilot`, `windsurf`, `antigravity`, or `agents` for other clients. Add `--project .` for project-local installation. Restart the AI client afterward. The release installer already installs the OpenCode skill.
+You can also install a local copy of the [Control skill](docs/installation.md#mcp-and-skills) with `control install-skill claude`. It teaches your agent how to use the CLI.
 
-The `agents` target uses `~/.agents/mcp.json` and `~/.agents/skills/control/SKILL.md`, or project-local equivalents. Manual MCP import may be needed. See [configuration paths](docs/installation.md#mcp-and-skills).
+For other clients, replace `claude` in either command with `opencode`, `codex`, `cursor`, `copilot`, `windsurf`, `antigravity`, or `agents`.
 
-For other MCP clients, configure a stdio server running `/absolute/path/to/control mcp`. It uses your saved login, without a local node. Explicit `--api` or `CONTROL_API` selects local-node authority, not independent peer execution.
+Restart your AI client and try:
+
+> Which machines are online? How much free disk space does `studio` have?
+
+The agent uses your saved login and can see what each worker can run. You can give it [runbooks](docs/runbooks.md) for repeatable jobs and [limit which workers it can access](docs/console.md#lock-worker-access).
+
+## Examples
+
+### Start a long job and check on it later
+
+Suppose `studio` has FFmpeg installed and a recording at `/media/talk.mov`. Use `--detach` to get your prompt back as soon as the worker accepts the job:
+
+```sh
+control exec studio --detach --id encode-42 --timeout 4h -- ffmpeg -n -i /media/talk.mov /media/talk.mp4
+```
+
+Use the task ID to check progress or follow the logs:
+
+```sh
+control task get studio encode-42
+control task logs studio encode-42 --follow
+```
+
+Press Ctrl+C to stop following the logs. To stop the job itself, run `control task cancel studio encode-42`.
+
+If you lose the connection during submission, check the same ID before starting another job. Control never automatically reruns an interrupted task. Use a new ID for each new job. See [task recovery and retention](docs/protocol.md#bounded-task-results-and-recovery).
+
+### Open your local dev server on another machine
+
+If your app runs on port 3000 on your laptop, start a reverse tunnel there:
+
+```sh
+control tunnel studio 127.0.0.1:3000 --reverse --listen 127.0.0.1:3000
+```
+
+Open `http://localhost:3000` in a browser on `studio`. Press Ctrl+C on your laptop to close the tunnel. To keep a tunnel open after you exit, see [persistent tunnels](docs/tunnels.md).
+
+### Run a workflow across machines
+
+The [sample workflow](examples/workflow-task.json) generates a test clip on `source` and encodes it on `worker`. The clip travels between the workers without passing through your laptop.
+
+If your fleet has machines named `source` and `worker` with FFmpeg installed, run this from the repository root:
+
+```sh
+control task start source --wait "@examples/workflow-task.json"
+```
+
+You can also [choose workers by label](docs/protocol.md#target-selection-and-fan-out) or [run a step on every matching machine](examples/workflow-fanout-task.json).
+
+### More things to try
+
+| Goal | Start here |
+| --- | --- |
+| See which machines are busy | Run [`control dashboard`](docs/dashboard.md) or open the [web console](docs/console.md) at your gateway URL. Set a separate browser password with `control console password`. |
+| Open a remote terminal | [Enable interactive shells](docs/protocol.md#interactive-shells), then run `control shell studio -- bash` for a Linux or macOS worker, or `control shell studio -- powershell` for Windows. |
+| Send a file to a worker | Run `control upload start studio ./clip.mov clip.mov` to [upload a file](docs/uploads.md) or [paste from your clipboard](docs/clipboard.md). |
+| Wake a sleeping computer | Set up [Wake-on-LAN](docs/wake.md) with another worker on the same network. |
+| Export a report after signing in | Set up [browser automation](docs/browser.md) or [desktop automation](docs/desktop.md) on the worker. |
+| Get notified when a VPN drops | [Set up a monitor and a Telegram notification](docs/events.md#send-a-telegram-message-when-a-vpn-drops). |
+
+## Permissions and limits
+
+**Commands run with the worker's OS permissions.** Control doesn't sandbox them. An AI agent using your login can run the same commands you can.
+
+- Each worker's `allow` rules limit which operations a caller can use. [Control Vault](docs/vault.md) lets you require approval for local CLI and MCP sessions.
+- Workers can discover each other, but one can only run a command on another with a [revocable grant for that exact instruction](docs/delegation.md).
+- [Worker-local secrets](docs/secrets.md) let you refer to credentials by name. Control [masks values in text output](docs/secrets.md#what-this-protects), but unrestricted commands on the worker can read the unencrypted store.
+- [Event rules](docs/events.md#standing-records-outlive-their-creator) can run while you're offline. Revoking the key that created them doesn't remove them.
+
+Keep account keys and gateway state out of workers' reach, and keep the local API on loopback. See [security boundaries](docs/principles.md#authority-is-explicit-at-the-destination).
+
+## Architecture
+
+![The browser opens the web console over HTTPS. The client and workers connect to the gateway and exchange work and files over encrypted peer connections.](./assets/architecture.svg)
+
+The orchestrator coordinates work through the CLI or MCP. Workers execute the jobs. A single gateway manages fleet membership, machine names, and software distribution. Control doesn't support gateway clustering or public signup.
+
+Peers try a direct WebRTC connection first. If that fails, the gateway relays the encrypted traffic over WebSockets. Peers verify each other's identity with mutual TLS on both paths.
 
 ## Updates
 
-`control update` updates the CLI from GitHub Releases. The gateway stages verified binaries and updates nodes only while they are idle; busy nodes stay pending and offline nodes catch up on startup. With saved superuser authorization, `make update` pushes a development bundle to the gateway and nodes, and `make update-status` tracks it.
-
-See [managed updates](docs/updates.md) for rollout order and restart behavior, [release keys, rotation, and recovery](docs/updates.md#release-signing-keys), [signed release verification](docs/updates.md#publish-github-releases), and [migrating an older startup entry](docs/updates.md#migrate-an-existing-supervisor).
+Run `control update` to update your CLI from GitHub Releases. The gateway [updates workers](docs/updates.md) when they're idle. Offline workers catch up when they reconnect.
 
 ## Build and test
 
-Requires Go 1.27.5 or newer. No CGO dependency.
+Control builds as a single Go binary without CGO. To build from source, use Go 1.27.5 or newer:
 
 ```sh
 make build
 make fmt-check
 make lint
 make check
-make test-compose
 ```
 
-Run `make install` to install the local build and refresh your installed Control skill bundles. This installs the OpenCode skill by default and refreshes existing managed global copies for other supported clients.
-
-Compose tests run a gateway, three nodes, and an FFmpeg workflow over WebRTC and relay. Docker supplies dependencies. See `make help` and [testing](docs/testing.md) for other targets and benchmarks.
+Run `make install` to install your build. With Docker Compose, `make test-compose` tests a gateway and three workers over both direct and relayed connections. See [testing](docs/testing.md) and the [contributor guide](AGENTS.md).
 
 ## Documentation
 
-- [Linux VPS gateway](docs/gateway.md), [gateway behind expose](docs/expose.md), [installation and enrollment](docs/installation.md), [users and private fleets](docs/users.md), [authority and delegation](docs/delegation.md).
-- [Configuration and protocol](docs/protocol.md), [web console](docs/console.md), [dashboard and metrics](docs/dashboard.md), [managed updates](docs/updates.md).
-- [TCP tunnels](docs/tunnels.md), [connection tests](docs/connections.md), [fleet streaming](docs/streaming.md), [installing through a worker proxy](docs/gateway-proxy.md), [Wake-on-LAN](docs/wake.md).
-- [Streaming file uploads](docs/uploads.md), including local CLI/MCP sources and interrupted-transfer recovery.
-- [Native agent-desktop and GUI workflows](docs/desktop.md), [worker-local secrets](docs/secrets.md), [clipboard pastes](docs/clipboard.md), [runbooks](docs/runbooks.md).
-- [Events, subscriptions and monitors](docs/events.md), for work that one machine does when something happens on another.
-- [agent-browser and remote browser viewing](docs/browser.md), including manual login/2FA and browser-session cleanup.
-- [Terminology](docs/terminology.md), [architecture](docs/architecture.md), [engineering principles](docs/principles.md), [design decisions](docs/decisions.md).
-- [Testing](docs/testing.md), [examples](examples), [contributor guide](AGENTS.md).
-- Upgrading from the removed RPA adapter? See [RPA migration differences](docs/desktop.md#migrate-from-rpa).
-
-## Status and limits
-
-Control is pre-1.0. Commands, configuration, and protocol details can still change between releases.
-
-One gateway, no clustering, public signup, billing, or execution sandbox. Providers have their node's OS permissions. Keep account keys and gateway state inaccessible to workers, and the local API on loopback. Trust the gateway for naming, membership, and executable distribution. See [security boundaries](docs/principles.md#authority-is-explicit-at-the-destination).
+- [Installation and enrollment](docs/installation.md) · [Users and private fleets](docs/users.md) · [Installing through a worker proxy](docs/gateway-proxy.md)
+- [Configuration and protocol](docs/protocol.md) · [Connection tests](docs/connections.md) · [Streaming](docs/streaming.md) · [Examples](examples)
+- [Architecture](docs/architecture.md) · [Terminology](docs/terminology.md) · [Engineering principles](docs/principles.md) · [Design decisions](docs/decisions.md)
 
 ## Licence
 

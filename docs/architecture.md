@@ -16,9 +16,9 @@ The [fleet access lock](console.md#lock-worker-access) applies to worker admissi
 
 An orchestrator coordinates work through a CLI or MCP client. A worker is a node executing requested work. The gateway handles enrollment, discovery, signaling, encrypted relay fallback, and fleet administration, not application execution. A node can perform both orchestrator and worker roles. AI agents are optional callers or providers, not Control service types. See [terminology](terminology.md) for naming rules.
 
-![Control components and connections: the client and worker nodes keep outbound WebSockets to the gateway, while work and artifacts travel on direct pinned-TLS peer sessions](../assets/architecture.svg)
+![A browser connects to the gateway over HTTPS. The client and workers open outbound WebSockets to the gateway and exchange work over encrypted peer sessions.](../assets/architecture.svg)
 
-Every party dials out to the gateway; work travels peer to peer over the thick green edges. If WebRTC cannot connect, the same pinned TLS stream travels over the existing gateway WebSockets through the relay, so the gateway forwards ciphertext it cannot read. The client reaches `second` the same way it reaches `first`.
+The [web console](console.md) uses a separate browser login and opens no peer connections. The green arrows show direct WebRTC connections. The client can reach either worker, and workers can exchange artifacts, carry out [delegated instructions](delegation.md), and read [events shared with them](events.md#share-events-with-other-workers). If WebRTC fails, peers establish a pinned TLS session over their existing gateway WebSockets. The gateway relays the encrypted traffic without reading it.
 
 Gateway signaling and peer traffic can follow different network routes. The [split-tunnel browser proxy example](tunnels.md#use-case-proxy-a-browser-through-a-worker-behind-a-split-tunnel-vpn) shows where STUN discovery belongs when only gateway traffic uses the VPN.
 

@@ -279,10 +279,10 @@ func expectClosed(t *testing.T, conn net.Conn) {
 }
 
 func TestSOCKSForward(t *testing.T) {
-	t.Parallel()
+	// Each transport holds 256 live streams. Run one at a time outside the
+	// parallel RPC fixtures to limit socket and goroutine pressure under -race.
 	for _, relay := range []bool{true, false} {
 		t.Run(fmt.Sprintf("relay=%v", relay), func(t *testing.T) {
-			t.Parallel()
 			ctx, c, _, _ := delegationClusterWithTimeout(t, relay, 90*time.Second, true)
 			echo := echoListener(t, "tcp", "127.0.0.1:0")
 			port := uint16(echo.Addr().(*net.TCPAddr).Port)
@@ -432,11 +432,24 @@ func TestSOCKSForward(t *testing.T) {
 			if stats := f.Info(); stats.CapacityRejections != 1 || !strings.Contains(stats.LastError, "limit") {
 				t.Fatal("socket cap not reported", stats)
 			}
+			// A graceful close waits for EOF from the remote echo server. Check
+			// that release separately from the local 500 ms admission window.
+			_ = idle[0].Close()
+			waitFor(t, func() bool {
+				stats := f.Info()
+				return stats.Active == DefaultProxyConnections-1 && stats.WaitingConnections == 0
+			})
+			// Hold the last slot with just a greeting so closing it is local.
+			holder := socksStart(t, info.Listen, nil, nil)
+			defer func() { _ = holder.Close() }()
 			waiting := socksStart(t, info.Listen, request, []byte("queued"))
 			defer func() { _ = waiting.Close() }()
-			_ = idle[0].Close()
+			if stats := f.Info(); stats.Active != DefaultProxyConnections || stats.WaitingConnections != 1 {
+				t.Fatal("CONNECT did not queue behind the handshake", stats)
+			}
+			_ = holder.Close()
 			if reply := socksResult(t, waiting); reply != socksReplySucceeded {
-				t.Fatal("waiting CONNECT was not admitted after a slot opened", reply)
+				t.Fatal("waiting CONNECT was not admitted after a slot opened", reply, f.Info())
 			}
 			expectEcho(t, waiting, "queued")
 

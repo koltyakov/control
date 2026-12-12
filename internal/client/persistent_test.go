@@ -22,6 +22,8 @@ import (
 	"github.com/koltyakov/control/internal/model"
 	"github.com/koltyakov/control/internal/node"
 	"github.com/koltyakov/control/internal/store"
+	"github.com/koltyakov/control/internal/transport"
+	"github.com/koltyakov/control/internal/transport/transporttest"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -126,10 +128,10 @@ func checkTunnelEcho(t *testing.T, address string) {
 }
 
 func TestPersistentTunnelsSurviveClientsServiceAndWorkerRestart(t *testing.T) {
-	t.Parallel()
+	// Keep service startup and its loopback management requests out of the
+	// parallel RPC load on race-enabled CI runners.
 	for _, relay := range []bool{false, true} {
 		t.Run(fmt.Sprintf("relay=%v", relay), func(t *testing.T) {
-			t.Parallel()
 			ctx, cancel := context.WithTimeout(context.Background(), 50*time.Second)
 			defer cancel()
 			const key = "persistent-tunnel-superuser-1234567890"
@@ -141,8 +143,9 @@ func TestPersistentTunnelsSurviveClientsServiceAndWorkerRestart(t *testing.T) {
 			gatewayServer := httptest.NewServer(g.Handler())
 			defer gatewayServer.Close()
 			admin := Admin{URL: gatewayServer.URL, Key: key}
+			peerOptions := transporttest.Loopback()
 			workerCfg := node.Config{Name: "worker", Gateway: gatewayServer.URL, Token: key, DataDir: t.TempDir(), WorkDir: t.TempDir(), RelayOnly: relay}
-			worker, err := node.New(workerCfg)
+			worker, err := node.New(workerCfg, peerOptions)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -164,7 +167,7 @@ func TestPersistentTunnelsSurviveClientsServiceAndWorkerRestart(t *testing.T) {
 					go func() { defer func() { _ = conn.Close() }(); _, _ = io.Copy(conn, conn) }()
 				}
 			}()
-			cfg := StandaloneConfig{Gateway: admin, StateDir: t.TempDir(), RelayOnly: relay, AccountRouting: true}
+			cfg := StandaloneConfig{Gateway: admin, StateDir: t.TempDir(), RelayOnly: relay, AccountRouting: true, PeerOptions: []transport.Options{peerOptions}}
 			root := t.TempDir()
 			var serviceCancel context.CancelFunc
 			var serviceDone chan error
@@ -172,7 +175,8 @@ func TestPersistentTunnelsSurviveClientsServiceAndWorkerRestart(t *testing.T) {
 				serviceCtx, stop := context.WithCancel(ctx)
 				serviceCancel = stop
 				serviceDone = make(chan error, 1)
-				go func() { serviceDone <- RunTunnelService(serviceCtx, dir) }()
+				// The service reloads its profile from disk on each launch.
+				go func() { serviceDone <- RunTunnelService(serviceCtx, dir, peerOptions) }()
 				return nil
 			}
 			defer func() {
@@ -210,6 +214,13 @@ func TestPersistentTunnelsSurviveClientsServiceAndWorkerRestart(t *testing.T) {
 			defer func() { _ = monitor.Close() }()
 			for _, spec := range specs {
 				checkTunnelEcho(t, spec.Listen)
+			}
+			wantRoutes := model.ConnectionRouteCounts{Direct: 1}
+			if relay {
+				wantRoutes = model.ConnectionRouteCounts{Relay: 1}
+			}
+			if got := worker.Peer.ConnectionRoutes(); got != wantRoutes {
+				t.Fatalf("tunnel routes: got %+v, want %+v", got, wantRoutes)
 			}
 			again, err := monitor.StartPersistentTunnel(ctx, specs[0])
 			if err != nil || !again.Created.Equal(accepted[0].Created) {
@@ -261,7 +272,7 @@ func TestPersistentTunnelsSurviveClientsServiceAndWorkerRestart(t *testing.T) {
 				case <-time.After(10 * time.Millisecond):
 				}
 			}
-			worker, err = node.New(workerCfg)
+			worker, err = node.New(workerCfg, peerOptions)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -288,6 +299,9 @@ func TestPersistentTunnelsSurviveClientsServiceAndWorkerRestart(t *testing.T) {
 				}
 			}
 			checkTunnelEcho(t, specs[0].Listen)
+			if got := worker.Peer.ConnectionRoutes(); got != wantRoutes {
+				t.Fatalf("tunnel routes after worker restart: got %+v, want %+v", got, wantRoutes)
+			}
 			for _, spec := range specs {
 				if err := monitor.DisposePersistentTunnel(ctx, spec.ID); err != nil {
 					t.Fatal(err)
