@@ -527,6 +527,23 @@ func TestEventSubscriptionReplacedDuringRead(t *testing.T) {
 	}
 }
 
+// Hold the cancellation callback while the task gets its slot. The subscription
+// lifetime itself still ends as soon as the subscription is removed.
+type delayedSubscriptionCancel struct {
+	context.Context
+	release <-chan struct{}
+}
+
+// Hide the underlying cancel context so context.AfterFunc uses our scheduler.
+func (delayedSubscriptionCancel) Value(any) any { return nil }
+
+func (c delayedSubscriptionCancel) AfterFunc(f func()) func() bool {
+	return context.AfterFunc(c.Context, func() {
+		<-c.release
+		f()
+	})
+}
+
 func TestUnsubscribeCancelsTasks(t *testing.T) {
 	t.Parallel()
 	f := newConsumer(t)
@@ -536,8 +553,13 @@ func TestUnsubscribeCancelsTasks(t *testing.T) {
 	first := f.emit(t, "vpn.down", "")
 	f.pull(t)
 	<-f.entered // Only then is it certain which of them has to queue.
-	f.subscribe(t, "owner", eventSub("vpn-2", blocking))
+	f.subscribe(t, "owner", eventSub("vpn-2"))
+	rec := f.eventSubs.records["vpn-2"]
+	rec.lifetime = delayedSubscriptionCancel{rec.lifetime, t.Context().Done()}
 	f.pull(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	eventually(t, ctx, func() bool { return *f.executionPool.snapshot().Queued == 1 })
 	epoch, _ := f.log.position()
 	running, queued := model.EventTaskID("vpn", eventTestSource, epoch, first.Seq), model.EventTaskID("vpn-2", eventTestSource, epoch, first.Seq)
 	// Replacing and pausing do not affect accepted tasks.
@@ -563,9 +585,12 @@ func TestUnsubscribeCancelsTasks(t *testing.T) {
 			t.Fatal(id, task.State, task.Error)
 		}
 	}
+	if calls := f.calls.Load(); calls != 1 {
+		t.Fatal("queued task ran after unsubscribe; provider calls:", calls)
+	}
 	local(t, t.Context(), f.Node, model.EventsUnsubscribe, map[string]string{"id": "vpn"}, &result)
-	if result.Removed || f.calls.Load() != 1 {
-		t.Fatal("removal is not idempotent", result, f.calls.Load())
+	if result.Removed {
+		t.Fatal("removal is not idempotent", result)
 	}
 }
 

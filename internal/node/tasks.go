@@ -370,11 +370,7 @@ func (n *Node) startTaskContext(parent context.Context, owner string, spec model
 	var stopAuthority func() bool
 	if a, ok := parent.Value(authorityContextKey{}).(authority); ok {
 		ctx = context.WithValue(ctx, authorityContextKey{}, a)
-		lifetime := a.lifetime
-		if a.grant != nil {
-			lifetime = a.grant.ctx
-		}
-		if lifetime != nil {
+		if lifetime := a.executionLifetime(); lifetime != nil {
 			// Do not take delegationMu while holding the task mutex. Admission and
 			// cancellation are serialized by the grant lifetime, not peer EOF.
 			stopAuthority = context.AfterFunc(lifetime, cancel)
@@ -539,8 +535,8 @@ func (n *Node) finishTask(id string, ctx context.Context, result any, artifacts 
 		if err != nil {
 			task.State, task.Error = "failed", persistedTaskError(err.Error())
 		}
-		if ctx.Err() != nil {
-			task.State, task.Error = "cancelled", ctx.Err().Error()
+		if cancelled := executionErr(ctx); cancelled != nil {
+			task.State, task.Error = "cancelled", cancelled.Error()
 		}
 		if n.ctx.Err() != nil {
 			task.State, task.Error = "interrupted", "node stopped during execution"

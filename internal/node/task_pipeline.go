@@ -101,10 +101,10 @@ func (n *Node) runTaskProvider(ctx context.Context, task model.Task, dir string,
 		}
 		notifier.live.Store(nil)
 	}()
-	if err := ctx.Err(); err != nil {
+	n.taskPhase(task.ID, "executing")
+	if err := executionErr(ctx); err != nil {
 		return nil, err
 	}
-	n.taskPhase(task.ID, "executing")
 	result, err := n.providers[task.Spec.Capability].Run(ctx, task.Spec.Args, Execution{Dir: dir, Log: output, Owner: task.Owner})
 	if result == nil {
 		return nil, err

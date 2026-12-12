@@ -122,6 +122,26 @@ type authority struct {
 	accept func() (settled func(), err error)
 }
 
+func (a authority) executionLifetime() context.Context {
+	if a.grant != nil {
+		return a.grant.ctx
+	}
+	return a.lifetime
+}
+
+// A grant or subscription can end before its AfterFunc callback gets to
+// cancel the execution context. Check both at admission and completion.
+func executionErr(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	a, _ := ctx.Value(authorityContextKey{}).(authority)
+	if lifetime := a.executionLifetime(); lifetime != nil {
+		return lifetime.Err()
+	}
+	return nil
+}
+
 var errDelegationUsed = errors.New("delegated instruction has already been used; reconcile its effects before requesting new work")
 
 func discoveryMethod(method string) bool {

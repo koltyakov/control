@@ -39,7 +39,7 @@ func (n *Node) providerSlots(capability string) (*providerPool, string) {
 }
 
 func acquireProviderSlot(ctx context.Context, pool *providerPool) (func(), error) {
-	if err := ctx.Err(); err != nil {
+	if err := executionErr(ctx); err != nil {
 		return nil, err
 	}
 	if pool == nil {
@@ -68,7 +68,7 @@ func acquireProviderSlot(ctx context.Context, pool *providerPool) (func(), error
 	}
 	// Cancellation can race with a newly available slot. Do not start work
 	// that was cancelled while it was waiting for capacity.
-	if err := ctx.Err(); err != nil {
+	if err := executionErr(ctx); err != nil {
 		pool.release()
 		return nil, err
 	}
