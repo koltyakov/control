@@ -1,0 +1,449 @@
+/* Notifications */
+.bell {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+  flex-shrink: 0;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  box-shadow: var(--shadow);
+  color: var(--text);
+}
+.bell:hover,
+.bell[aria-expanded="true"] {
+  background: var(--soft);
+}
+.bell .icon {
+  width: 18px;
+  height: 18px;
+}
+.bell-count {
+  position: absolute;
+  top: -5px;
+  left: 22px;
+  min-width: 16px;
+  padding: 0 4px;
+  border-radius: 8px;
+  background: var(--action);
+  color: var(--action-text);
+  box-shadow: 0 0 0 2px var(--panel);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 16px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.bell-menu {
+  width: 400px;
+  max-width: calc(100vw - 24px);
+  max-height: calc(100dvh - 72px);
+  padding: 0;
+  overflow-y: auto;
+}
+.bell-heading,
+.bell-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 42px;
+  padding: 8px 14px;
+}
+.desktop-notices {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin: 0;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border);
+  cursor: pointer;
+}
+.desktop-notices small {
+  display: block;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 400;
+}
+/* A switch drawn on the native checkbox. */
+.desktop-notices input {
+  position: relative;
+  flex-shrink: 0;
+  width: 32px;
+  min-height: 18px;
+  height: 18px;
+  margin: 0;
+  padding: 0;
+  appearance: none;
+  border-radius: 9px;
+  background: var(--track);
+  cursor: pointer;
+  transition: background 0.12s;
+}
+.desktop-notices input::before {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--subtle);
+  transition: transform 0.12s;
+}
+.desktop-notices input:checked {
+  border-color: var(--action);
+  background: var(--action);
+}
+.desktop-notices input:checked::before {
+  background: var(--action-text);
+  transform: translateX(14px);
+}
+.desktop-notices input:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+#bell-list,
+.notice-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+#bell-list {
+  border-block: 1px solid var(--border);
+}
+#bell-list li + li,
+.notice-item + .notice-item {
+  border-top: 1px solid var(--border);
+}
+.bell-empty {
+  padding: 28px 14px;
+  color: var(--muted);
+  font-size: 13px;
+  text-align: center;
+}
+/* Two lines: title, age and unread dot; then machine and message. */
+.bell-notice {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto 8px;
+  gap: 2px 10px;
+  align-items: center;
+  padding: 9px 14px;
+}
+.bell-notice:hover,
+.notice-item:has(> .notice-row:hover, > .notice-clear:hover) {
+  background: var(--hover);
+}
+.bell-notice:focus-visible,
+.notice-row:focus-visible {
+  outline-offset: -2px;
+}
+.bell-notice .notice-title,
+.bell-detail {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bell-notice .notice-title {
+  grid-column: 2;
+}
+.bell-age {
+  grid-column: 3;
+  color: var(--subtle);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.bell-notice .unread-dot {
+  grid-column: 4;
+  grid-row: 1;
+}
+.bell-detail {
+  grid-column: 2 / 5;
+  color: var(--muted);
+  font-size: 12px;
+}
+.bell-machine {
+  color: var(--text);
+}
+.bell-detail .notice-message {
+  display: inline;
+  font-size: inherit;
+}
+.bell-detail .notice-message::before {
+  content: " · ";
+}
+.text-button {
+  padding: 2px 0;
+  background: transparent;
+  color: var(--action);
+  font-size: 12px;
+}
+.text-button:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.notice-icon {
+  display: inline-flex;
+  color: var(--muted);
+}
+.notice-icon.error {
+  color: var(--bar-bad);
+}
+.notice-icon.warning {
+  color: var(--bar-warn);
+}
+.notice-title,
+.notice-message {
+  display: block;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.notice-title {
+  font-weight: 500;
+}
+.unread .notice-title {
+  font-weight: 600;
+}
+.notice-message {
+  color: var(--muted);
+}
+.unread {
+  background: var(--action-soft);
+}
+.unread-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--action);
+}
+.notice-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+}
+.notice-clear {
+  margin-right: 12px;
+  color: var(--subtle);
+}
+.notice-clear .icon {
+  width: 14px;
+  height: 14px;
+}
+.notice-head,
+.notice-row {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) minmax(0, 150px) minmax(0, 170px) 64px 8px 16px;
+  gap: 16px;
+  align-items: center;
+}
+/* Matches the table headers elsewhere. The right padding also covers the
+   clear button beside each row: 32px wide with 12px after it. */
+.notice-head {
+  height: 36px;
+  padding: 0 52px 0 20px;
+  border-bottom: 1px solid var(--border);
+  background: var(--table-head);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+.notice-row {
+  width: 100%;
+  padding: 12px 8px 12px 20px;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+}
+.notice-machine {
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+/* Offline stays on one line: the name is muted, with a tooltip saying why. */
+.notice-machine.offline {
+  color: var(--subtle);
+}
+.notice-type,
+.notice-time {
+  color: var(--muted);
+}
+.notice-time {
+  font-size: 12px;
+  text-align: right;
+  white-space: nowrap;
+}
+.notice-chevron {
+  color: var(--subtle);
+}
+.open .notice-chevron {
+  transform: rotate(180deg);
+}
+/* The open part is a quiet strip under its row holding the event's JSON,
+   indented to the title column, with a copy button in the corner. */
+.notice-detail {
+  grid-column: 1 / -1;
+  padding: 12px 52px 14px 52px;
+  border-top: 1px solid var(--border);
+  background: var(--table-head);
+}
+.notice-json {
+  position: relative;
+}
+.notice-detail pre {
+  max-height: 420px;
+  margin: 0;
+  /* Room for the copy button over the first line. */
+  padding-right: 48px;
+  overflow-y: auto;
+}
+.notice-copy {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  min-width: 28px;
+  min-height: 28px;
+  padding: 6px;
+}
+.notice-copy .icon {
+  width: 14px;
+  height: 14px;
+}
+.notice-detail pre,
+.notice-setup pre {
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--input);
+  color: var(--text);
+  font:
+    12px/1.6 ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.notice-read {
+  display: flex;
+  gap: 8px;
+}
+/* Filters and the loaded/unread count can be wider than the panel above the
+   narrow layout, such as at 768px with a scrollbar. The count then moves to
+   its own line, still right-aligned, instead of overflowing. */
+.notice-tools {
+  flex-wrap: wrap;
+}
+.notice-settings {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 20px;
+  border-top: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 12px;
+}
+.notice-settings .select-trigger.filter {
+  min-width: 96px;
+  min-height: 30px;
+  font-size: 12px;
+}
+.notice-remark {
+  display: flex;
+  gap: 10px;
+  padding: 10px 20px;
+  border-bottom: 1px solid var(--border);
+  background: var(--table-head);
+  color: var(--muted);
+  font-size: 12px;
+}
+.notice-remark strong {
+  color: var(--text);
+  font-weight: 500;
+}
+.notice-remark span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.notice-setup {
+  max-width: 640px;
+  margin: 20px auto 0;
+  text-align: left;
+}
+.notice-setup pre {
+  margin: 6px 0 16px;
+}
+
+@media (max-width: 650px) {
+  .notice-tools .state-filter,
+  .notice-tools .result-count {
+    flex: 1 0 100%;
+    margin: 0;
+  }
+  .notice-tools .state-filter button {
+    flex: 1 0 auto;
+    justify-content: center;
+    padding-inline: 6px;
+  }
+  .notice-tools .select-trigger.filter {
+    flex: 1 1 40%;
+    min-width: 0;
+  }
+  .notice-tools .select-value {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .notice-row {
+    grid-template-columns: 16px minmax(0, 1fr) auto 16px;
+    gap: 2px 10px;
+    align-items: start;
+    padding: 12px 4px 12px 16px;
+  }
+  .notice-row .notice-icon,
+  .notice-chevron {
+    margin-top: 2px;
+  }
+  .notice-machine {
+    grid-column: 2;
+    grid-row: 2;
+    color: var(--muted);
+    font-size: 12px;
+  }
+  .notice-type,
+  .notice-row > .unread-dot,
+  .notice-row > span:empty {
+    display: none;
+  }
+  .notice-time {
+    grid-column: 3;
+    grid-row: 1;
+  }
+  .notice-chevron {
+    grid-column: 4;
+    grid-row: 1;
+  }
+  .notices .panel-heading {
+    flex-wrap: wrap;
+  }
+  .notice-item {
+    align-items: start;
+  }
+  .notice-clear {
+    margin: 5px 4px 0 0;
+  }
+  /* Rows stack their columns on narrow screens, so headings would not match. */
+  .notice-head {
+    display: none;
+  }
+  .notice-detail {
+    padding: 12px 16px 12px 42px;
+  }
+  .notice-settings {
+    padding-inline: 16px;
+  }
+  .notice-remark {
+    padding-inline: 16px;
+  }
+}

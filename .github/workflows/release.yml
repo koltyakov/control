@@ -23,7 +23,7 @@ env:
 jobs:
   verify:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - name: Validate release ref
         shell: bash
@@ -50,7 +50,11 @@ jobs:
       - name: Verify dependencies
         run: go mod verify
       - name: Run vet and race tests
-        run: make check
+        # The CLI, client, gateway and node suites all sync state to disk.
+        # Limit competing packages on slow runners, keeping parallel tests within each.
+        env:
+          GOFLAGS: -p=2
+        run: make check TEST_TIMEOUT=900s
       - name: Test WebRTC and relay deployments
         env:
           CONTROL_TEST_SUITE: e2e

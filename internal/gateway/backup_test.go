@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/gofrs/flock"
@@ -86,7 +87,14 @@ func backupAuditEvents(t *testing.T, g *Gateway) []string {
 func TestOnlineBackupDuringMutationsRestoresIntoGateway(t *testing.T) {
 	dir := t.TempDir()
 	g, s := gatewayAt(t, dir)
-	ctx := context.Background()
+	closeGateway := sync.OnceFunc(func() {
+		s.Close()
+		if err := g.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	defer closeGateway()
+	ctx := t.Context()
 	alice, a := createTestUser(t, s, "alice")
 	worker, err := identity.Generate()
 	if err != nil {
@@ -95,20 +103,8 @@ func TestOnlineBackupDuringMutationsRestoresIntoGateway(t *testing.T) {
 	if rawPeer(t, s.URL, a.Key, "worker", alice.ID, worker) == nil {
 		t.Fatal("machine registration failed")
 	}
-	const total = 60
-	done := make(chan error, 1)
-	go func() {
-		admin := testAdmin{URL: s.URL, Key: superKey}
-		for i := range total {
-			if err := admin.JSON(ctx, "POST", "/v1/admin/users", map[string]string{"name": fmt.Sprintf("seq-%03d", i)}, nil); err != nil {
-				done <- err
-				return
-			}
-		}
-		done <- nil
-	}()
 	out := t.TempDir()
-	previous, backups := 0, 0
+	backups := 0
 	check := func(path string) int {
 		t.Helper()
 		info, err := VerifyBackup(ctx, path)
@@ -121,21 +117,31 @@ func TestOnlineBackupDuringMutationsRestoresIntoGateway(t *testing.T) {
 				t.Fatalf("backup holds a non-prefix of acknowledged mutations: %v", names)
 			}
 		}
-		if len(names) < previous {
-			t.Fatalf("later backup lost acknowledged accounts: %d < %d", len(names), previous)
-		}
-		previous = len(names)
 		return len(names)
 	}
-	var mutationErr error
-	for finished := false; !finished; {
-		select {
-		case mutationErr = <-done:
-			finished = true
-		default:
-		}
+	// Race each snapshot against a batch of commits. Join the writer after
+	// VACUUM INTO so it cannot starve the separate audit insert on slow disks.
+	const total, batch = 60, 10
+	admin := testAdmin{URL: s.URL, Key: superKey}
+	var writer sync.WaitGroup
+	backupSnapshotHook = writer.Wait
+	defer func() { backupSnapshotHook = nil }()
+	for first := 0; first < total; first += batch {
+		var mutationErr error
+		writer.Go(func() {
+			for i := first; i < first+batch; i++ {
+				if err := admin.JSON(ctx, "POST", "/v1/admin/users", map[string]string{"name": fmt.Sprintf("seq-%03d", i)}, nil); err != nil {
+					mutationErr = err
+					return
+				}
+			}
+		})
 		path := filepath.Join(out, fmt.Sprintf("during-%d.db", backups))
 		info, err := Backup(ctx, dir, path)
+		writer.Wait() // Also join on errors before the snapshot hook.
+		if mutationErr != nil {
+			t.Fatal("gateway mutations failed during backup:", mutationErr)
+		}
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -147,11 +153,10 @@ func TestOnlineBackupDuringMutationsRestoresIntoGateway(t *testing.T) {
 		} else if runtime.GOOS != "windows" && st.Mode().Perm() != 0600 {
 			t.Fatalf("backup mode %v", st.Mode().Perm())
 		}
-		check(path)
+		if got := check(path); got < first || got > first+batch {
+			t.Fatalf("snapshot has %d accounts, want between %d and %d", got, first, first+batch)
+		}
 		backups++
-	}
-	if mutationErr != nil {
-		t.Fatal("gateway mutations failed during backups:", mutationErr)
 	}
 	final := filepath.Join(out, "final.db")
 	if _, err := Backup(ctx, dir, final); err != nil {
@@ -181,10 +186,7 @@ func TestOnlineBackupDuringMutationsRestoresIntoGateway(t *testing.T) {
 		t.Fatalf("backup directory holds temporary files: %v", names)
 	}
 
-	s.Close()
-	if err := g.Close(); err != nil {
-		t.Fatal(err)
-	}
+	closeGateway()
 	restored := t.TempDir()
 	data, err := os.ReadFile(final)
 	if err != nil {

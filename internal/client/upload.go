@@ -390,8 +390,11 @@ func sendUpload(ctx context.Context, conn net.Conn, f *os.File, info os.FileInfo
 	result.ResumedFrom = ready.Offset
 	result.BytesSent = sent
 	if sendErr != nil {
-		var remote *model.RPCError
-		if errors.As(completed.err, &remote) {
+		// Closing before Finish can make the worker report EOF. Keep the
+		// local source_changed error that caused the close, but prefer a
+		// worker rejection over a stream write error.
+		var local, remote *model.RPCError
+		if !errors.As(sendErr, &local) && errors.As(completed.err, &remote) {
 			return result, completed.err
 		}
 		return result, sendErr

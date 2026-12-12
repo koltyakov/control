@@ -1056,6 +1056,8 @@ Bound message shapes, in-flight requests, handler concurrency, expiry and replay
 
 ## D117: Strip console comments during Go bundling
 
+The classic-script scope in this decision is superseded by [D220](#d220-native-browser-modules-for-the-console).
+
 Keep JSDoc and explanatory comments in editable console JavaScript, but omit them from binaries produced by `cmd/control-bundle`. Use esbuild's Go API to remove comments and excess whitespace, then supply temporary copies through Go's build overlay for native and cross-platform builds. Preserve top-level names and classic-script scope without module bundling, identifier mangling, source maps, or runtime minification.
 
 This extends D079's embedded console while keeping the existing Go-only build command. It avoids checked-in generated assets, stale copies, source rewrites, and a Node.js build dependency. Direct Go development builds still embed original source. See [console bundling](console.md).
@@ -1947,3 +1949,9 @@ Both Hybrid profiles used to report `downloading` before either checked the [sha
 ## D219: End gateway switch grace at registration
 
 The gateway can restart before a node has received an offer, so that node may have no update to acknowledge. Track the gateway disconnect in [D218](#d218-managed-restart-and-cache-progress) separately from a node restart or proxy hold. Registration ends only the gateway grace. This restores live health without weakening the confirmation required by [D050](#d050-end-update-display-on-confirmed-resumption).
+
+## D220: Native browser modules for the console
+
+Load `console.js` as the entry module. Each feature owns its rendering and actions and imports the helpers it uses. This removes the dependency on classic scripts sharing globals and loading in a particular order. Browser tests import the same modules as the page.
+
+The browser makes more static requests, but development and release builds serve the same module paths. Keep the per-file Go overlay from [D117](#d117-strip-console-comments-during-go-bundling) so deployment still requires only the Control binary.

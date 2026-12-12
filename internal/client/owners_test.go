@@ -19,7 +19,9 @@ import (
 func TestStableOwnerAccessRulesPreserveTransportBoundGrants(t *testing.T) {
 	const token = "owner-access-rules-test-token-123456"
 	const account = "owner-access-account-key-1234567890"
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	// This budget covers gateway setup, three client registrations and the
+	// artifact round trip, including durable writes on the gateway and worker.
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	g, err := gateway.New(t.TempDir(), token, gateway.Options{SuperuserKey: account})
 	if err != nil {
@@ -83,5 +85,8 @@ func TestStableOwnerAccessRulesPreserveTransportBoundGrants(t *testing.T) {
 	}
 	if err := other.Download(ctx, artifact, 0, io.Discard); err == nil {
 		t.Fatal("transport grant authorized another process sharing task ownership")
+	}
+	if err := ctx.Err(); err != nil {
+		t.Fatal("fixture expired before verifying transport denial:", err)
 	}
 }

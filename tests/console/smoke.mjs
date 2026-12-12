@@ -201,6 +201,25 @@ async function cli(args) {
   return output;
 }
 const readStates = (page) => page.evaluate(() => JSON.stringify(localStorage));
+// waitForFunction treats a pending import promise as a truthy result. Poll the
+// resolved value instead, including in background tabs without animation frames.
+const waitForModule = (page, check, arg) =>
+  until(() => page.evaluate(check, arg), `Console did not settle: ${check.name || check}`);
+// Playwright evaluates these functions in the document. Import the same module
+// instances as the page, including live bindings that change on sign-out.
+const idle = async () => !(await import("/console/static/state.js")).state.busy;
+const refreshConsole = async (manual = false) => (await import("/console/static/console.js")).refresh(manual);
+const logoutConsole = async () => {
+  const { api } = await import("/console/static/api.js");
+  const { showLogin } = await import("/console/static/console.js");
+  await api("logout", "POST");
+  showLogin();
+};
+const noticesSettled = async () => {
+  const { noticeReads, noticeQueue } = await import("/console/static/events.js");
+  return noticeReads === 0 && noticeQueue.size === 0;
+};
+const desktopEnabled = async () => (await import("/console/static/events.js")).desktopNotices();
 const unreadCount = (page) => page.locator("#bell-count").evaluate((badge) => (badge.hidden ? "" : badge.textContent));
 async function untilUnread(page, count) {
   await until(async () => {
@@ -361,7 +380,7 @@ async function assertNotificationFixtures(browser) {
   const titles = () => page.locator(".notice-item .notice-title").allTextContents();
   const settled = async () => {
     await refreshPage(page);
-    await page.waitForFunction(() => noticeReads === 0 && noticeQueue.size === 0);
+    await waitForModule(page, noticesSettled);
   };
   try {
     for (let i = 60; i > 0; i--) add(alpha, i * 10 * minute, "notice.a", { title: "alpha " + i });
@@ -380,8 +399,8 @@ async function assertNotificationFixtures(browser) {
     assert.equal((await titles()).length, 65);
     assert.equal(await page.getByRole("button", { name: "Load older", exact: true }).count(), 0);
     const reads = alpha.reads;
-    await page.evaluate(() => refresh());
-    await page.waitForFunction(() => !state.busy);
+    await page.evaluate(refreshConsole);
+    await waitForModule(page, idle);
     assert.equal(alpha.reads, reads, "An unchanged position must not be read again");
 
     // More new events than one page leave no hidden gap.
@@ -449,7 +468,13 @@ async function assertNotificationFixtures(browser) {
     Object.assign(beta, { epoch: "epoch-2", events: [], base: 0 });
     add(beta, 20 * minute, "notice.b", { title: "Copied from before" });
     add(beta, 0, "notice.b", { title: "First of the new log" });
-    await until(async () => { await settled(); return (await page.evaluate(() => noticeSources.size)) === 2 && beta.reads > 0 && (await page.evaluate((id) => noticeSources.get(id).epoch, beta.id)) === "epoch-2"; }, "A replaced log was not read");
+    await until(async () => {
+      await settled();
+      return beta.reads > 0 && await page.evaluate(async (id) => {
+        const { noticeSources } = await import("/console/static/events.js");
+        return noticeSources.size === 2 && noticeSources.get(id).epoch === "epoch-2";
+      }, beta.id);
+    }, "A replaced log was not read");
     assert.equal(await unreadCount(page), "1");
     await pageLink(page, "events");
     await page.locator(".notice-remark").filter({ hasText: "Some older notifications from beta may be missing" }).waitFor();
@@ -471,8 +496,8 @@ async function assertNotificationFixtures(browser) {
       await page.locator(".notice-remark").filter({ hasText: "Could not read alpha" }).waitFor();
       assert.deepEqual(await titles(), before);
       const failed = alpha.reads;
-      await page.evaluate(() => refresh());
-      await page.waitForFunction(() => !state.busy);
+      await page.evaluate(refreshConsole);
+      await waitForModule(page, idle);
       assert.equal(alpha.reads, failed, "A failed read must wait before the next try");
     }
     alpha.failure = null;
@@ -514,8 +539,11 @@ async function assertNotificationFixtures(browser) {
     await page.setViewportSize({ width: 1280, height: 900 });
 
     // Signing out forgets every notice and keeps only read positions.
-    await page.evaluate(async () => { await api("logout", "POST"); showLogin(); });
-    assert.deepEqual(await page.evaluate(() => [noticeSources.size, document.querySelector("#bell-list").textContent.includes("alpha"), pendingAlerts.size]), [0, false, 0]);
+    await page.evaluate(logoutConsole);
+    assert.deepEqual(await page.evaluate(async () => {
+      const { noticeSources, pendingAlerts } = await import("/console/static/events.js");
+      return [noticeSources.size, document.querySelector("#bell-list").textContent.includes("alpha"), pendingAlerts.size];
+    }), [0, false, 0]);
     assert.doesNotMatch(await readStates(page), /Office VPN|burst|notice\./);
     assert.deepEqual(errors, []);
   } finally {
@@ -536,7 +564,7 @@ async function assertClearedNotifications(browser) {
   const titles = () => page.locator(".notice-item .notice-title").allTextContents();
   const settled = async () => {
     await refreshPage(page);
-    await page.waitForFunction(() => noticeReads === 0 && noticeQueue.size === 0);
+    await waitForModule(page, noticesSettled);
   };
   const undo = () => page.locator("#toast").getByRole("button", { name: "Undo", exact: true }).click();
   const screenshot = async (name) => {
@@ -574,7 +602,12 @@ async function assertClearedNotifications(browser) {
     await page.getByRole("button", { name: "Load older", exact: true }).click();
     await page.getByText("29 days", { exact: true }).waitFor();
     // An unread notification stays, however old it is.
-    await page.evaluate((id) => { readState.nodes[id].seq = 1; render(); }, beta.id);
+    await page.evaluate(async (id) => {
+      const { readState } = await import("/console/static/events.js");
+      const { requestRender } = await import("/console/static/state.js");
+      readState.nodes[id].seq = 1;
+      requestRender();
+    }, beta.id);
     assert.deepEqual((await titles()).slice(-2), ["29 days", "31 days"]);
     await page.getByRole("button", { name: "Mark all read", exact: true }).click();
     assert.ok(!(await titles()).includes("31 days"));
@@ -627,7 +660,7 @@ async function assertClearedNotifications(browser) {
     assert.deepEqual(await titles(), ["After clearing"]);
     assert.equal(await unreadCount(page), "1");
     await other.getByRole("button", { name: "Clear After clearing", exact: true }).click();
-    await page.waitForFunction(() => !notices().length, undefined, { polling: 50 });
+    await waitForModule(page, async () => !(await import("/console/static/events.js")).notices().length);
     await other.close();
     // A new log has new numbers, and nothing of it was cleared.
     Object.assign(alpha, { epoch: "epoch-2", events: [], base: 0 });
@@ -636,12 +669,13 @@ async function assertClearedNotifications(browser) {
     assert.deepEqual(await titles(), ["New log"]);
     // Positions of events that the machine dropped are not kept.
     await page.getByRole("button", { name: "Clear New log", exact: true }).click();
-    assert.deepEqual(await page.evaluate((id) => loadCleared()[id].also, alpha.id), [1]);
+    const cleared = async (id) => (await import("/console/static/events.js")).loadCleared()[id].also;
+    assert.deepEqual(await page.evaluate(cleared, alpha.id), [1]);
     alpha.base = 1;
     add(alpha, 0, "notice.a", { title: "Second" });
     await settled();
     await page.getByRole("button", { name: "Clear Second", exact: true }).click();
-    assert.deepEqual(await page.evaluate((id) => loadCleared()[id].also, alpha.id), [2]);
+    assert.deepEqual(await page.evaluate(cleared, alpha.id), [2]);
 
     add(alpha, 0, "notice.parsec.open", { title: "Parsec is open on G7" });
     add(beta, 0, "notice.backup", { title: "Backup failed", message: "No space left", level: "error", database: "orders", exit: 28, path: "/var/backups/orders/nightly" });
@@ -710,13 +744,17 @@ async function assertDesktopNotifications(browser) {
   const shown = (tab) => tab.evaluate(() => window.desktop.shown.map((n) => ({ title: n.title, ...n.options, closed: n.closed })));
   // What the polling timer does, without waiting for it. Background tabs get no
   // animation frames, so nothing here may wait for one.
-  const when = (tab, check) => tab.waitForFunction(check, undefined, { polling: 50 });
   const poll = async (tab) => {
     await tab.evaluate(async () => {
+      const { state } = await import("/console/static/state.js");
+      const { refresh } = await import("/console/static/console.js");
       while (state.busy) await new Promise((resolve) => setTimeout(resolve, 10));
       await refresh();
     });
-    await when(tab, () => noticeReads === 0 && noticeQueue.size === 0 && pendingAlerts.size === 0);
+    await waitForModule(tab, async () => {
+      const { noticeReads, noticeQueue, pendingAlerts } = await import("/console/static/events.js");
+      return noticeReads === 0 && noticeQueue.size === 0 && pendingAlerts.size === 0;
+    });
     await tab.evaluate(() => navigator.locks.request("fixture", () => new Promise((resolve) => setTimeout(resolve, 50))));
   };
   const toggle = page.getByRole("switch", { name: "Desktop notifications", exact: false });
@@ -731,8 +769,8 @@ async function assertDesktopNotifications(browser) {
     await leave(page, "hidden");
     add(alpha, 0, "notice.a", { title: "Nobody asked", level: "error" });
     const quiet = alpha.reads;
-    await page.evaluate(() => refresh());
-    await page.waitForFunction(() => !state.busy);
+    await page.evaluate(refreshConsole);
+    await waitForModule(page, idle);
     assert.equal(alpha.reads, quiet);
     await leave(page, false);
     await poll(page);
@@ -743,17 +781,20 @@ async function assertDesktopNotifications(browser) {
     assert.equal(await toggle.isChecked(), false);
     await page.evaluate(() => { window.desktop.answer = "default"; });
     await page.locator("#desktop-notices").click();
-    await page.waitForFunction(() => window.desktop.asked === 1 && !desktopAsking);
+    await waitForModule(page, async () => window.desktop.asked === 1 && !(await import("/console/static/events.js")).desktopAsking);
     assert.equal(await toggle.isChecked(), false);
     assert.equal(await toggle.isEnabled(), true);
     await page.evaluate(() => { window.desktop.answer = "denied"; });
     await page.locator("#desktop-notices").click();
     await hint.filter({ hasText: "Blocked for this site" }).waitFor();
     assert.equal(await toggle.isDisabled(), true);
-    assert.equal(await page.evaluate(() => localStorage.getItem(desktopKey())), null);
-    await page.evaluate(() => { Object.assign(window.desktop, { permission: "default", answer: "granted" }); syncDesktopSwitch(); });
+    assert.equal(await page.evaluate(async () => localStorage.getItem((await import("/console/static/events.js")).desktopKey())), null);
+    await page.evaluate(async () => {
+      Object.assign(window.desktop, { permission: "default", answer: "granted" });
+      (await import("/console/static/events.js")).syncDesktopSwitch();
+    });
     await page.locator("#desktop-notices").click();
-    await page.waitForFunction(() => desktopNotices());
+    await waitForModule(page, desktopEnabled);
     assert.equal(await toggle.isChecked(), true);
     if (process.env.CONTROL_CONSOLE_SCREENSHOTS) {
       await mkdir(process.env.CONTROL_CONSOLE_SCREENSHOTS, { recursive: true });
@@ -809,7 +850,7 @@ async function assertDesktopNotifications(browser) {
     await other.goto(base + "/console#machines");
     await other.locator(".machine-table").waitFor();
     await poll(other);
-    assert.equal(await other.evaluate(() => desktopNotices()), true);
+    assert.equal(await other.evaluate(desktopEnabled), true);
     await leave(other, "hidden");
     await leave(page, "hidden");
     add(beta, 0, "notice.b", { title: "Only once", level: "error" });
@@ -824,9 +865,9 @@ async function assertDesktopNotifications(browser) {
     assert.equal([...(await shown(page)), ...(await shown(other))].some((n) => n.title === "Other tab in front"), false);
     await other.locator("#bell").click();
     await other.locator("#desktop-notices").click();
-    await when(page, () => !desktopNotices());
+    await waitForModule(page, async () => !(await import("/console/static/events.js")).desktopNotices());
     await other.locator("#desktop-notices").click();
-    await when(page, () => desktopNotices());
+    await waitForModule(page, desktopEnabled);
     await other.close();
 
     // A browser that only has the interface turns it off and says so.
@@ -834,19 +875,20 @@ async function assertDesktopNotifications(browser) {
     add(alpha, 0, "notice.a", { title: "Cannot be shown", level: "error" });
     await poll(page);
     await page.locator("#toast").filter({ hasText: "cannot show desktop notifications" }).waitFor();
-    assert.equal(await page.evaluate(() => desktopNotices()), false);
+    assert.equal(await page.evaluate(desktopEnabled), false);
 
     const stored = await readStates(page);
     assert.doesNotMatch(stored, /Backup failed|private-|notice\./, "Browser storage must hold no event content");
     await page.evaluate(async () => {
+      const { saveDesktopChoice, showDesktopAlert, notices } = await import("/console/static/events.js");
       window.desktop.unsupported = false;
       saveDesktopChoice(true);
       await showDesktopAlert(notices().slice(0, 1).map((n) => ({ ...n, epoch: "fixture" })));
     });
     assert.equal((await shown(page)).at(-1).closed, false);
-    await page.evaluate(async () => { await api("logout", "POST"); showLogin(); });
+    await page.evaluate(logoutConsole);
     assert.equal((await shown(page)).at(-1).closed, true, "Signing out must remove shown notifications");
-    assert.equal(await page.evaluate(() => desktopNotices()), false);
+    assert.equal(await page.evaluate(desktopEnabled), false);
     assert.deepEqual(errors, []);
   } finally {
     await context.close();
@@ -966,8 +1008,8 @@ async function assertOwnerLabels(page, token) {
     assert.deepEqual(worker.nodeLabels, { zone: "lab", gpu: "none" });
     assert.deepEqual(worker.removedLabels, ["zone"]);
     await until(async () => {
-      await page.evaluate(() => refresh(true));
-      return page.evaluate(() => state.snapshot?.nodes.some((n) => n.ownerLabels?.pool === "render"));
+      await page.evaluate(refreshConsole, true);
+      return page.evaluate(async () => (await import("/console/static/state.js")).state.snapshot?.nodes.some((n) => n.ownerLabels?.pool === "render"));
     }, "Snapshot did not include owner labels");
     await openDrawer();
     assert.deepEqual((await drawerLabels()).sort(), ["gpu=a100owner", "pool=renderowner", "zone=labremoved"]);
@@ -1018,7 +1060,7 @@ async function assertDrawerRefresh(page, token) {
   const chips = () => page.locator("#dialog .labels .label-chip").allTextContents();
   const refreshUntil = (check, message) =>
     until(async () => {
-      await page.evaluate(() => refresh(true));
+      await page.evaluate(refreshConsole, true);
       return check();
     }, message);
   const edit = page.getByRole("button", { name: "Edit labels for renamed-worker", exact: true });
@@ -1062,8 +1104,8 @@ async function assertDrawerRefresh(page, token) {
     await page.locator("#machine-menu").waitFor();
     await setLabels({ set: { menu: "open" } });
     await until(async () => {
-      await page.evaluate(() => refresh(true));
-      return page.evaluate(() => state.snapshot?.nodes.some((n) => n.ownerLabels?.menu === "open"));
+      await page.evaluate(refreshConsole, true);
+      return page.evaluate(async () => (await import("/console/static/state.js")).state.snapshot?.nodes.some((n) => n.ownerLabels?.menu === "open"));
     }, "Snapshot did not include the label set while the menu was open");
     assert.ok(await page.locator("#machine-menu").evaluate((menu) => menu.matches(":popover-open")), "Refresh closed the drawer menu");
     assert.ok(!(await chips()).includes("menu=openowner"), "Drawer updated under an open menu");
@@ -1079,13 +1121,13 @@ async function assertDrawerRefresh(page, token) {
     await owner.fill("draft");
     await setLabels({ set: { later: "1" } });
     await until(async () => {
-      await page.evaluate(() => refresh(true));
-      return page.evaluate(() => state.snapshot?.nodes.some((n) => n.ownerLabels?.later === "1"));
+      await page.evaluate(refreshConsole, true);
+      return page.evaluate(async () => (await import("/console/static/state.js")).state.snapshot?.nodes.some((n) => n.ownerLabels?.later === "1"));
     }, "Snapshot did not include the label set under the editor");
     assert.equal(await owner.inputValue(), "draft", "Refresh replaced the label editor");
     await page.keyboard.press("Escape");
     await page.locator("#dialog").waitFor({ state: "hidden" });
-    assert.equal(await page.evaluate(() => state.details), null, "A closed drawer still receives refreshes");
+    assert.equal(await page.evaluate(async () => (await import("/console/static/state.js")).state.details), null, "A closed drawer still receives refreshes");
   } finally {
     await setLabels({ reset: ["cli", "menu", "later"] });
   }
@@ -1176,9 +1218,9 @@ async function assertAsyncConsoleOwnership(browser) {
       await page.getByRole("button", { name: "Close dialog", exact: true }).click();
       assert.equal(await page.locator("#dialog").isVisible(), true, "Pending issuance must resist dismissal");
       if (outcome === "expiry") {
-        await page.waitForFunction(() => !state.busy);
+        await waitForModule(page, idle);
         await page.route("**/console/api/status", (route) => route.fulfill({ status: 401, body: "session expired" }));
-        await page.evaluate(() => refresh(true));
+        await page.evaluate(refreshConsole, true);
         await page.locator("#login").waitFor({ state: "visible" });
         await page.unroute("**/console/api/status");
         // Sign in without navigation so the old response still reaches its callback.
@@ -1188,7 +1230,7 @@ async function assertAsyncConsoleOwnership(browser) {
         await page.locator("#app").waitFor({ state: "visible" });
       } else if (outcome === "logout") {
         // Another session transition may occur while a credential reply is in flight.
-        await page.evaluate(async () => { await api("logout", "POST"); showLogin(); });
+        await page.evaluate(logoutConsole);
       }
       if (outcome === "uncertain") await request.abort("failed");
       else await request.fulfill({ json: { token: "ctl_async_private_token" } });
@@ -1237,7 +1279,7 @@ async function assertAuditRequestOwnership(browser) {
     await pageLink(page, "activity");
     await page.getByText("key-100", { exact: true }).waitFor();
     newest = 250;
-    await page.evaluate(() => refresh(true));
+    await page.evaluate(refreshConsole, true);
     assert.equal(await page.locator("tbody tr").count(), 100);
     await page.getByRole("button", { name: "Load older", exact: true }).click();
     await page.getByText("key-150", { exact: true }).waitFor();
@@ -1246,7 +1288,7 @@ async function assertAuditRequestOwnership(browser) {
     assert.equal(await page.locator("tbody tr").count(), 250, "Burst reset must leave every event reachable");
 
     const held = await holdRequest(page, "**/console/api/audit?*", "GET");
-    await page.evaluate(() => { void refresh(true); });
+    await page.evaluate(async () => { void (await import("/console/static/console.js")).refresh(true); });
     const stale = await held.pending;
     await page.locator("#audit-category").selectOption("machine");
     await held.remove();
@@ -1733,6 +1775,33 @@ async function assertPageBoundsAndLastUsed() {
   });
   try {
     await login(page, "@operator");
+    // The operator sees all nine links. A native gutter used to push the
+    // collapsed icons left and cover the phone menu's rounded corners.
+    await page.setViewportSize({ width: 1280, height: 530 });
+    await page.locator("#collapse-nav").click();
+    const navigation = page.locator("#navigation");
+    assert.ok(await navigation.evaluate((nav) => nav.scrollHeight <= nav.clientHeight),
+      "The full rail should fit a short desktop window");
+    for (const width of [1280, 390]) {
+      await page.setViewportSize({ width, height: 400 });
+      if (width === 390) await page.locator("#nav-toggle").click();
+      const layout = await navigation.evaluate((nav) => ({
+        overflow: nav.scrollHeight > nav.clientHeight,
+        gutter: nav.offsetWidth - nav.clientWidth,
+        centered: [...nav.querySelectorAll("a")].every((link) => {
+          const icon = link.querySelector("svg").getBoundingClientRect();
+          return Math.abs(icon.x + icon.width / 2 - nav.getBoundingClientRect().x - nav.offsetWidth / 2) < 1;
+        }),
+      }));
+      assert.ok(layout.overflow, "The fixture needs scrolling navigation");
+      assert.equal(layout.gutter, 0, `Navigation gutter at ${width}px`);
+      if (width === 1280) assert.ok(layout.centered, "Rail icons must stay centered");
+      await navigation.locator('a[href="#updates"]').focus();
+      assert.ok(await navigation.evaluate((nav) => nav.scrollTop > 0), "Focus must reveal the last link");
+      if (width === 390) await page.keyboard.press("Escape");
+    }
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.locator("#collapse-nav").click();
     const pages = [["overview", "Fleet overview"], ["keys", "Access keys"], ["users", "Accounts"]];
     for (const width of [1440, 1024, 390]) {
       await page.setViewportSize({ width, height: 900 });
@@ -1871,6 +1940,8 @@ async function pageLink(page, hash) {
 
 async function refreshPage(page) {
   await page.evaluate(async () => {
+    const { state } = await import("/console/static/state.js");
+    const { refresh } = await import("/console/static/console.js");
     // Wait and request in the same browser turn so the polling timer cannot
     // start between a separate idle check and a manual refresh.
     const deadline = Date.now() + 10000;
@@ -1895,7 +1966,8 @@ async function assertAuxiliaryRefreshTimestamp(page, snapshot) {
   try {
     await pageLink(page, "keys");
     await refreshPage(page);
-    const initialTime = await page.evaluate((time) => clock(time), first);
+    const clock = async (time) => (await import("/console/static/ui.js")).clock(time);
+    const initialTime = await page.evaluate(clock, first);
     const previousContent = await page.locator("#page-content").innerText();
     assert.doesNotMatch(previousContent, /Fetching current records/);
 
@@ -1910,7 +1982,7 @@ async function assertAuxiliaryRefreshTimestamp(page, snapshot) {
     assert.equal(await banner.isHidden(), true, "Successful refresh clears the warning");
     await page.route(keysURL, unavailable);
     await refreshPage(page);
-    const refreshedTime = await page.evaluate((time) => clock(time), second);
+    const refreshedTime = await page.evaluate(clock, second);
     assert.equal(await banner.textContent(), `Keys unavailable. Last update ${refreshedTime}.`);
   } finally {
     await page.unroute(keysURL, unavailable);
@@ -1999,7 +2071,9 @@ async function assertOverviewFullFleet(page, snapshot) {
 }
 
 async function assertCustomMachineOrder(page, snapshot) {
-  await page.evaluate(() => {
+  const machineOrder = async () => (await import("/console/static/state.js")).state.machineOrder;
+  await page.evaluate(async () => {
+    const { state } = await import("/console/static/state.js");
     state.sort = "name";
     state.descending = false;
   });
@@ -2063,7 +2137,7 @@ async function assertCustomMachineOrder(page, snapshot) {
     assert.deepEqual(await names.allTextContents(), ["alpha", "beta-pair", "disabled", "offline"]);
     await page.getByRole("button", { name: "Reorder alpha", exact: true }).click();
     assert.equal(await dialog.isVisible(), false, "Clicking an icon must not open details or reorder");
-    assert.equal(await page.evaluate(() => localStorage.getItem(machineOrderStorageKey())), null);
+    assert.equal(await page.evaluate(async () => localStorage.getItem((await import("/console/static/machines.js")).machineOrderStorageKey())), null);
     await drag("beta-pair", "alpha", false, true);
     assert.deepEqual(await names.allTextContents(), ["alpha", "beta-pair", "disabled", "offline"], "Escape must cancel without saving");
     const landing = await drag("beta-pair", "alpha", false, false, async () => {
@@ -2081,7 +2155,7 @@ async function assertCustomMachineOrder(page, snapshot) {
     await drag("beta-pair", "offline", true);
     assert.equal(await names.last().textContent(), "beta-pair", "Dropping after the last row must append");
     await drag("beta-pair", "alpha");
-    const savedBeforeOutside = await page.evaluate(() => [...state.machineOrder]);
+    const savedBeforeOutside = await page.evaluate(machineOrder);
     const outsideHandle = page.getByRole("button", { name: "Reorder beta-pair", exact: true }),
       outsideStart = await outsideHandle.boundingBox();
     await page.mouse.move(outsideStart.x + 10, outsideStart.y + 10);
@@ -2089,15 +2163,15 @@ async function assertCustomMachineOrder(page, snapshot) {
     await page.mouse.move(outsideStart.x + 10, 20, { steps: 8 });
     assert.equal(await page.locator(".machine-drop-placeholder").isVisible(), false, "Outside the list there must be no valid drop slot");
     await page.mouse.up();
-    assert.deepEqual(await page.evaluate(() => state.machineOrder), savedBeforeOutside, "Dropping outside must not change the order");
+    assert.deepEqual(await page.evaluate(machineOrder), savedBeforeOutside, "Dropping outside must not change the order");
     await page.mouse.move(outsideStart.x + 10, outsideStart.y + 10);
     await page.mouse.down();
     await page.mouse.move(outsideStart.x + 10, outsideStart.y + 90, { steps: 8 });
     await page.setViewportSize({ width: 1300, height: 950 });
-    await page.waitForFunction(() => machineDrag === null);
+    await waitForModule(page, async () => (await import("/console/static/machine-drag.js")).machineDrag === null);
     await page.mouse.up();
     assert.equal(await page.locator(".machine-drop-placeholder").count(), 0, "Resizing must cancel cached row geometry and clear the slot");
-    assert.deepEqual(await page.evaluate(() => state.machineOrder), savedBeforeOutside);
+    assert.deepEqual(await page.evaluate(machineOrder), savedBeforeOutside);
     await page.setViewportSize({ width: 1440, height: 1000 });
     await page.locator('.context-choice[data-id="order-system"]').click();
     assert.equal(await page.locator(".machine-table tbody tr").first().getAttribute("data-id"), "order-system", "Chip changes must not move Hybrid hosts");
@@ -2122,12 +2196,14 @@ async function assertCustomMachineOrder(page, snapshot) {
     await page.locator('#account-menu [data-action="logout"]').click();
     await page.locator("#modal-form button[type=submit]").click();
     await page.locator("#login").waitFor({ state: "visible" });
-    assert.deepEqual(await page.evaluate(() => state.machineOrder), [], "Sign-out must clear the in-memory fleet preference");
+    assert.deepEqual(await page.evaluate(machineOrder), [], "Sign-out must clear the in-memory fleet preference");
     await login(page, "browser-owner");
     await page.getByRole("button", { name: "beta-pair", exact: true }).waitFor();
     assert.deepEqual(await names.allTextContents(), ["beta-pair", "aardvark-renamed", "a-new", "z-new"], "Sign-in must restore this fleet's saved order");
 
-    const scoped = await page.evaluate(() => {
+    const scoped = await page.evaluate(async () => {
+      const { state } = await import("/console/static/state.js");
+      const { machineOrderStorageKey, loadMachineOrder } = await import("/console/static/machines.js");
       const original = state.session,
         originalKey = machineOrderStorageKey(),
         saved = loadMachineOrder();
@@ -2222,7 +2298,8 @@ async function assertCustomMachineOrder(page, snapshot) {
     nodes = previousNodes;
     await refreshPage(page);
 
-    const invalid = await page.evaluate(() => {
+    const invalid = await page.evaluate(async () => {
+      const { machineOrderStorageKey, loadMachineOrder } = await import("/console/static/machines.js");
       const key = machineOrderStorageKey();
       return ["broken JSON", "{}", "[null]", '["node:valid",42]', '["foreign:bad"]'].map((value) => {
         localStorage.setItem(key, value);
@@ -2233,7 +2310,9 @@ async function assertCustomMachineOrder(page, snapshot) {
     });
     assert.ok(invalid.every((order) => order.length === 0), "Malformed preferences must fall back safely");
   } finally {
-    await page.evaluate(() => {
+    await page.evaluate(async () => {
+      const { state } = await import("/console/static/state.js");
+      const { machineOrderStorageKey } = await import("/console/static/machines.js");
       localStorage.removeItem(machineOrderStorageKey());
       state.machineOrder = [];
       state.sort = "name";
@@ -2670,7 +2749,7 @@ async function assertWorkerSecrets(page) {
   assert.equal(record.value, "private-browser-replacement");
   assert.equal(record.createdAt, created);
   assert.notEqual(record.updatedAt, created);
-  const updated = await page.evaluate((value) => date(value), record.updatedAt);
+  const updated = await page.evaluate(async (value) => (await import("/console/static/ui.js")).date(value), record.updatedAt);
   assert.equal(await page.locator(".secret-table tbody td").nth(1).textContent(), updated, "The returned list must show the new update timestamp");
   await page.getByRole("button", { name: "Close dialog", exact: true }).click();
   const metadataURL = "**/console/api/fleet/nodes/*/secrets";
@@ -2764,8 +2843,13 @@ async function assertProxyChips(page, snapshot) {
   const chips = (id) => row(id).locator(".proxy-tag");
   const close = () => page.getByRole("button", { name: "Close dialog", exact: true }).click();
   try {
-    await page.waitForFunction(() => !state.busy);
-    await page.evaluate(() => { state.contexts.clear(); state.filter = "all"; state.search = ""; });
+    await waitForModule(page, idle);
+    await page.evaluate(async () => {
+      const { state } = await import("/console/static/state.js");
+      state.contexts.clear();
+      state.filter = "all";
+      state.search = "";
+    });
     await pageLink(page, "machines");
     await refreshPage(page);
     await row(host.id).waitFor();
@@ -2794,8 +2878,9 @@ async function assertProxyChips(page, snapshot) {
     assert.ok((await proxySection.textContent()).includes("1 machine"));
     assert.ok(!/children|retiring|0 invitations/.test(await proxySection.textContent()), "The summary must not expose internal context counts or removal waits");
     await close();
-    assert.equal(await page.evaluate(() => dependentsText({ invitations: 0, children: 0, retiring: 1, machines: 0 })), "", "A removal wait belongs in settings, not the summary");
-    assert.equal(await page.evaluate(() => dependentsText({ invitations: 1, children: 2, retiring: 0 })), " · 2 contexts, 1 pending invitation", "Older gateway counts must not be mislabeled as machines");
+    const dependents = async (data) => (await import("/console/static/proxy.js")).dependentsText(data);
+    assert.equal(await page.evaluate(dependents, { invitations: 0, children: 0, retiring: 1, machines: 0 }), "", "A removal wait belongs in settings, not the summary");
+    assert.equal(await page.evaluate(dependents, { invitations: 1, children: 2, retiring: 0 }), " · 2 contexts, 1 pending invitation", "Older gateway counts must not be mislabeled as machines");
 
     host.online = false;
     host.status = "offline";
@@ -2851,7 +2936,7 @@ async function assertProxyChips(page, snapshot) {
   } finally {
     await page.setViewportSize({ width: 1440, height: 1000 });
     await page.unroute("**/console/api/status", statusRoute);
-    await page.evaluate(() => { state.contexts.clear(); });
+    await page.evaluate(async () => { (await import("/console/static/state.js")).state.contexts.clear(); });
     await refreshPage(page);
   }
 }
@@ -2867,7 +2952,7 @@ async function assertProxyChoicesRecoverInOpenForm(page, snapshot) {
   page.on("request", observe);
   await page.route("**/console/api/status", statusRoute);
   try {
-    await page.waitForFunction(() => !state.busy);
+    await waitForModule(page, idle);
     await pageLink(page, "machines");
     await refreshPage(page);
     await page.locator(".heading-actions [data-action=add]").click();
@@ -3026,7 +3111,8 @@ async function assertHybridUnregister(page, snapshot) {
 
 async function assertMachineRefreshLayout(page, snapshot) {
   const viewport = page.viewportSize(),
-    originalPage = await page.evaluate(() => state.page),
+    originalPage = await page.evaluate(async () => (await import("/console/static/state.js")).state.page),
+    onPage = async (name) => (await import("/console/static/state.js")).state.page === name,
     baseNode = {
       ...snapshot.nodes[0], id: "refresh-layout", name: "refresh-host",
       online: true, disabled: false, controlPending: false, status: "summary",
@@ -3056,7 +3142,7 @@ async function assertMachineRefreshLayout(page, snapshot) {
       steady.system.gpus = gpus;
       for (const pageName of ["overview", "machines"]) {
         await page.evaluate((name) => { location.hash = name; }, pageName);
-        await page.waitForFunction((name) => state.page === name, pageName);
+        await waitForModule(page, onPage, pageName);
         for (const width of [1440, 1366, 1024, 768]) {
           await page.setViewportSize({ width, height: 1000 });
           Object.assign(node, structuredClone(baseNode));
@@ -3098,7 +3184,7 @@ async function assertMachineRefreshLayout(page, snapshot) {
     await page.unroute("**/console/api/status", statusRoute);
     await page.setViewportSize(viewport);
     await page.evaluate((name) => { location.hash = name; }, originalPage);
-    await page.waitForFunction((name) => state.page === name, originalPage);
+    await waitForModule(page, onPage, originalPage);
     await refreshPage(page);
   }
 }
@@ -3204,10 +3290,12 @@ async function assertHybridGrouping(page, snapshot) {
   gpu.usagePercent = 67;
   await refreshPage(page);
   assert.equal(await row.locator(".machine-menu-button").getAttribute("data-id"), user.id, "Telemetry fallback must not retarget management actions");
-  await page.evaluate(() => refresh(true));
+  await page.evaluate(refreshConsole, true);
   await assertSystemMetrics();
   assert.equal(await row.getAttribute("data-id"), user.id, "Polling must preserve User selection while displaying System telemetry");
-  const sortedIDs = await page.evaluate(() => {
+  const sortedIDs = await page.evaluate(async () => {
+    const { state } = await import("/console/static/state.js");
+    const { sortedMachines, groupedMachines } = await import("/console/static/machines.js");
     const previous = { sort: state.sort, descending: state.descending };
     try {
       return ["cpu", "gpu", "memory", "disk", "peers"].map((sort) => {
@@ -3355,7 +3443,11 @@ async function assertHybridGrouping(page, snapshot) {
   assert.equal(await row.locator("meter").count(), 0, "Both offline contexts must leave live resources unknown");
   assert.equal(await row.locator(".gpu-usage").getAttribute("title"), gpu.name, "Offline rows must retain GPU model tooltips");
   assert.deepEqual(await row.locator(".counter").allTextContents(), ["Direct peers –", "Relayed peers –", "Tunnels –"]);
-  assert.equal(await row.locator(".status-column small").textContent(), await page.evaluate((lastSeen) => "Seen " + age(lastSeen).split(" ")[0] + " ago", system.lastSeen), "Offline host age uses the most recently seen context");
+  const seen = await page.evaluate(async (lastSeen) => {
+    const { age } = await import("/console/static/ui.js");
+    return "Seen " + age(lastSeen).split(" ")[0] + " ago";
+  }, system.lastSeen);
+  assert.equal(await row.locator(".status-column small").textContent(), seen, "Offline host age uses the most recently seen context");
   await assertOfflineChip("User", true);
   await assertOfflineChip("System", true);
   await page.locator('[data-action="filter-state"][data-filter="offline"]').click();
@@ -3729,7 +3821,7 @@ try {
     0,
   );
   // Polling replaces the table but must preserve the open menu and its focus.
-  await page.evaluate(() => refresh(true));
+  await page.evaluate(refreshConsole, true);
   assert.equal(await machineMenu.isVisible(), true);
   assert.equal(await actions.getAttribute("aria-expanded"), "true");
   await page.keyboard.press("Escape");
@@ -3854,7 +3946,9 @@ try {
   assert.equal(await page.locator("#proxy-worker-field").count(), 0);
   await page.locator("#modal-form [data-action=close]").click();
   for (const readiness of ["offline", "stale", "ready"]) {
-    await page.evaluate((readiness) => {
+    await page.evaluate(async (readiness) => {
+      const { state } = await import("/console/static/state.js");
+      const { addMachine } = await import("/console/static/invitations.js");
       const n = state.snapshot.nodes.find((entry) => entry.name === "renamed-worker");
       n.proxyEndpoints = [{ url: "http://10.0.0.5:3128", state: readiness }];
       addMachine();
@@ -3872,7 +3966,8 @@ try {
     "Opening connection choices must not create an invitation");
 
   const os = await publishInstallers();
-  const groupedInvitations = await page.evaluate(() => {
+  const groupedInvitations = await page.evaluate(async () => {
+    const { groupInvitations } = await import("/console/static/invitations.js");
     const shared = { expiresAt: new Date(Date.now() + 60000).toISOString() };
     return groupInvitations([
       { ...shared, id: "system-first", name: "paired-system", hybridId: "pair", hybridRole: "system", redeemedId: "system-node" },
@@ -4287,7 +4382,8 @@ try {
   await page.getByText("Selected version", { exact: true }).waitFor();
   // Global update status includes workers outside the operator's snapshot.
   // Identical progress can mean either a live reservation or a parked peer.
-  const admissions = await page.evaluate(() => {
+  const admissions = await page.evaluate(async () => {
+    const { renderUpdates } = await import("/console/static/accounts.js");
     const host = document.createElement("div");
     host.innerHTML = renderUpdates({
       nodes: { connected: { paused: true }, parked: { paused: true }, restarting: { paused: true }, resumed: {} },

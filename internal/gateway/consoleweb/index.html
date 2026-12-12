@@ -8,15 +8,21 @@
     <link rel="icon" href="/console/static/favicon.ico" sizes="16x16 32x32 48x48" />
     <link rel="icon" href="/console/static/favicon-32.png" type="image/png" sizes="32x32" />
     <link rel="apple-touch-icon" href="/console/static/apple-touch-icon.png" sizes="180x180" />
+    <link rel="stylesheet" href="/console/static/tokens.css" />
     <link rel="stylesheet" href="/console/static/console.css" />
-    <script src="/console/static/events.js" defer></script>
-    <script src="/console/static/console.js" defer></script>
+    <link rel="stylesheet" href="/console/static/access.css" />
+    <link rel="stylesheet" href="/console/static/machines.css" />
+    <link rel="stylesheet" href="/console/static/dialogs.css" />
+    <link rel="stylesheet" href="/console/static/events.css" />
+    <link rel="stylesheet" href="/console/static/login.css" />
+    <link rel="stylesheet" href="/console/static/navigation.css" />
+    <script type="module" src="/console/static/console.js"></script>
   </head>
   <body>
     <a class="skip" href="#content">Skip to content</a>
     <section id="login" class="login-layout" hidden>
-      <!-- Decorative peer mesh. console.js generates a new one for every view;
-           colors and motion come from console.css. -->
+      <!-- Decorative peer mesh. login.js generates a new one for every view;
+           colors and motion come from login.css. -->
       <svg class="login-backdrop" aria-hidden="true" focusable="false">
         <defs>
           <radialGradient id="login-glow-a">

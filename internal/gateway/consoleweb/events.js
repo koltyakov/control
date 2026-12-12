@@ -1,13 +1,15 @@
 // @ts-check
-"use strict";
+/** @import { Machine } from "./api.js" */
+import { api } from "./api.js";
+import { state, requestRender } from "./state.js";
+import { $, find, errorMessage, esc, icon, age, date, plural, empty, toast } from "./ui.js";
+
 /**
  * Notifications: events that machines share with the console.
  *
  * The gateway only says where each machine's shared events stand. This file
  * reads them from the machines, decrypts them here and keeps them in memory.
  * Browser storage holds positions and settings, and no event content.
- *
- * It loads before console.js, so nothing at its top level may use that file.
  *
  * @typedef {{epoch: string, seq?: number}} EventPosition
  * @typedef {{key: string, nonce: string, ciphertext: string}} SealedEvents
@@ -173,7 +175,7 @@ window.addEventListener("storage", (event) => {
 });
 
 /** @returns {void} */
-function startNotices() {
+export function startNotices() {
   resetNotices();
   noticesStarted = Date.now();
   readState = loadReadState();
@@ -189,7 +191,7 @@ function startNotices() {
   updateBell();
 }
 /** @returns {void} */
-function resetNotices() {
+export function resetNotices() {
   clearTimeout(alertTimer);
   noticeSources.clear();
   noticeQueue.clear();
@@ -223,7 +225,7 @@ function positionKey(position) {
 // Called with each snapshot. It reads only where something changed, and never
 // holds up the snapshot itself.
 /** @param {boolean} manual @returns {void} */
-function syncNotices(manual) {
+export function syncNotices(manual) {
   const nodes = state.snapshot?.nodes || [],
     known = new Set(nodes.map((n) => n.id)),
     now = Date.now();
@@ -668,7 +670,7 @@ function saveDesktopChoice(on) {
   }
 }
 /** @returns {boolean} */
-function desktopNotices() {
+export function desktopNotices() {
   return !!state.session && desktopOn && "Notification" in window && Notification.permission === "granted";
 }
 /** @returns {void} */
@@ -807,7 +809,7 @@ function openNotice(key) {
     scrollToNotice = key;
     Object.assign(noticeFilter, { level: "", node: "", type: "" });
   }
-  if (state.page === "events") render();
+  if (state.page === "events") requestRender();
   else location.hash = "#events";
 }
 
@@ -822,7 +824,7 @@ function noticeAge(n) {
 /** @returns {void} */
 function updateNotices() {
   updateBell();
-  if (state.page === "events") render();
+  if (state.page === "events") requestRender();
 }
 /** @returns {void} */
 function updateBell() {
@@ -922,7 +924,7 @@ function renderNotices() {
 // Polling keeps the filters alive, as on Activity. They are rebuilt only for
 // new choices, and not while one of them is open.
 /** @param {HTMLElement} content @returns {void} */
-function renderEventsPage(content) {
+export function renderEventsPage(content) {
   const template = document.createElement("template");
   template.innerHTML = renderNotices();
   const choices = /** @param {ParentNode} root */ (root) =>
@@ -953,7 +955,7 @@ function renderEventsPage(content) {
 }
 // Leaving the page is what makes the notices on it read.
 /** @returns {void} */
-function leaveEventsPage() {
+export function leaveEventsPage() {
   /** @type {NodeListOf<HTMLElement>} */
   const rows = document.querySelectorAll(".notice-item[data-notice]");
   markNoticesRead(new Set([...rows].map((row) => row.dataset.notice || "")));
@@ -968,7 +970,7 @@ async function loadOlderNotices() {
     visible = () => notices().filter(matchesNoticeFilter).length,
     target = visible() + eventPageLimit;
   loadingOlder = true;
-  render();
+  requestRender();
   try {
     for (let i = 0; i < 8 && visible() < target; i++) {
       const next = (state.snapshot?.nodes || [])
@@ -1006,7 +1008,7 @@ async function loadOlderNotices() {
 /** @param {Set<string>} set @param {string} key @returns {void} */
 function toggleNotice(set, key) {
   if (!set.delete(key)) set.add(key);
-  render();
+  requestRender();
 }
 document.addEventListener("click", async (event) => {
   if (!(event.target instanceof Element)) return;
@@ -1025,7 +1027,7 @@ document.addEventListener("click", async (event) => {
   const id = button.dataset.id || "";
   switch (button.dataset.action) {
     case "events-read": markNoticesRead(null); break;
-    case "events-level": noticeFilter.level = button.dataset.filter || ""; render(); break;
+    case "events-level": noticeFilter.level = button.dataset.filter || ""; requestRender(); break;
     case "notices-clear": {
       const inBell = !!button.closest("#bell-menu"),
         filtered = !inBell && (noticeFilter.level || noticeFilter.node || noticeFilter.type);
@@ -1042,7 +1044,7 @@ document.addEventListener("click", async (event) => {
       (next && find(`.notice-clear[data-id="${CSS.escape(next.key)}"]`) || $("#content")).focus({ preventScroll: true });
       break;
     }
-    case "events-unfilter": Object.assign(noticeFilter, { level: "", node: "", type: "" }); render(); break;
+    case "events-unfilter": Object.assign(noticeFilter, { level: "", node: "", type: "" }); requestRender(); break;
     case "events-older": await loadOlderNotices(); break;
     case "event-toggle": toggleNotice(openNotices, id); break;
     case "event-copy": {
@@ -1065,7 +1067,7 @@ document.addEventListener("change", (event) => {
     return;
   }
   else return;
-  render();
+  requestRender();
 });
 document.getElementById("desktop-notices-switch")?.addEventListener("change", (event) => {
   if (event.target instanceof HTMLInputElement) void chooseDesktop(event.target.checked);
@@ -1093,3 +1095,5 @@ document.getElementById("bell-menu")?.addEventListener("toggle", (event) => {
   if (!keepBellUnread) markNoticesRead(shown);
   keepBellUnread = false;
 });
+
+export { noticeSources, noticeQueue, pendingAlerts, noticeReads, readState, notices, loadCleared, desktopKey, desktopAsking, saveDesktopChoice, syncDesktopSwitch, showDesktopAlert };

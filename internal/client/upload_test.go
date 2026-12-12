@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -243,9 +244,9 @@ func TestUploadRejectsExplicitAPIWithoutReadingSource(t *testing.T) {
 	}
 }
 
-func TestUploadRejectsIncompleteCompletionReceipt(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
+func uploadSendFixture(t *testing.T) (*os.File, os.FileInfo, upload.Ready) {
+	t.Helper()
+	ctx := t.Context()
 	data := []byte("payload")
 	sum, err := upload.Hash(ctx, bytes.NewReader(data), int64(len(data)))
 	if err != nil {
@@ -264,11 +265,70 @@ func TestUploadRejectsIncompleteCompletionReceipt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = f.Close() }()
+	t.Cleanup(func() { _ = f.Close() })
 	info, err := f.Stat()
 	if err != nil {
 		t.Fatal(err)
 	}
+	return f, info, ready
+}
+
+// Keep replies readable after the sender closes its write side, as can
+// happen with a buffered terminal frame on a multiplexed stream.
+type uploadReplyConn struct {
+	net.Conn
+	replies io.Reader
+}
+
+func (c uploadReplyConn) Read(p []byte) (int, error) { return c.replies.Read(p) }
+
+func TestUploadSourceChangeSurvivesWorkerEOF(t *testing.T) {
+	f, info, ready := uploadSendFixture(t)
+	if err := os.WriteFile(f.Name(), []byte("changed"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	sender, worker := net.Pipe()
+	replies, reply := io.Pipe()
+	defer func() { _ = sender.Close(); _ = replies.Close() }()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	stop := context.AfterFunc(ctx, func() { _ = worker.Close(); _ = reply.Close() })
+	defer stop()
+	done := make(chan error, 1)
+	go func() {
+		defer func() { _ = worker.Close(); _ = reply.Close() }()
+		buf := make([]byte, upload.BlockSize+8)
+		for {
+			kind, _, err := upload.ReadRecord(worker, buf)
+			if err != nil {
+				if !errors.Is(err, io.EOF) {
+					done <- err
+					return
+				}
+				e := model.OperationError(err, "unknown")
+				done <- wire.WriteFrame(reply, upload.Progress{Result: ready.Result, Code: e.Code, Error: e.Message})
+				return
+			}
+			if kind == upload.FinishRecord {
+				done <- errors.New("sender requested publication of changed source")
+				return
+			}
+		}
+	}()
+	result, err := sendUpload(ctx, uploadReplyConn{sender, replies}, f, info, ready, nil)
+	if workerErr := <-done; workerErr != nil {
+		t.Fatal(workerErr)
+	}
+	var rpc *model.RPCError
+	if !errors.As(err, &rpc) || rpc.Code != "source_changed" || result.BytesSent != ready.Size {
+		t.Fatal("expected source_changed after sending the changed payload", result, err)
+	}
+}
+
+func TestUploadRejectsIncompleteCompletionReceipt(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	f, info, ready := uploadSendFixture(t)
 	a, b := net.Pipe()
 	defer func() { _ = b.Close() }()
 	done := make(chan struct{})
@@ -291,7 +351,7 @@ func TestUploadRejectsIncompleteCompletionReceipt(t *testing.T) {
 	}()
 	stop := context.AfterFunc(ctx, func() { _ = a.Close(); _ = b.Close() })
 	defer stop()
-	if _, err = sendUpload(ctx, b, f, info, ready, nil); err == nil {
+	if _, err := sendUpload(ctx, b, f, info, ready, nil); err == nil {
 		t.Fatal("incomplete receipt accepted as successful publication")
 	}
 	<-done

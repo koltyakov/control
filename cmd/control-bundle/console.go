@@ -11,7 +11,7 @@ import (
 )
 
 // Strip comments, including JSDoc types, only from the copies embedded by Go.
-// Keep top-level names and classic-script scope; do not bundle or mangle them.
+// Preserve module boundaries, relative imports and exported names.
 func consoleOverlay(dir string) (string, error) {
 	pattern, err := filepath.Abs("internal/gateway/consoleweb/*.js")
 	if err != nil {

@@ -4,6 +4,8 @@
 
 The gateway serves a password-protected management console at its public URL. `/` redirects to `/console`, which redirects signed-out visitors to `/login`. HTML, CSS, JavaScript, and icons are embedded in the Control binary. No frontend build, external CDN, separate web service, or Node.js runtime is needed to deploy it.
 
+The [console sources](../internal/gateway/consoleweb/) use native browser modules. `index.html` loads `console.js` and links the shared and feature stylesheets. Keep new modules in this directory and use relative imports with the `.js` extension. Put responsive rules alongside the feature they style.
+
 `make build` and `make bundle` strip JavaScript comments, including JSDoc typing declarations, before embedding the console. The Go bundle builder uses esbuild's Go API and a temporary Go build overlay, leaving editable sources untouched. It removes comments and excess whitespace without bundling modules or mangling names. No generated asset is checked in, and no minifier runs in the deployed binary. A direct `go build ./cmd/control` remains a development build that embeds the original source. See [D117](decisions.md#d117-strip-console-comments-during-go-bundling).
 
 ## Provision browser access

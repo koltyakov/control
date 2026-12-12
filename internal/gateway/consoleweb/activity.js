@@ -1,0 +1,187 @@
+// @ts-check
+/** @import { AuditPage } from "./api.js" */
+/** @import { ConsoleActions } from "./state.js" */
+import { api } from "./api.js";
+import { state, requestRender } from "./state.js";
+import { $, find, esc, date, plural, empty, table, toast } from "./ui.js";
+import { formDialog } from "./dialogs.js";
+
+/** @type {Record<string, [string, string]>} */
+const auditActions = {
+  "session.signin": ["Signed in", "good"],
+  "session.signin_failed": ["Sign-in failed", "bad"],
+  "session.signout": ["Signed out", ""],
+  "key.create": ["Created key", "good"],
+  "key.rename": ["Renamed key", ""],
+  "key.revoke": ["Revoked key", "bad"],
+  "key.reactivate": ["Reactivated key", "warn"],
+  "key.remove": ["Removed revoked key", ""],
+  "invitation.create": ["Created invitation", "good"],
+  "invitation.revoke": ["Revoked invitation", "bad"],
+  "invitation.clear": ["Cleared invitation history", ""],
+  "audit.clear": ["Cleared activity log", "warn"],
+  "machine.enroll": ["Enrolled machine", "good"],
+  "machine.rename": ["Renamed machine", ""],
+  "machine.labels": ["Changed machine labels", ""],
+  "machine.enable": ["Enabled machine", "good"],
+  "machine.disable": ["Disabled machine", "warn"],
+  "machine.unregister": ["Unregistered machine", "bad"],
+  "machine.wake": ["Sent wake packet", ""],
+  "machine.startup": ["Requested startup context", ""],
+  "machine.secrets.set": ["Set worker secret", ""],
+  "machine.secrets.delete": ["Deleted worker secret", ""],
+  "account.create": ["Created account", "good"],
+  "account.disable": ["Disabled account", "bad"],
+  "account.password": ["Set browser password", ""],
+  "update.publish": ["Published update", "warn"],
+  "update.check": ["Checked for release", ""],
+  "gateway.backup": ["Backed up gateway database", "warn"],
+  "vault.enable": ["Enabled fleet lock", "good"],
+  "vault.lock": ["Locked fleet", "good"],
+  "vault.disable": ["Disabled fleet lock", "warn"],
+  "vault.unlock": ["Disabled fleet lock", "warn"],
+  "vault.pause": ["Paused fleet lock", "warn"],
+  "vault.allow": ["Added lock allowance", ""],
+  "vault.revoke": ["Revoked lock allowance", ""],
+  "vault.profile_label": ["Changed saved client name", ""],
+  "vault.gateway": ["Changed operator lock", "warn"],
+};
+/** @param {number} [before] @returns {`audit?${string}`} */
+export function auditPath(before = 0) {
+  const query = new URLSearchParams({ limit: "100" });
+  if (state.auditCategory) query.set("category", state.auditCategory);
+  if (before) query.set("before", String(before));
+  return `audit?${query}`;
+}
+
+// Polling adds newer events above the pages already loaded.
+/** @param {AuditPage} data @returns {AuditPage} */
+export function mergeAudit(data) {
+  const current = state.auxiliary?.page === "activity" ? state.auxiliary.data : null;
+  if (!current?.events?.length) return data;
+  const newest = current.events[0].id;
+  // No overlap: keep a continuous page with its own cursor, not a hidden gap.
+  if (data.next && data.next > newest) {
+    state.generation++;
+    return data;
+  }
+  return {
+    events: [...data.events.filter((e) => e.id > newest), ...current.events],
+    next: current.next,
+  };
+}
+/** @param {string} value @returns {string} */
+function stamp(value) {
+  return new Date(value).toLocaleString([], {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
+}
+/** @returns {string} */
+function renderActivity() {
+  const operator = state.session?.role === "superuser",
+    data = state.auxiliary?.page === "activity" ? state.auxiliary.data : null,
+    categories = [
+      ["", "All activity"],
+      ["session", "Sign-ins"],
+      ["key", "Keys"],
+      ["invitation", "Invitations"],
+      ["machine", "Machines"],
+      ["account", "Accounts"],
+      ["vault", "Access lock"],
+      ...(operator ? [["update", "Updates"]] : []),
+    ];
+  const rows = (data?.events || []).map((e) => {
+    const [label, tone] = auditActions[e.action] || [e.action, ""];
+    return `<tr><td class="muted" title="${esc(date(e.at))}">${esc(stamp(e.at))}</td><td><span class="badge ${tone}"><span class="status-dot"></span>${esc(label)}</span>${e.detail ? `<small class="muted cell-detail">${esc(e.detail)}</small>` : ""}</td><td${e.targetId ? ` title="${esc(e.targetId)}"` : ""}>${e.target ? `<strong>${esc(e.target)}</strong>` : '<span class="muted">—</span>'}</td><td><span>${esc(e.actor || "Unknown")}</span><small class="muted cell-detail">${esc(e.via)}${e.keyId && e.keyId !== "superuser" ? " · " + esc(e.keyId.slice(0, 12)) : ""}</small></td><td class="mono muted">${esc(e.sourceIp || "—")}</td>${operator ? `<td class="muted">${esc(e.userId === "legacy" ? "Operator" : e.fleet || e.userId)}</td>` : ""}</tr>`;
+  });
+  const body = !data
+    ? empty("Loading activity", "Reading the audit log from the gateway.")
+    : rows.length
+      ? table(
+          [
+            "Time",
+            "Action",
+            "Target",
+            "Actor",
+            "Source IP",
+            ...(operator ? ["Fleet"] : []),
+          ],
+          rows,
+        )
+      : empty(
+          state.auditCategory ? "No matching activity" : "No activity yet",
+          "Sign-ins and management changes appear here as they happen.",
+        );
+  return `<section class="panel"><div class="table-tools"><select id="audit-category" class="filter" aria-label="Filter activity">${categories.map(([value, text]) => `<option value="${value}" ${value === state.auditCategory ? "selected" : ""}>${text}</option>`).join("")}</select><span class="result-count">${data ? plural(data.events.length, "event") + (data.next ? " loaded" : "") : ""}</span><span class="audit-actions">${data?.events.length ? '<button class="secondary compact" data-action="clear-audit">Clear log</button>' : ""}</span></div>${body}<div class="audit-footer">${data?.next ? '<button class="secondary compact" data-action="audit-more">Load older</button>' : ""}</div></section>`;
+}
+
+/** @param {HTMLElement} content @returns {void} */
+export function renderActivityPage(content) {
+  if (!find("#audit-category", content)) content.innerHTML = renderActivity();
+  else {
+    // Keep the filter control alive across polling, as on the Machines page.
+    const template = document.createElement("template");
+    template.innerHTML = renderActivity();
+    for (const selector of [
+      ".table-wrap, .empty",
+      ".result-count",
+      ".audit-actions",
+      ".audit-footer",
+    ]) {
+      $(selector, content).replaceWith($(selector, template.content));
+    }
+  }
+}
+
+/** @satisfies {ConsoleActions} */
+export const activityActions = {
+  async "audit-more"({ button, session }) {
+    if (!(button instanceof HTMLButtonElement) || state.auxiliary?.page !== "activity" || !state.auxiliary.data.next) return;
+    const generation = state.generation;
+    button.disabled = true;
+    const before = state.auxiliary.data.next;
+    try {
+      const older = await api(auditPath(before));
+      if (session === state.session && generation === state.generation && state.page === "activity" && state.auxiliary?.page === "activity" && state.auxiliary.data.next === before) {
+        const events = state.auxiliary.data.events,
+          seen = new Set(events.map((e) => e.id));
+        state.auxiliary = {
+          page: "activity",
+          data: {events: [...events, ...older.events.filter((e) => !seen.has(e.id))], next: older.next},
+        };
+        requestRender();
+      }
+    } finally {
+      button.disabled = false;
+    }
+  },
+  "clear-audit"() {
+    const operator = state.session?.role === "superuser";
+    formDialog(
+      "Clear activity log",
+      `<p>Remove events from ${operator ? "every fleet" : "this fleet"}. A record of the clearing stays in each fleet it affects.</p><label>Remove<select name="keep"><option value="">All events</option><option value="7">Events older than 7 days</option><option value="30">Events older than 30 days</option></select></label>`,
+      async (fields, current) => {
+        const days = Number(fields.keep);
+        const result = await api(
+          `audit${days
+              ? "?before=" +
+                encodeURIComponent(
+                  new Date(Date.now() - days * 86400000).toISOString(),
+                )
+              : ""}`,
+          "DELETE",
+        );
+        if (!current()) return;
+        state.generation++;
+        state.auxiliary = null;
+        toast("Removed " + plural(result.removed, "event"));
+      },
+      "Clear log",
+      true,
+    );
+  },
+};

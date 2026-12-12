@@ -42,22 +42,56 @@ func TestUploadCLI(t *testing.T) {
 	if err = w.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
-	c := (client.Client{}).WithStandalone(ctx, client.StandaloneConfig{Gateway: client.Admin{URL: s.URL, Key: account}, StateDir: t.TempDir(), RelayOnly: true, AccountRouting: true})
+	c := (client.Client{}).WithStandalone(ctx, client.StandaloneConfig{Gateway: client.Admin{URL: s.URL, Key: account},
+		StateDir: filepath.Join(installation.Home(), "clients"), RelayOnly: true, AccountRouting: true})
 	defer func() { _ = c.Close() }()
 	file := filepath.Join(t.TempDir(), "local.bin")
 	data := bytes.Repeat([]byte("cli\x00"), 100000)
 	if err = os.WriteFile(file, data, 0600); err != nil {
 		t.Fatal(err)
 	}
-	for _, args := range [][]string{{"start", "worker", file, "remote.bin", "--id", "cli"}, {"status", "worker", "cli"}, {"resume", "worker", "cli", file}, {"abort", "worker", "cli"}} {
-		if err = uploadCLI(ctx, c, args); err != nil {
-			t.Fatal(args, err)
+	// The worker can still hold the stream after returning a publication
+	// receipt. Only read status until it is safe to resume or abort.
+	waitPublished := func(id string) {
+		t.Helper()
+		for {
+			status, err := c.UploadStatus(ctx, "worker", id, false)
+			if err != nil {
+				t.Fatal(id, err)
+			}
+			if status.State != "published" {
+				t.Fatalf("upload %s: expected published, got %s", id, status.State)
+			}
+			if !status.Active {
+				return
+			}
+			select {
+			case <-ctx.Done():
+				t.Fatalf("upload %s still active: %v", id, ctx.Err())
+			case <-time.After(10 * time.Millisecond):
+			}
 		}
 	}
-	got, err := os.ReadFile(filepath.Join(w.Config.WorkDir, "remote.bin"))
-	if err != nil || !bytes.Equal(got, data) {
-		t.Fatal("CLI content", err)
+	exercise := func(id, remote string, invoke func([]string) error) {
+		t.Helper()
+		command := func(args ...string) {
+			t.Helper()
+			if err := invoke(args); err != nil {
+				t.Fatal(args, err)
+			}
+		}
+		command("start", "worker", file, remote, "--id", id)
+		command("status", "worker", id)
+		waitPublished(id)
+		command("resume", "worker", id, file)
+		waitPublished(id)
+		command("abort", "worker", id)
+		got, err := os.ReadFile(filepath.Join(w.Config.WorkDir, remote))
+		if err != nil || !bytes.Equal(got, data) {
+			t.Fatal(id, "CLI content", err)
+		}
 	}
+	exercise("cli", "remote.bin", func(args []string) error { return uploadCLI(ctx, c, args) })
 	for _, args := range [][]string{{}, {"start", "worker"}, {"start", "worker", file, "remote.bin", "--timeout", "25h"}, {"status", "worker", "cli", "unexpected"}} {
 		if err = uploadCLI(ctx, c, args); err == nil {
 			t.Fatal("bad CLI arguments accepted", args)
@@ -65,13 +99,5 @@ func TestUploadCLI(t *testing.T) {
 	}
 	// Go through the real entrypoint too: command routing must initialize an
 	// account client from saved login without requiring a local node profile.
-	for _, args := range [][]string{{"upload", "start", "worker", file, "entrypoint.bin", "--id", "entrypoint"}, {"upload", "status", "worker", "entrypoint"}, {"upload", "resume", "worker", "entrypoint", file}, {"upload", "abort", "worker", "entrypoint"}} {
-		if err = run(ctx, args); err != nil {
-			t.Fatal("saved-login CLI entrypoint", args, err)
-		}
-	}
-	got, err = os.ReadFile(filepath.Join(w.Config.WorkDir, "entrypoint.bin"))
-	if err != nil || !bytes.Equal(got, data) {
-		t.Fatal("entrypoint content", err)
-	}
+	exercise("entrypoint", "entrypoint.bin", func(args []string) error { return run(ctx, append([]string{"upload"}, args...)) })
 }
