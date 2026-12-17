@@ -2,23 +2,23 @@ name: Release
 
 on:
   push:
-    tags: ["v*.*.*"]
+    tags: ["v*.*.*", "!v*-rehearsal"]
   workflow_dispatch:
     inputs:
-      tag:
-        description: Tag to release
-        required: true
-        type: string
+      notarize:
+        description: Rehearsal only. Submit to Apple instead of just signing and authenticating
+        type: boolean
+        default: false
 
 concurrency:
-  group: release-${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+  group: release-${{ github.ref }}
   cancel-in-progress: false
 
 permissions:
   contents: read
 
 env:
-  RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+  RELEASE_TAG: ${{ github.ref_name }}
 
 jobs:
   verify:
@@ -56,12 +56,108 @@ jobs:
           GOFLAGS: -p=2
         run: make check TEST_TIMEOUT=900s
       - name: Test WebRTC and relay deployments
+        if: github.event_name == 'push'
         env:
           CONTROL_TEST_SUITE: e2e
         run: make test-compose
 
-  build:
+  macos:
     needs: verify
+    if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
+    runs-on: macos-15
+    timeout-minutes: 20
+    environment:
+      name: macos-signing
+      deployment: false
+    outputs:
+      submission_id: ${{ steps.sign.outputs.submission_id }}
+      archive_sha256: ${{ steps.sign.outputs.archive_sha256 }}
+      code_hashes: ${{ steps.sign.outputs.code_hashes }}
+      arm64: ${{ steps.sign.outputs.arm64 }}
+      amd64: ${{ steps.sign.outputs.amd64 }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Build both Darwin executables with the release compiler
+        run: |
+          go build -o "$RUNNER_TEMP/bundle" ./cmd/control-bundle
+          for arch in arm64 amd64; do
+            GOOS=darwin GOARCH="$arch" "$RUNNER_TEMP/bundle" --version "$RELEASE_TAG" \
+              --repository "$GITHUB_REPOSITORY" --binary "$RUNNER_TEMP/darwin/control_darwin_$arch"
+          done
+      - name: Verify Developer ID signatures and Apple credentials
+        id: sign
+        env:
+          APPLE_CERTIFICATE_P12_BASE64: ${{ secrets.APPLE_CERTIFICATE_P12_BASE64 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_API_KEY_P8_BASE64: ${{ secrets.APPLE_API_KEY_P8_BASE64 }}
+          APPLE_SIGNING_IDENTITY: ${{ vars.APPLE_SIGNING_IDENTITY }}
+          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+          APPLE_API_KEY_ID: ${{ vars.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ vars.APPLE_API_ISSUER_ID }}
+          MODE: ${{ (github.event_name == 'push' || inputs.notarize) && 'submit' || 'check' }}
+        run: bash scripts/sign-macos.sh "$MODE" control "$RUNNER_TEMP/darwin"
+      - uses: actions/upload-artifact@v7
+        if: github.event_name == 'push'
+        with:
+          name: signed-darwin
+          path: ${{ runner.temp }}/darwin/control_darwin_*
+          if-no-files-found: error
+          retention-days: 1
+
+  notary:
+    needs: macos
+    if: github.event_name == 'push' || inputs.notarize
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    environment:
+      name: macos-signing
+      deployment: false
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Wait for acceptance and verify both tickets
+        env:
+          APPLE_API_KEY_P8_BASE64: ${{ secrets.APPLE_API_KEY_P8_BASE64 }}
+          APPLE_API_KEY_ID: ${{ vars.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ vars.APPLE_API_ISSUER_ID }}
+          SUBMISSION_ID: ${{ needs.macos.outputs.submission_id }}
+          SUBMISSION_SHA256: ${{ needs.macos.outputs.archive_sha256 }}
+          CODE_HASHES: ${{ needs.macos.outputs.code_hashes }}
+        run: node scripts/wait-notary.mjs
+
+  tickets:
+    needs: [macos, notary]
+    if: github.event_name == 'push'
+    runs-on: macos-15
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: signed-darwin
+      - name: Check the submitted executables online
+        env:
+          ARM64: ${{ needs.macos.outputs.arm64 }}
+          AMD64: ${{ needs.macos.outputs.amd64 }}
+        run: |
+          [[ $ARM64 =~ ^[a-f0-9]{64}$ && $AMD64 =~ ^[a-f0-9]{64}$ ]]
+          printf '%s  control_darwin_arm64\n%s  control_darwin_amd64\n' "$ARM64" "$AMD64" | shasum -a 256 -c -
+          for file in control_darwin_arm64 control_darwin_amd64; do
+            chmod +x "$file"
+            codesign --verify --strict --check-notarization "$file"
+          done
+
+  build:
+    needs: [macos, tickets]
+    if: github.event_name == 'push' && !endsWith(github.ref_name, '-rehearsal')
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -88,8 +184,15 @@ jobs:
           printf '%s' "$RELEASE_SIGNING_PUBLIC_KEYS" |
             ./release-tools/control-sign --check-keys \
               --repository "$GITHUB_REPOSITORY" --key-id "$RELEASE_SIGNING_KEY_ID"
-      - name: Build release bundle
-        run: go run ./cmd/control-bundle --version "$RELEASE_TAG"
+      - uses: actions/download-artifact@v8
+        with:
+          name: signed-darwin
+          path: dist
+      - name: Build release bundle around the verified Darwin binaries
+        env:
+          SIGNED_ARM64_SHA256: ${{ needs.macos.outputs.arm64 }}
+          SIGNED_AMD64_SHA256: ${{ needs.macos.outputs.amd64 }}
+        run: go run ./cmd/control-bundle --version "$RELEASE_TAG" --signed-darwin
       - name: Verify bundle checksums
         run: make release-check
       - name: Upload unsigned bundle and signer
@@ -104,6 +207,7 @@ jobs:
 
   publish:
     needs: build
+    if: github.event_name == 'push' && !endsWith(github.ref_name, '-rehearsal')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     environment: release

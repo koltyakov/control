@@ -34,6 +34,7 @@ func build() error {
 	dir := flag.String("out", "dist", "bundle directory")
 	check := flag.Bool("check", false, "verify an existing bundle in --out and exit")
 	binary := flag.String("binary", "", "build a single native executable instead of a bundle")
+	signedDarwin := flag.Bool("signed-darwin", false, "use notarized Darwin files already in --out and verify the signing job digests")
 	repository := flag.String("repository", "", "embedded GitHub owner/repository; defaults to the source repository")
 	version := flag.String("version", "", "version override (default: git describe --tags --always --dirty, or dev)")
 	platforms := flag.String("platforms", "linux/amd64,linux/arm64,darwin/amd64,darwin/arm64,windows/amd64,windows/arm64", "comma-separated OS/architecture pairs")
@@ -100,9 +101,12 @@ func build() error {
 	for i := range manifest.Assets {
 		a := &manifest.Assets[i]
 		path := filepath.Join(*dir, a.File)
-		fmt.Fprintln(os.Stderr, "building", a.OS+"/"+a.Arch)
-		if err := compile(path, *a); err != nil {
-			return err
+		prebuilt := *signedDarwin && a.OS == "darwin"
+		if !prebuilt {
+			fmt.Fprintln(os.Stderr, "building", a.OS+"/"+a.Arch)
+			if err := compile(path, *a); err != nil {
+				return err
+			}
 		}
 		f, err := os.Open(path)
 		if err != nil {
@@ -115,6 +119,9 @@ func build() error {
 			return err
 		}
 		a.SHA256 = hex.EncodeToString(hash.Sum(nil))
+		if prebuilt && a.SHA256 != os.Getenv("SIGNED_"+strings.ToUpper(a.Arch)+"_SHA256") {
+			return fmt.Errorf("missing or mismatched notarized digest for %s", a.File)
+		}
 		fmt.Fprintf(&checksums, "%s  %s\n", a.SHA256, a.File)
 	}
 	if err := os.WriteFile(filepath.Join(*dir, "checksums.txt"), []byte(checksums.String()), 0600); err != nil {

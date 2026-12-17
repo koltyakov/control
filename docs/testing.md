@@ -586,7 +586,7 @@ Start with fresh volumes when switching transport modes. The automated Make targ
 
 The [CI workflow](../.github/workflows/ci.yml) runs on pushes and pull requests to `main`. It cancels superseded runs, pins actions to commit SHAs, and reads the Go toolchain version from `go.mod`.
 
-Runner labels are pinned to `ubuntu-24.04`, `macos-15-intel`, and `windows-2025` to avoid automatic OS migrations. macOS uses Intel runners to avoid ARM64 capacity queues. The [release workflow](../.github/workflows/release.yml) also uses `ubuntu-24.04`.
+Runner labels are pinned to `ubuntu-24.04`, `macos-15-intel`, and `windows-2025` to avoid automatic OS migrations. macOS tests use Intel runners to avoid ARM64 capacity queues. The [release workflow](../.github/workflows/release.yml) uses `macos-15` for Developer ID signing and ticket verification, and `ubuntu-24.04` for the notarization wait and remaining jobs.
 
 Separate jobs cover:
 

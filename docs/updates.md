@@ -122,19 +122,19 @@ git tag v0.2.0
 git push origin v0.2.0
 ```
 
-The release workflow verifies and builds the same commit using the GitHub event SHA, with the tag as the version. Its verification job checks dependencies, runs vet and race tests, and exercises both Compose transport modes before publication. It supports `v*.*.*` tags and manual dispatch from the matching tag:
+The release workflow verifies and builds the same commit using the GitHub event SHA, with the tag as the version. Its verification job checks dependencies, runs vet and race tests, and exercises both Compose transport modes before publication. Only `v*.*.*` pushes publish, excluding tags ending in `-rehearsal`. Manual dispatch is reserved for [non-publishing macOS signing rehearsals](macos-signing.md):
 
 ```sh
-gh workflow run release.yml --ref v0.2.0 -f tag=v0.2.0
+gh workflow run release.yml --ref v0.2.0-rehearsal
 ```
 
-Dispatch rejects a branch ref or a mismatched tag. Tags with a prerelease suffix, such as `v0.2.0-rc.1`, publish as GitHub prereleases. Release runs for the same tag are serialized. For a manual release build:
+Dispatch requires a version tag. Rehearsals skip Compose deployments, artifact uploads and release publication. Tags such as `v0.2.0-rc.1` publish as GitHub prereleases. Release runs for the same tag are serialized. To check an unsigned development bundle locally:
 
 ```sh
 make release-local VERSION=v0.2.0
 ```
 
-Attach `dist/control-manifest.json`, `dist/control-manifest.sig`, `dist/checksums.txt`, and all six `dist/control_OS_ARCH` binaries to the GitHub release. Windows binaries have an `.exe` suffix. The gateway expects raw binaries, not archives. The manifest records each binary's OS, architecture, filename, byte size, and SHA-256 digest. Its version must equal the release tag. The [release workflow](../.github/workflows/release.yml) builds and checks the unsigned bundle and build-time signer without secrets. A separate publication job signs the final manifest with Ed25519, verifies it against the compiled public-key pins, and publishes only public release assets. It uses the `release` GitHub environment and has `contents: write`, without OIDC permission. The unsigned checksum file supports the [shell installer](installation.md); no separate checksum signature is published.
+The [release workflow](../.github/workflows/release.yml) publishes `dist/control-manifest.json`, `dist/control-manifest.sig`, `dist/checksums.txt`, and all six `dist/control_OS_ARCH` binaries. Windows binaries have an `.exe` suffix. The gateway expects raw binaries, not archives. `control-bundle --signed-darwin` verifies the notarized files against the signing job's digests and builds the other four targets. The manifest records the release tag and each final binary's OS, architecture, filename, byte size and SHA-256 digest. A separate publication job signs the final manifest with Ed25519, verifies it against the compiled public-key pins, and publishes only public release assets. It uses the `release` GitHub environment and has `contents: write`, without OIDC permission. The unsigned checksum file supports the [shell installer](installation.md); no separate checksum signature is published.
 
 `make release-check` validates an existing `DIST_DIR`, default `dist`, without rebuilding or publishing. It checks the manifest's platform and filename constraints, verifies every file's size and SHA-256, and confirms `checksums.txt` matches the manifest. The equivalent command is `go run ./cmd/control-bundle --out dist --check`.
 
