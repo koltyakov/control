@@ -4426,6 +4426,32 @@ try {
     return [...host.querySelectorAll("tbody tr")].map((row) => row.cells[3].textContent);
   });
   assert.deepEqual(admissions, ["Paused", "Unknown", "Paused", "Open"]);
+  const updates = await page.evaluate(async () => {
+    const { renderUpdates } = await import("/console/static/accounts.js");
+    const host = document.createElement("div");
+    const data = {
+      deployment: { id: "old", phase: "complete", manifest: { version: "v1" }, inFlight: ["vm"] },
+      nodes: { vm: { state: "restarting" } },
+      nodeNames: { vm: "vm.fedora-system" },
+      offlineCommitDeadlines: { vm: "2026-12-17T03:30:00Z" },
+      publicationBlocker: "unresolved node update commits: vm",
+    };
+    host.innerHTML = renderUpdates(data);
+    const blocked = host.querySelector(".update-alert")?.textContent;
+    host.innerHTML = renderUpdates({
+      ...data, publicationBlocker: "",
+      deployment: { ...data.deployment, inFlight: [], recoveryPending: { vm: { target: { version: "v1" } } } },
+    });
+    const recovery = host.querySelector("tbody")?.textContent;
+    const cleared = !host.querySelector(".update-alert");
+    host.innerHTML = renderUpdates({ nodes: {}, releaseFailure: { error: "Invalid <img> signature" } });
+    return { blocked, recovery, cleared, error: host.querySelector(".update-alert")?.textContent, unsafe: !!host.querySelector("img") };
+  });
+  assert.match(updates.blocked, /New releases are blocked.*vm\.fedora-system.*stays offline/);
+  assert.match(updates.recovery, /Recovery pending for v1/);
+  assert.ok(updates.cleared);
+  assert.match(updates.error, /Invalid <img> signature/);
+  assert.equal(updates.unsafe, false);
   assert.deepEqual(errors, []);
   console.log(
     "Console browser smoke passed: login, fleet isolation, search, machine context menus, confirmed lifecycle actions, rename, owner labels, escaped keys, enrollment commands, confirmed invitation replacement, access lock and allowances, orchestrator keys, stale views, themes, mobile layout, notifications, clearing and retention, desktop notifications, password change, logout, and operator pages.",

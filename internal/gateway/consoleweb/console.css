@@ -415,6 +415,16 @@ meter:-moz-meter-sub-sub-optimum::-moz-meter-bar {
 .notice code {
   color: var(--text);
 }
+.update-alert {
+  color: var(--text);
+  background: var(--red-soft);
+  border-left: 3px solid var(--red);
+  overflow-wrap: anywhere;
+  font-size: 14px;
+}
+.update-alert p + p {
+  margin-top: 6px;
+}
 .inline-link {
   color: var(--action);
   text-decoration: underline;

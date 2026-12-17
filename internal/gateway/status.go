@@ -40,6 +40,10 @@ func (g *Gateway) status(w http.ResponseWriter, r *http.Request) {
 	}
 	// Read committed observation data without waiting behind SQLite writes.
 	deployment := g.updates.Current()
+	if p.Role == roleSuperuser {
+		result.Gateway.UpdateAttention = g.releaseFailure.Load() != nil || deployment.PublicationBlocker() != "" ||
+			deployment != nil && (deployment.Error != "" || strings.HasPrefix(deployment.GatewayState, "waiting-"))
+	}
 	entries := g.observations(p.UserID)
 	fleet := make([]model.Node, 0, len(entries))
 	needsWake := false

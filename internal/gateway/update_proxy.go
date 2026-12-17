@@ -128,7 +128,7 @@ func (g *Gateway) coordinateProxyRollout(d *update.Deployment, peers []rolloutPe
 	if group == nil && !now.Before(g.proxyRetryAt) {
 		for _, parent := range parents {
 			p := byID[parent]
-			if !p.fresh || !p.proxyWorkIdle || p.status.ID != d.ID || !stagedStatus(p.status) || p.status.State == "restarting" ||
+			if _, recovering := d.RecoveryPending[parent]; recovering || !p.fresh || !p.proxyWorkIdle || p.status.ID != d.ID || !stagedStatus(p.status) || p.status.State == "restarting" ||
 				!g.nodeMayUpdate(d, p.status, gatewayCurrent) || slices.Contains(d.InFlight, parent) {
 				continue
 			}
@@ -136,7 +136,8 @@ func (g *Gateway) coordinateProxyRollout(d *update.Deployment, peers []rolloutPe
 			eligible := len(children) > 0 && len(children) <= 256
 			for _, child := range children {
 				s := byID[child]
-				eligible = eligible && s.fresh && s.status.ID == d.ID && s.status.ProxyDrain &&
+				_, recovering := d.RecoveryPending[child]
+				eligible = eligible && !recovering && s.fresh && s.status.ID == d.ID && s.status.ProxyDrain &&
 					!s.status.Busy && s.status.State != "error" && !fetchingUpdate(s.status) &&
 					(!s.status.Paused || s.status.ProxyFor == parent) && !slices.Contains(d.InFlight, child)
 			}

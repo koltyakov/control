@@ -32,21 +32,32 @@ type Manifest struct {
 }
 
 type Deployment struct {
-	ID           string    `json:"id"`
-	Manifest     Manifest  `json:"manifest"`
-	Source       string    `json:"source"`
-	Phase        string    `json:"phase"`
-	Error        string    `json:"error,omitempty"`
-	UpdatedAt    time.Time `json:"updatedAt"`
-	Participants []string  `json:"participants,omitempty"`
-	Deferred     []string  `json:"deferred,omitempty"`
-	Contract     int       `json:"contract,omitempty"`
-	InFlight     []string  `json:"inFlight,omitempty"`
-	GatewayState string    `json:"gatewayState,omitempty"`
+	ID              string               `json:"id"`
+	Manifest        Manifest             `json:"manifest"`
+	Source          string               `json:"source"`
+	Phase           string               `json:"phase"`
+	Error           string               `json:"error,omitempty"`
+	UpdatedAt       time.Time            `json:"updatedAt"`
+	Participants    []string             `json:"participants,omitempty"`
+	Deferred        []string             `json:"deferred,omitempty"`
+	Contract        int                  `json:"contract,omitempty"`
+	InFlight        []string             `json:"inFlight,omitempty"`
+	OfflineSince    map[string]time.Time `json:"offlineSince,omitempty"`
+	RecoveryPending map[string]Recovery  `json:"recoveryPending,omitempty"`
+	GatewayState    string               `json:"gatewayState,omitempty"`
 	// ReleaseFloor is the newest version ever selected from GitHub. It
 	// survives development pushes so a republished older signed release
 	// cannot roll the fleet back.
 	ReleaseFloor string `json:"releaseFloor,omitempty"`
+}
+
+// Recovery follows one interrupted switch across selections. Only executable
+// identities are needed: recovery never downloads or replays the old commit.
+type Recovery struct {
+	DeploymentID string         `json:"deploymentId"`
+	OfflineSince time.Time      `json:"offlineSince"`
+	Previous     buildinfo.Info `json:"previous"`
+	Target       buildinfo.Info `json:"target"`
 }
 
 // GitHubSource reports whether the deployment came from a GitHub release.

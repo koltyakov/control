@@ -111,6 +111,7 @@ export function showLogin() {
   closeRowMenu();
   state.session = null;
   state.snapshot = null;
+  $("#nav-update-alert").hidden = true;
   resetNotices();
   state.auxiliary = null;
   state.invitation = null;
@@ -292,6 +293,7 @@ export async function refresh(manual = false) {
     syncNotices(manual);
     updateInstallationProxies();
     $("#nav-count").textContent = String(groupedMachines(snapshot.nodes).length);
+    $("#nav-update-alert").hidden = session.role !== "superuser" || !snapshot.gateway?.updateAttention;
     $("#gateway-host").textContent = snapshot.gateway?.url || location.host;
     $("#gateway-host").title = $("#gateway-host").textContent;
     /** @type {Auxiliary | null} */

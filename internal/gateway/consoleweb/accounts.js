@@ -47,28 +47,72 @@ export function renderUsers(items) {
     `<button class="secondary compact" data-action="create-user">${icon("plus")}Create account</button>`,
   );
 }
+/** @param {UpdateResult} result @param {string} id @returns {string} */
+function updateName(result, id) {
+  return result.nodeNames?.[id] || state.snapshot?.nodes.find((n) => n.id === id)?.name || "";
+}
+
+/** @param {UpdateResult} result @returns {string} */
+function updateAlerts(result) {
+  const d = result.deployment, failure = result.releaseFailure;
+  const gateway = result.gatewayUpdate, phase = gateway?.state || d?.gatewayState;
+  /** @type {string[]} */
+  const messages = [];
+  if (result.publicationBlocker) {
+    if (d?.inFlight?.length) {
+      messages.push("<strong>New releases are blocked.</strong> The gateway is waiting for restart confirmation.");
+      for (const id of d.inFlight) {
+        const name = updateName(result, id), deadline = result.offlineCommitDeadlines?.[id];
+        const detail = deadline
+          ? `Offline. If it stays offline, other machines can update after ${date(deadline)}.`
+          : `Last reported state: ${result.nodeProgress?.[id] || result.nodes[id]?.state || "awaiting status"}.`;
+        messages.push(`<strong>${esc(name || id)}</strong> ${name ? `<span class="mono">(${esc(id.slice(0, 12))})</span> ` : ""}${esc(detail)}`);
+      }
+    } else {
+      messages.push(`<strong>New releases are blocked.</strong> ${esc(result.publicationBlocker)}`);
+    }
+  }
+  if (failure) messages.push(`<strong>Release check failed at ${esc(date(failure.at))}.</strong> ${esc(failure.error)}`);
+  if (d?.error) messages.push(`<strong>Rollout ${d.phase === "blocked" ? "blocked" : "error"}.</strong> ${esc(d.error)}`);
+  if (phase === "waiting-recovery") messages.push("Gateway restart blocked. An interrupted update may leave a machine unable to connect to the new gateway protocol. Reconnect the machines marked for recovery first.");
+  if (phase === "waiting-proxy") messages.push("Gateway restart pending while a proxy and its connected machines finish maintenance.");
+  if (phase === "waiting-compatibility") messages.push("Gateway restart blocked. A connected machine must update first to support the new gateway protocol.");
+  if (phase === "waiting-downloads") messages.push("Gateway restart pending while machines download the update.");
+  if (phase === "waiting-relays") messages.push(`Gateway restart pending while traffic drains. Relay connections: ${esc(gateway?.relayCarriers ?? 0)}. Active requests: ${esc(gateway?.activeRequests ?? 0)}.`);
+  return messages.length ? `<div class="notice update-alert" role="status">${messages.map(m => `<p>${m}</p>`).join("")}</div>` : "";
+}
+
 /** @param {UpdateResult} result @returns {string} */
 export function renderUpdates(result) {
   const d = result.deployment;
   const body = d
-    ? `<dl class="metadata padded"><dt>Selected version</dt><dd>${esc(d.manifest?.version)}</dd><dt>Phase</dt><dd>${badge(d.phase === "complete" ? "Complete" : d.phase === "failed" ? "Failed" : d.phase)}</dd><dt>Gateway</dt><dd>${esc(result.gatewayUpdate?.state || d.gatewayState || "Staging")}${result.gatewayUpdate?.relayCarriers ? `, ${esc(result.gatewayUpdate.relayCarriers)} relay carrier(s) pending` : ""}</dd><dt>Source</dt><dd>${esc(d.source)}</dd><dt>Updated</dt><dd>${esc(date(d.updatedAt))}</dd><dt>Deployment ID</dt><dd class="mono">${esc(d.id)}</dd></dl>${d.error ? `<p class="form-error padded">${esc(d.error)}</p>` : ""}`
+    ? `<dl class="metadata padded"><dt>Selected version</dt><dd>${esc(d.manifest?.version)}</dd><dt>Phase</dt><dd>${badge(d.phase === "complete" ? "Complete" : d.phase === "failed" ? "Failed" : d.phase)}</dd><dt>Gateway</dt><dd>${esc(result.gatewayUpdate?.state || d.gatewayState || "Staging")}</dd><dt>Source</dt><dd>${esc(d.source)}</dd><dt>Updated</dt><dd>${esc(date(d.updatedAt))}</dd><dt>Deployment ID</dt><dd class="mono">${esc(d.id)}</dd></dl>`
     : empty(
         "No selected deployment",
         "Publish a bundle through the CLI or check for a stable release.",
       );
   const deferred = new Set(d?.deferred || []);
+  const recovery = d?.recoveryPending || {};
   const acknowledgments = { ...result.nodes };
   for (const id of deferred) acknowledgments[id] ||= {};
+  for (const id of Object.keys(recovery)) {
+    acknowledgments[id] ||= {};
+    deferred.delete(id);
+  }
   const rows = Object.entries(acknowledgments).map(([id, s]) => {
-    const name = state.snapshot?.nodes.find((n) => n.id === id)?.name;
+    const name = updateName(result, id);
     const progress = result.nodeProgress?.[id] || s.state;
+    const pending = recovery[id];
+    const detail = pending ? `Recovery pending for ${pending.target.version}. This machine does not block publication.`
+      : deferred.has(id) ? "Deferred, awaiting confirmation" : progress || "Awaiting status";
     // The operator's fleet snapshot omits other fleets. Use the same global
     // observation as progress, even when the machine has no visible name.
     const admission = deferred.has(id) ? "unknown" : result.nodeAdmission?.[id];
     const label = admission === "paused" ? "Paused" : admission === "open" ? "Open" : "Unknown";
-    return `<tr><td>${name ? `<strong>${esc(name)}</strong><small class="mono muted id-line">${esc(id.slice(0, 16))}</small>` : `<span class="mono">${esc(id)}</span>`}</td><td>${esc(s.software?.version)}</td><td>${deferred.has(id) ? "Deferred, awaiting confirmation" : esc(progress || "Awaiting status")}</td><td>${label}</td><td${s.error ? "" : ' class="muted"'}>${esc(s.error || "None")}</td></tr>`;
+    return `<tr><td>${name ? `<strong>${esc(name)}</strong><small class="mono muted id-line">${esc(id.slice(0, 16))}</small>` : `<span class="mono">${esc(id)}</span>`}</td><td>${esc(s.software?.version)}</td><td>${esc(detail)}</td><td>${label}</td><td${s.error ? "" : ' class="muted"'}>${esc(s.error || "None")}</td></tr>`;
   });
   return (
+    updateAlerts(result) +
     panel(
       "Managed software",
       body,

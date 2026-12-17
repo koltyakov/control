@@ -57,7 +57,7 @@ import { state, changes } from "./state.js";
  * @property {Machine[]} [contexts] Presentation-only grouping, never sent to the API.
  * @property {string} [targetName]
  * @typedef {Machine & {contexts: Machine[]}} MachineGroup
- * @typedef {{observedAt: string, nodes: Machine[], gateway?: {url: string, startedAt: string, software: Software, system?: SystemInfo}}} FleetSnapshot
+ * @typedef {{observedAt: string, nodes: Machine[], gateway?: {url: string, startedAt: string, software: Software, system?: SystemInfo, updateAttention?: boolean}}} FleetSnapshot
  * @typedef {{invitations: number, children: number, retiring: number, machines?: number}} ProxyDependents
  * @typedef {{url: string, interface?: string, managed?: boolean, state: string, checkedAt?: string, error?: string, dependents?: ProxyDependents}} ProxyEndpointStatus
  * @typedef {{url: string, worker?: string, managed?: boolean}} GatewayProxy
@@ -74,7 +74,18 @@ import { state, changes } from "./state.js";
  * @typedef {{id: number, at: string, userId: string, fleet?: string, actor: string, via: string, keyId?: string, action: string, target?: string, targetId?: string, detail?: string, sourceIp?: string}} AuditEvent
  * @typedef {{events: AuditEvent[], next?: number}} AuditPage
  * @typedef {{state?: string, software?: Software, paused?: boolean, error?: string}} UpdateStatus
- * @typedef {{deployment?: {id: string, manifest: {version: string}, phase: string, source: string, updatedAt: string, error?: string, gatewayState?: string, deferred?: string[]}, gatewayUpdate?: {state: string, relayCarriers?: number}, nodes: Record<string, UpdateStatus>, nodeProgress?: Record<string, string>, nodeAdmission?: Record<string, "open" | "paused" | "unknown">}} UpdateResult
+ * @typedef {{deploymentId: string, offlineSince: string, previous: Software, target: Software}} UpdateRecovery
+ * @typedef {{id: string, manifest: {version: string}, phase: string, source: string, updatedAt: string, error?: string, gatewayState?: string, deferred?: string[], inFlight?: string[], recoveryPending?: Record<string, UpdateRecovery>}} Deployment
+ * @typedef {object} UpdateResult
+ * @property {Deployment | null} deployment
+ * @property {{state: string, relayCarriers?: number, activeRequests?: number}} [gatewayUpdate]
+ * @property {Record<string, UpdateStatus>} nodes
+ * @property {Record<string, string>} [nodeNames]
+ * @property {Record<string, string>} [nodeProgress]
+ * @property {Record<string, "open" | "paused" | "unknown">} [nodeAdmission]
+ * @property {string} [publicationBlocker]
+ * @property {Record<string, string>} [offlineCommitDeadlines]
+ * @property {{at: string, error: string} | null} [releaseFailure]
  * @typedef {{status: string, reason?: string}} StartupResult
  * @typedef {{key: string, secrets: {name: string, updatedAt: string}[]}} SecretList
  * @typedef {{id: string, expiresAt: number, key: string, nonce: string, ciphertext: string}} SecretEnvelope

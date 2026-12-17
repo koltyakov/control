@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/koltyakov/control/internal/buildinfo"
+	"github.com/koltyakov/control/internal/model"
 	"github.com/koltyakov/control/internal/testutil"
 	"github.com/koltyakov/control/internal/update"
 )
@@ -20,7 +21,7 @@ import (
 func TestReleaseFetchPinnedSignaturesFailClosed(t *testing.T) {
 	signer := testutil.NewReleaseSigner(t)
 	keys := update.ReleaseKeyring{"owner/repo": {signer.KeyID: signer.PublicKey()}}
-	for _, damage := range []string{"none", "wrong-key", "unknown-key", "wrong-repository", "wrong-tag", "bytes", "malformed", "oversized", "missing", "legacy", "corrupt-binary"} {
+	for _, damage := range []string{"none", "offline-commit", "wrong-key", "unknown-key", "wrong-repository", "wrong-tag", "bytes", "malformed", "oversized", "missing", "legacy", "corrupt-binary"} {
 		t.Run(damage, func(t *testing.T) {
 			binary := []byte("authenticated release binary")
 			// Reuse the existing manifest constraints and actual SHA-256 checking.
@@ -94,10 +95,25 @@ func TestReleaseFetchPinnedSignaturesFailClosed(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if damage == "offline-commit" {
+				g.nodes["vm"] = model.Node{ID: "vm", OS: asset.OS, Software: g.options.Software, LastSeen: time.Now().Add(-time.Hour)}
+				if err := g.updates.NodeInstall(previous.ID, "vm", true); err != nil {
+					t.Fatal(err)
+				}
+				if err := g.updates.SetDeferred(previous.ID, []string{"vm"}); err != nil {
+					t.Fatal(err)
+				}
+				if err := g.updates.SetPhase(previous.ID, "complete", nil); err != nil {
+					t.Fatal(err)
+				}
+			}
 			deployment, err := g.fetchReleaseVerified(t.Context(), keys.Verify)
-			if damage == "none" {
+			if damage == "none" || damage == "offline-commit" {
 				if err != nil || deployment == nil || downloads.Load() != 1 {
 					t.Fatal("valid release not published", err)
+				}
+				if damage == "offline-commit" && (deployment.RecoveryPending["vm"].DeploymentID != previous.ID || deployment.Manifest.Version != "v2") {
+					t.Fatal("release did not preserve the interrupted switch", deployment)
 				}
 				if err := update.Verify(g.updates.Blob(asset.SHA256), asset); err != nil {
 					t.Fatal(err)

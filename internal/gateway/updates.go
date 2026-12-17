@@ -23,8 +23,8 @@ import (
 // be for rollout decisions; nodes report unchanged status every 5..6s.
 const updateStatusFreshness = 8 * time.Second
 
-// Match the maintenance lease lifetime. A vanished participant cannot hold
-// future publications forever, but a normal managed restart gets time to return.
+// Deferral lets the available fleet finish. An interrupted commit has a
+// separate, longer grace before it stops blocking publication.
 const updateReconnectGrace = 2 * time.Minute
 
 type Options struct {
@@ -219,7 +219,7 @@ func (g *Gateway) updateRoutes(mux *http.ServeMux) {
 			return
 		}
 		g.rolloutMu.Lock()
-		d, err := g.updates.Publish(manifest, "development")
+		d, err := g.publishUpdate(manifest, "development")
 		g.rolloutMu.Unlock()
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusConflict)
@@ -235,6 +235,18 @@ func (g *Gateway) updateRoutes(mux *http.ServeMux) {
 		g.mu.Lock()
 		now := time.Now()
 		statuses := make(map[string]update.Status, len(g.nodes))
+		names := make(map[string]string)
+		if d != nil {
+			// Identify blockers without turning update status into a directory
+			// of unrelated machines in other accounts.
+			for _, id := range d.InFlight {
+				names[id] = g.nodes[id].Name
+			}
+			for id := range d.RecoveryPending {
+				names[id] = g.nodes[id].Name
+			}
+		}
+		deadlines := make(map[string]time.Time)
 		progress := make(map[string]string, len(g.nodes))
 		for id, node := range g.nodes {
 			status, ok := g.updateStatus[id]
@@ -244,6 +256,9 @@ func (g *Gateway) updateRoutes(mux *http.ServeMux) {
 			statuses[id] = status
 			if !node.Online {
 				progress[id] = disconnectedProgress(d, node, status, now)
+				if d != nil && !d.OfflineSince[id].IsZero() {
+					deadlines[id] = d.OfflineSince[id].Add(offlineCommitGrace)
+				}
 			}
 		}
 		g.mu.Unlock()
@@ -268,7 +283,12 @@ func (g *Gateway) updateRoutes(mux *http.ServeMux) {
 		if d != nil {
 			gatewayProgress["state"] = d.GatewayState
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"deployment": d, "gateway": g.options.Software, "nodes": statuses, "nodeProgress": progress, "nodeAdmission": admission, "gatewayUpdate": gatewayProgress})
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"deployment": d, "gateway": g.options.Software, "nodes": statuses, "nodeNames": names,
+			"nodeProgress": progress, "nodeAdmission": admission, "gatewayUpdate": gatewayProgress,
+			"publicationBlocker": d.PublicationBlocker(), "offlineCommitDeadlines": deadlines,
+			"releaseFailure": g.releaseFailure.Load(),
+		})
 	}))
 	mux.HandleFunc("POST /v1/admin/updates/check", g.admin(func(w http.ResponseWriter, r *http.Request) {
 		d, err := g.fetchRelease(r.Context())
@@ -280,6 +300,15 @@ func (g *Gateway) updateRoutes(mux *http.ServeMux) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"deployment": d})
 	}))
+}
+
+// Caller holds rolloutMu. Both GitHub and development publication must see
+// expired offline commits even if the completed rollout loop is between ticks.
+func (g *Gateway) publishUpdate(manifest update.Manifest, source string) (*update.Deployment, error) {
+	if _, err := g.reconcileCommits(g.updates.Current(), time.Now()); err != nil {
+		return nil, err
+	}
+	return g.updates.Publish(manifest, source)
 }
 
 func (g *Gateway) updateReleaseRepo(d *update.Deployment) string {
@@ -573,6 +602,11 @@ func (g *Gateway) rolloutLoop(ctx context.Context) {
 				}
 			}
 			var err error
+			d, err = g.reconcileCommits(d, time.Now())
+			if err != nil {
+				slog.Warn("persist node update recovery", "error", err)
+				return
+			}
 			d, err = g.reconcileDeferred(d, time.Now())
 			if err != nil {
 				return
@@ -651,15 +685,22 @@ func (g *Gateway) rolloutLoop(ctx context.Context) {
 				_ = g.updates.SetGatewayState(d.ID, "applied")
 				return
 			}
-			// Do not interrupt a node commit handshake. Unknown offline commits
-			// remain durable pending records, never fabricated success.
-			if len(d.InFlight) != 0 || g.proxyRollout != nil && !g.proxyRollout.releasing {
+			// Do not interrupt a live commit handshake or proxy drain.
+			if len(d.InFlight) != 0 {
 				_ = g.updates.SetGatewayState(d.ID, "waiting-nodes")
+				return
+			}
+			if g.proxyRollout != nil && !g.proxyRollout.releasing {
+				_ = g.updates.SetGatewayState(d.ID, "waiting-proxy")
+				return
+			}
+			if !recoverySupportsGateway(d, g.options.Software.GatewayProtocol, stagedInfo.GatewayProtocol) {
+				_ = g.updates.SetGatewayState(d.ID, "waiting-recovery")
 				return
 			}
 			for _, peer := range peers {
 				if peer.status.Software.NodeGatewayMax > 0 && !peer.status.Software.SupportsGateway(stagedInfo.GatewayProtocol) {
-					_ = g.updates.SetGatewayState(d.ID, "waiting-nodes")
+					_ = g.updates.SetGatewayState(d.ID, "waiting-compatibility")
 					return
 				}
 			}
@@ -853,6 +894,19 @@ func (g *Gateway) advanceNodes(d *update.Deployment, peers []rolloutPeer, gatewa
 			continue
 		}
 		s := peer.status
+		command := update.Command{ID: d.ID, Version: d.Manifest.Version, Asset: asset, ReleaseRepo: g.updateReleaseRepo(d)}
+		if recovery, pending := d.RecoveryPending[peer.node.ID]; pending {
+			allApplied = false
+			if peer.fresh && s.State != "restarting" && s.ProxyFor == "" {
+				if s.Paused && (s.ID == recovery.DeploymentID || s.ID == d.ID) {
+					send(peer.node.ID, "update.resume", update.Command{ID: s.ID})
+				} else if !s.Paused && !holdNodes && (s.ID != d.ID || s.State == "error") &&
+					(d.ID != recovery.DeploymentID || update.Matches(s.Software, asset)) {
+					send(peer.node.ID, "update.offer", command)
+				}
+			}
+			continue
+		}
 		matching := peer.fresh && s.ID == d.ID
 		applied := matching && update.IsCurrent(s.Software, d.Manifest.Version, asset)
 		allApplied = allApplied && applied && !s.Paused
@@ -861,7 +915,6 @@ func (g *Gateway) advanceNodes(d *update.Deployment, peers []rolloutPeer, gatewa
 			// process; existing commits above still complete normally.
 			continue
 		}
-		command := update.Command{ID: d.ID, Version: d.Manifest.Version, Asset: asset, ReleaseRepo: g.updateReleaseRepo(d)}
 		if g.proxyBlocks[peer.node.ID] && !applied || s.ProxyFor != "" {
 			// Staging may continue, but only the group coordinator releases a
 			// child's hold. That pause must never authorize a child commit.

@@ -132,8 +132,9 @@ type PoolActivitySnapshot struct {
 
 // GatewaySnapshot describes the gateway service, independently of fleet nodes.
 type GatewaySnapshot struct {
-	URL       string         `json:"url"`
-	Software  buildinfo.Info `json:"software"`
-	StartedAt time.Time      `json:"startedAt"`
-	System    *SystemInfo    `json:"system,omitempty"`
+	UpdateAttention bool           `json:"updateAttention,omitempty"` // Gateway operator only.
+	URL             string         `json:"url"`
+	Software        buildinfo.Info `json:"software"`
+	StartedAt       time.Time      `json:"startedAt"`
+	System          *SystemInfo    `json:"system,omitempty"`
 }

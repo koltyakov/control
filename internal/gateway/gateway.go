@@ -174,6 +174,7 @@ type Gateway struct {
 	updateCtx        context.Context
 	updateCancel     context.CancelFunc
 	updateWG         sync.WaitGroup
+	releaseFailure   atomic.Pointer[releaseFailure]
 	rolloutMu        sync.Mutex
 	proxyRollout     *proxyRollout // Protected by rolloutMu, like node commit coordination.
 	proxyRetryAt     time.Time

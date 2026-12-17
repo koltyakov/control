@@ -38,8 +38,29 @@ func (g *Gateway) releaseRequest(ctx context.Context, target, accept string) (*h
 	return (&http.Client{Timeout: 2 * time.Minute}).Do(req)
 }
 
+type releaseFailure struct {
+	At    time.Time `json:"at"`
+	Error string    `json:"error"`
+}
+
 func (g *Gateway) fetchRelease(ctx context.Context) (*update.Deployment, error) {
-	return g.fetchReleaseVerified(ctx, update.VerifyReleaseManifest)
+	d, err := g.fetchReleaseVerified(ctx, update.VerifyReleaseManifest)
+	var blocked update.PublicationBlocked
+	if err == nil || errors.As(err, &blocked) {
+		// Publication blockers come from live deployment state, not the last poll.
+		g.releaseFailure.Store(nil)
+	} else if ctx.Err() == nil {
+		message := update.ShortError(err)
+		// Redirects to release assets can include temporary signed query strings.
+		if network, ok := errors.AsType[*url.Error](err); ok {
+			message = "Could not reach GitHub to check or download the release."
+			if network.Timeout() {
+				message = "The GitHub release request timed out."
+			}
+		}
+		g.releaseFailure.Store(&releaseFailure{At: time.Now().UTC(), Error: message})
+	}
+	return d, err
 }
 
 func (g *Gateway) fetchReleaseVerified(ctx context.Context, verify func(context.Context, string, string, []byte, []byte) error) (*update.Deployment, error) {
@@ -158,7 +179,7 @@ func (g *Gateway) fetchReleaseVerified(ctx context.Context, verify func(context.
 	if current := g.updates.Current(); current != nil && !latest.Published.After(current.Manifest.CreatedAt) {
 		return current, nil
 	}
-	return g.updates.Publish(manifest, "github:"+g.options.ReleaseRepo)
+	return g.publishUpdate(manifest, "github:"+g.options.ReleaseRepo)
 }
 
 func validateReleaseURL(base, target string) error {

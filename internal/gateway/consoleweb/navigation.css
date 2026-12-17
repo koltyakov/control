@@ -308,6 +308,11 @@ nav a.active {
   background: var(--action-soft);
   color: var(--action);
 }
+#nav-update-alert {
+  color: #401500;
+  background: #ffcd85;
+  font-weight: 700;
+}
 @media (min-width: 961px) {
   .console-header {
     background: var(--rail);
