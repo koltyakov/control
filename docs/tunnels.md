@@ -103,11 +103,16 @@ control tunnel tallinn --https-proxy --listen 127.0.0.1:8443
 
 Use the printed proxy URL and public key pin, or read `proxyUrl` and `proxySpki` from MCP. Each start has a fresh, in-memory proxy certificate, so reuse neither the old pin nor a system-wide certificate override.
 
-For Chrome on macOS, set `PROXY_PIN` to the printed base64 pin and choose a separate profile directory:
+For Chrome on macOS, set `PROXY_PIN` to the printed base64 pin and choose a separate profile directory. Seeding a new profile with `signin.allowed: false` turns off Google sign-in prompts for that profile only; the launch flags skip the welcome, default-browser, and sync prompts:
 
 ```sh
+PROFILE="$HOME/Library/Application Support/Control/Chrome-Tallinn"
+mkdir -p "$PROFILE/Default"
+[ -f "$PROFILE/Default/Preferences" ] ||
+  echo '{"signin":{"allowed":false},"browser":{"has_seen_welcome_page":true}}' > "$PROFILE/Default/Preferences"
 open -n -a "Google Chrome" --args \
-  --user-data-dir="$HOME/Library/Application Support/Control/Chrome-Tallinn" \
+  --user-data-dir="$PROFILE" \
+  --no-first-run --no-default-browser-check --disable-sync \
   --proxy-server=https://127.0.0.1:8443 \
   --ignore-certificate-errors-spki-list="$PROXY_PIN" \
   --force-webrtc-ip-handling-policy=disable_non_proxied_udp
