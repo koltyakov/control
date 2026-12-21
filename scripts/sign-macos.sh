@@ -45,7 +45,7 @@ assets=("${project}_darwin_arm64" "${project}_darwin_amd64")
 mkdir "$work/payload"
 app="$work/payload/Control.app"
 cp -R "$directory/Control.app" "$app"
-lipo -verify_arch arm64 x86_64 "$app/Contents/MacOS/Control"
+lipo "$app/Contents/MacOS/Control" -verify_arch arm64 x86_64
 
 printf %s "$APPLE_CERTIFICATE_P12_BASE64" | base64 -D > "$work/signing.p12"
 printf %s "$APPLE_API_KEY_P8_BASE64" | base64 -D > "$work/AuthKey.p8"

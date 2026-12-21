@@ -16,8 +16,13 @@ case "${0##*/}" in
   uname) echo Darwin ;;
   base64) cat ;;
   curl) exit 1 ;;
-  lipo) if [[ $1 == -verify_arch ]]; then [[ $2 == arm64 && $3 == x86_64 && -f $4 ]]
-        elif [[ $2 == *_amd64 ]]; then echo x86_64; else echo arm64; fi ;;
+  lipo)
+    if [[ $1 == -archs ]]; then
+      [[ $# == 2 && -f $2 ]]
+      if [[ $2 == *_amd64 ]]; then echo x86_64; else echo arm64; fi
+    else
+      [[ $# == 4 && -f $1 && $2 == -verify_arch && $3 == arm64 && $4 == x86_64 ]]
+    fi ;;
   bundle)
     [[ $GOOS == darwin && $5 == --binary && $6 == */control_darwin_"$GOARCH" && $7 == --mac-app ]]
     [[ $(unzip -p "$8" Control.app/Contents/MacOS/Control) == helpersigned ]]
