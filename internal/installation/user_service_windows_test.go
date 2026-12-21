@@ -13,6 +13,19 @@ import (
 	"github.com/koltyakov/control/internal/store"
 )
 
+func runTestPowerShell(t *testing.T, script string) (string, error) {
+	t.Helper()
+	// Loading built-in modules can take over 20 seconds on busy Windows runners.
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	output, err := userPowerShellOutput(ctx, script)
+	// Terminating powershell.exe on timeout can look like a script exiting with code 1.
+	if ctx.Err() != nil {
+		t.Fatalf("Windows PowerShell: %v (process error: %v)", ctx.Err(), err)
+	}
+	return output, err
+}
+
 func TestUserPowerShellIgnoresInheritedModulePath(t *testing.T) {
 	root := t.TempDir()
 	module := filepath.Join(root, "contaminated", "Microsoft.PowerShell.Security")
@@ -27,10 +40,8 @@ func TestUserPowerShellIgnoresInheritedModulePath(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PSModulePath", filepath.Dir(module))
-	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
-	defer cancel()
 	// Read an ACL only. Never change permissions, services, or scheduled tasks.
-	output, err := userPowerShellOutput(ctx, "Get-Acl -LiteralPath "+powershellLiteral(root)+" | Out-Null\nif ($env:PSModulePath -like '*contaminated*') { throw 'inherited module path leaked' }; Write-Output 'Ready'")
+	output, err := runTestPowerShell(t, "Get-Acl -LiteralPath "+powershellLiteral(root)+" | Out-Null\nif ($env:PSModulePath -like '*contaminated*') { throw 'inherited module path leaked' }; Write-Output 'Ready'")
 	if err != nil || output != "Ready" {
 		t.Fatalf("native security module unavailable: %q, %v", output, err)
 	}
@@ -51,9 +62,7 @@ func TestUserPowerShellOutput(t *testing.T) {
 		{"explicit exit", "[Console]::Error.WriteLine('Startup failed'); exit 7", "", "Startup failed", 7},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-			defer cancel()
-			output, err := userPowerShellOutput(ctx, tc.script)
+			output, err := runTestPowerShell(t, tc.script)
 			if tc.failure == "" {
 				if err != nil || output != tc.want {
 					t.Fatalf("expected %q, got %q, %v", tc.want, output, err)
@@ -93,11 +102,9 @@ func TestUserTaskLookup(t *testing.T) {
 		{"missing named task is not empty root", cimError("CmdletizationQuery_NotFound_TaskName", "ObjectNotFound"), "", "fixture scheduler query failed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-			defer cancel()
 			// Exercise PowerShell filtering and exit status without touching tasks.
 			script := "function Get-ScheduledTask { [CmdletBinding()] param($TaskPath) if ($TaskPath -cne '\\') { throw 'Access denied enumerating protected Windows task folders' }; " + tc.lookup + " }\n" + userTaskScript(config, "if ($task) { Write-Output 'owned' } else { Write-Output 'missing' }")
-			output, err := userPowerShellOutput(ctx, script)
+			output, err := runTestPowerShell(t, script)
 			if tc.failure != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.failure) || strings.Contains(err.Error(), "CLIXML") {
 					t.Fatalf("expected readable failure %q, got %q, %v", tc.failure, output, err)
@@ -150,7 +157,7 @@ switch ($scenario) {
   default { if ($failure) { throw $failure } }
 }
 `
-			if output, err := userPowerShellOutput(t.Context(), script); err != nil || output != "" {
+			if output, err := runTestPowerShell(t, script); err != nil || output != "" {
 				t.Fatalf("task removal ownership: %q, %v", output, err)
 			}
 		})
@@ -169,9 +176,7 @@ func TestMissingUserTaskNoOp(t *testing.T) {
 			if emptyRoot {
 				lookup = "$record = [System.Management.Automation.ErrorRecord]::new([InvalidOperationException]::new('Empty root task folder'), 'CmdletizationQuery_NotFound_TaskPath', [System.Management.Automation.ErrorCategory]::ObjectNotFound, '\\'); $PSCmdlet.WriteError($record)"
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-			output, err := userPowerShellOutput(ctx, "function Get-ScheduledTask { [CmdletBinding()] param($TaskPath) if ($TaskPath -cne '\\') { throw 'Access denied enumerating protected Windows task folders' }; "+lookup+" }\n"+userTaskScript(config, operation))
-			cancel()
+			output, err := runTestPowerShell(t, "function Get-ScheduledTask { [CmdletBinding()] param($TaskPath) if ($TaskPath -cne '\\') { throw 'Access denied enumerating protected Windows task folders' }; "+lookup+" }\n"+userTaskScript(config, operation))
 			if err != nil || output != "" {
 				t.Fatalf("missing task must be a successful no-op, empty root=%t: %q, %v", emptyRoot, output, err)
 			}
@@ -182,10 +187,8 @@ func TestMissingUserTaskNoOp(t *testing.T) {
 func TestMissingUserTaskInScheduler(t *testing.T) {
 	// Reading the real scheduler needs no elevation and must succeed when this
 	// temporary profile has never registered a login task. Do not mutate tasks.
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
 	config := filepath.Join(t.TempDir(), "node.json")
-	output, err := userPowerShellOutput(ctx, userTaskScript(config, "if ($task) { throw 'unexpected login task' }"))
+	output, err := runTestPowerShell(t, userTaskScript(config, "if ($task) { throw 'unexpected login task' }"))
 	if err != nil || output != "" {
 		t.Fatalf("missing login task must be a successful no-op: %q, %v", output, err)
 	}
@@ -194,8 +197,6 @@ func TestMissingUserTaskInScheduler(t *testing.T) {
 func TestScheduledTaskMissingPathErrorIdentity(t *testing.T) {
 	// A nonexistent folder produces the same CDXML query absence as an empty
 	// root folder on Windows 10, without removing tasks or changing the scheduler.
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-	defer cancel()
 	script := `
 $path = '\ControlMissingFixture-' + [Guid]::NewGuid().ToString('N') + '\'
 try {
@@ -206,7 +207,7 @@ try {
   Write-Output 'missing'
 }
 `
-	if output, err := userPowerShellOutput(ctx, script); err != nil || output != "missing" {
+	if output, err := runTestPowerShell(t, script); err != nil || output != "missing" {
 		t.Fatalf("unexpected native scheduler absence classification: %q, %v", output, err)
 	}
 }
