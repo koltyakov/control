@@ -18,12 +18,48 @@ import (
 
 func detach(cmd *exec.Cmd)         { cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true} }
 func addUserPath(dir string) error { return nil }
-func finishUninstall(ctx context.Context) error {
-	target := fmt.Sprintf("gui/%d/com.koltyakov.control", os.Getuid())
-	if exec.CommandContext(ctx, "launchctl", "print", target).Run() != nil {
-		return nil
+
+const userLabel = "com.koltyakov.control"
+
+// Keep the plist paths stable for ownership checks. macOS caches the signer
+// under the old label even when the association is added and the job reloaded.
+func appLabel(label string) string {
+	if label == userLabel {
+		return macBundleID + ".node"
 	}
-	return run(ctx, "launchctl", "bootout", target)
+	return macBundleID + strings.TrimPrefix(label, userLabel)
+}
+
+func associatedPlist(label, original string) string {
+	return strings.Replace(original, "<key>Label</key><string>"+label+"</string>",
+		"<key>Label</key><string>"+appLabel(label)+"</string>\n<key>AssociatedBundleIdentifiers</key><string>"+macBundleID+"</string>", 1)
+}
+
+func installedLabel(label string, data []byte) string {
+	if bytes.Contains(data, []byte("<key>Label</key><string>"+appLabel(label)+"</string>")) {
+		return appLabel(label)
+	}
+	return label
+}
+
+// User uninstall and retirement remove the file before the graceful stop.
+// Only the loaded job still knows which generation it came from.
+func bootoutRemoved(ctx context.Context, path, target string) error {
+	for _, name := range []string{target, filepath.Dir(target) + "/" + appLabel(filepath.Base(target))} {
+		out, err := exec.CommandContext(ctx, "launchctl", "print", name).Output()
+		if err == nil && bytes.Contains(out, []byte("\n\tpath = "+path+"\n")) {
+			return run(ctx, "launchctl", "bootout", name)
+		}
+	}
+	return ctx.Err()
+}
+
+func finishUninstall(ctx context.Context) error {
+	path, err := servicePath()
+	if err != nil {
+		return err
+	}
+	return bootoutRemoved(ctx, path, fmt.Sprintf("gui/%d/%s", os.Getuid(), userLabel))
 }
 func servicePath() (string, error) {
 	home, err := os.UserHomeDir()
@@ -52,26 +88,67 @@ func installService(ctx context.Context, binary, config string) error {
 		return err
 	}
 	domain := fmt.Sprintf("gui/%d", os.Getuid())
-	return launchdLoad(ctx, domain, domain+"/com.koltyakov.control", path, []byte(userLaunchPlist(binary, config)))
+	return launchdLoad(ctx, domain, userLabel, path, binary, userLaunchPlist(binary, config))
 }
 
 // launchdLoad writes a managed plist and loads it. A loaded job keeps the
 // definition it was bootstrapped with, so a changed plist is booted out and
 // bootstrapped again; an unchanged one is only kickstarted.
-func launchdLoad(ctx context.Context, domain, target, path string, content []byte) error {
+func launchdLoad(ctx context.Context, domain, label, path, binary, original string) error {
+	return loadMacJob(ctx, domain, label, path, binary, original, macAppArchive != "", registerControlApp)
+}
+
+func loadMacJob(ctx context.Context, domain, label, path, binary, original string, signed bool, register func(context.Context, string, bool) error) error {
+	if err := checkManaged(path); err != nil {
+		return err
+	}
 	old, _ := os.ReadFile(path)
-	changed := !bytes.Equal(old, content)
+	previous := domain + "/" + installedLabel(label, old)
+	target := domain + "/" + label
+	content := []byte(original)
+	if signed {
+		target = domain + "/" + appLabel(label)
+		content = []byte(associatedPlist(label, original))
+	}
+	if len(old) == 0 {
+		previous = target
+	}
+	if previous != target && exec.CommandContext(ctx, "launchctl", "print", target).Run() == nil {
+		return fmt.Errorf("cannot migrate launchd service: %s is already loaded", target)
+	}
+	if signed {
+		if err := register(ctx, binary, domain == "system"); err != nil {
+			return fmt.Errorf("register Control.app: %w", err)
+		}
+	}
+	loaded := exec.CommandContext(ctx, "launchctl", "print", previous).Run() == nil
+	if loaded && len(old) == 0 {
+		return fmt.Errorf("refusing to replace loaded job %s without its managed plist", previous)
+	}
+	if loaded && bytes.Equal(old, content) {
+		return run(ctx, "launchctl", "kickstart", target)
+	}
 	if err := writeManaged(path, content); err != nil {
 		return err
 	}
-	if exec.CommandContext(ctx, "launchctl", "print", target).Run() == nil {
-		if !changed {
-			return run(ctx, "launchctl", "kickstart", target)
-		}
-		if err := run(ctx, "launchctl", "bootout", target); err != nil {
-			return err
+	if loaded {
+		if err := run(ctx, "launchctl", "bootout", previous); err != nil {
+			return errors.Join(err, writeManaged(path, old))
 		}
 	}
+	if err := bootstrap(ctx, domain, path); err != nil {
+		if len(old) == 0 || bytes.Equal(old, content) {
+			return err
+		}
+		if restore := writeManaged(path, old); restore != nil || !loaded {
+			return errors.Join(err, restore)
+		}
+		return errors.Join(err, bootstrap(ctx, domain, path))
+	}
+	return nil
+}
+
+func bootstrap(ctx context.Context, domain, path string) error {
 	// bootout returns before launchd forgets the job; bootstrap can briefly
 	// fail until it has.
 	deadline := time.Now().Add(5 * time.Second)
@@ -145,18 +222,24 @@ func checkUserLaunchAgent(path, config string) (bool, error) {
 		return false, fmt.Errorf("existing User LaunchAgent is not managed by control and was left unchanged: %s. Remove or rename it yourself only if nothing else needs it", path)
 	}
 	args, err := launchAgentArguments(content)
-	if err != nil || len(args) != 4 || args[1] != "node" || args[2] != "--config" || !filepath.IsAbs(args[0]) || !filepath.IsAbs(args[3]) || string(content) != userLaunchPlist(args[0], args[3]) {
-		return false, fmt.Errorf("the User LaunchAgent %s differs from the definition Control generates and was left unchanged. Check what it starts; if nothing needs it, remove it with: launchctl bootout gui/%d/com.koltyakov.control; rm %s. Then rerun this command", path, os.Getuid(), posixQuote(path))
+	label := installedLabel(userLabel, content)
+	if err != nil || len(args) != 4 || args[1] != "node" || args[2] != "--config" || !filepath.IsAbs(args[0]) || !filepath.IsAbs(args[3]) || !matchesUserPlist(content, args[0], args[3]) {
+		return false, fmt.Errorf("the User LaunchAgent %s differs from the definition Control generates and was left unchanged. Check what it starts; if nothing needs it, remove it with: launchctl bootout gui/%d/%s; rm %s. Then rerun this command", path, os.Getuid(), label, posixQuote(path))
 	}
 	if filepath.Clean(args[3]) != filepath.Clean(config) {
-		return false, foreignLaunchAgentError(path, args[3])
+		return false, foreignLaunchAgentError(path, args[3], label)
 	}
 	return true, nil
 }
 
-func foreignLaunchAgentError(path, other string) error {
+func matchesUserPlist(content []byte, binary, config string) bool {
+	original := userLaunchPlist(binary, config)
+	return string(content) == original || string(content) == associatedPlist(userLabel, original)
+}
+
+func foreignLaunchAgentError(path, other, label string) error {
 	if _, err := os.Stat(other); err != nil {
-		return fmt.Errorf("this login's Control User LaunchAgent %s starts profile %s, which no longer exists. The agent was left unchanged. If nothing still uses it, remove it with: launchctl bootout gui/%d/com.koltyakov.control; rm %s. Then rerun this command", path, other, os.Getuid(), posixQuote(path))
+		return fmt.Errorf("this login's Control User LaunchAgent %s starts profile %s, which no longer exists. The agent was left unchanged. If nothing still uses it, remove it with: launchctl bootout gui/%d/%s; rm %s. Then rerun this command", path, other, os.Getuid(), label, posixQuote(path))
 	}
 	return fmt.Errorf("this login's Control User LaunchAgent %s already starts profile %s. macOS allows one per login, and it was left unchanged. Keep using that profile, or remove its startup first with: control --config %s service uninstall (unregistering that machine also removes it). To run another profile, use a separate macOS user or process startup", path, other, posixQuote(other))
 }
@@ -216,15 +299,16 @@ func systemLaunchPlist(binary, config string) string {
 func systemService(ctx context.Context, operation, binary, config string, _ node.Config) error {
 	label := "com.koltyakov.control." + systemServiceID(config)
 	path := filepath.Join("/Library/LaunchDaemons", label+".plist")
-	target := "system/" + label
 	if operation == "start" {
-		return launchdLoad(ctx, "system", target, path, []byte(systemLaunchPlist(binary, config)))
+		return launchdLoad(ctx, "system", label, path, binary, systemLaunchPlist(binary, config))
 	}
-	if _, err := os.Stat(path); os.IsNotExist(err) {
+	content, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
 		return nil
 	} else if err != nil {
 		return err
 	}
+	target := "system/" + installedLabel(label, content)
 	if exec.CommandContext(ctx, "launchctl", "print", target).Run() == nil {
 		if err := run(ctx, "launchctl", "bootout", target); err != nil {
 			return err

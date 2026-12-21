@@ -70,12 +70,9 @@ func finishRetiredUninstall(ctx context.Context, p installedNode) error {
 	if p.Mode == "process" {
 		return nil
 	}
-	_, target, err := retiredLaunchService(p)
+	path, target, err := retiredLaunchService(p)
 	if err != nil {
 		return err
 	}
-	if exec.CommandContext(ctx, "launchctl", "print", target).Run() != nil {
-		return nil
-	}
-	return run(ctx, "launchctl", "bootout", target)
+	return bootoutRemoved(ctx, path, target)
 }

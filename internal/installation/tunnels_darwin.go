@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 )
 
@@ -29,12 +28,6 @@ func installTunnelService(ctx context.Context, binary, dir string) error {
 	}
 	label := "com.koltyakov.control.tunnels." + profileName(dir)
 	path := filepath.Join(home, "Library", "LaunchAgents", label+".plist")
-	if err = writeManaged(path, []byte(tunnelLaunchPlist(binary, dir))); err != nil {
-		return err
-	}
 	domain := fmt.Sprintf("gui/%d", os.Getuid())
-	if exec.CommandContext(ctx, "launchctl", "print", domain+"/"+label).Run() == nil {
-		return run(ctx, "launchctl", "kickstart", domain+"/"+label)
-	}
-	return run(ctx, "launchctl", "bootstrap", domain, path)
+	return launchdLoad(ctx, domain, label, path, binary, tunnelLaunchPlist(binary, dir))
 }

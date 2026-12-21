@@ -84,14 +84,11 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - name: Build both Darwin executables with the release compiler
+      - name: Build the release compiler and universal Control.app
         run: |
           go build -o "$RUNNER_TEMP/bundle" ./cmd/control-bundle
-          for arch in arm64 amd64; do
-            GOOS=darwin GOARCH="$arch" "$RUNNER_TEMP/bundle" --version "$RELEASE_TAG" \
-              --repository "$GITHUB_REPOSITORY" --binary "$RUNNER_TEMP/darwin/control_darwin_$arch"
-          done
-      - name: Verify Developer ID signatures and Apple credentials
+          bash scripts/macos/build-app.sh "$RUNNER_TEMP/darwin"
+      - name: Sign Control.app, embed it in both Darwin builds and verify signatures
         id: sign
         env:
           APPLE_CERTIFICATE_P12_BASE64: ${{ secrets.APPLE_CERTIFICATE_P12_BASE64 }}
@@ -124,7 +121,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Wait for acceptance and verify both tickets
+      - name: Wait for acceptance and verify CLI and app tickets
         env:
           APPLE_API_KEY_P8_BASE64: ${{ secrets.APPLE_API_KEY_P8_BASE64 }}
           APPLE_API_KEY_ID: ${{ vars.APPLE_API_KEY_ID }}

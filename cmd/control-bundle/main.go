@@ -34,6 +34,7 @@ func build() error {
 	dir := flag.String("out", "dist", "bundle directory")
 	check := flag.Bool("check", false, "verify an existing bundle in --out and exit")
 	binary := flag.String("binary", "", "build a single native executable instead of a bundle")
+	macApp := flag.String("mac-app", "", "signed Control.app ZIP to embed in a single Darwin executable")
 	signedDarwin := flag.Bool("signed-darwin", false, "use notarized Darwin files already in --out and verify the signing job digests")
 	repository := flag.String("repository", "", "embedded GitHub owner/repository; defaults to the source repository")
 	version := flag.String("version", "", "version override (default: git describe --tags --always --dirty, or dev)")
@@ -73,7 +74,10 @@ func build() error {
 		return err
 	}
 	defer func() { _ = os.RemoveAll(assets) }()
-	overlay, err := consoleOverlay(assets)
+	if *macApp != "" && (*binary == "" || manifest.Assets[0].OS != "darwin") {
+		return fmt.Errorf("--mac-app requires a single Darwin --binary")
+	}
+	overlay, err := buildOverlay(assets, *macApp)
 	if err != nil {
 		return err
 	}

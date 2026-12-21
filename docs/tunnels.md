@@ -50,7 +50,7 @@ The first start installs separate user startup:
 
 | Platform | Startup |
 | --- | --- |
-| macOS | Profile-scoped `com.koltyakov.control.tunnels.*` LaunchAgent, with crash restart |
+| macOS | Profile-scoped `one.varro.control.tunnels.*` LaunchAgent for signed releases, `com.koltyakov.control.tunnels.*` for older or unsigned builds, with crash restart |
 | Linux | Profile-scoped `control-tunnels-*.service` under `systemd --user`, enabled at user-manager startup |
 | Windows | Profile-scoped `ControlTunnels-*` login scheduled task under the user's limited interactive token, with failure retries |
 

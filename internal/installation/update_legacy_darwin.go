@@ -45,7 +45,7 @@ func prepareLegacyUnixImage(ctx context.Context, original string, source *os.Fil
 }
 
 func legacyUnixBinding(ctx context.Context, profile UpdateStartup) (func() error, error) {
-	var path, target, expected string
+	var path, domain, label, expected string
 	switch profile.Mode {
 	case "user", "auto":
 		var err error
@@ -53,18 +53,26 @@ func legacyUnixBinding(ctx context.Context, profile UpdateStartup) (func() error
 		if err != nil {
 			return nil, err
 		}
-		target = fmt.Sprintf("gui/%d/com.koltyakov.control", os.Getuid())
+		domain, label = fmt.Sprintf("gui/%d", os.Getuid()), userLabel
 		expected = userLaunchPlist(profile.Binary, profile.Config)
 	case "system":
 		if os.Geteuid() != 0 {
 			return nil, errors.New("system launchd migration requires its existing root execution context")
 		}
-		label := "com.koltyakov.control." + systemServiceID(profile.Config)
-		path, target = filepath.Join("/Library/LaunchDaemons", label+".plist"), "system/"+label
+		label = "com.koltyakov.control." + systemServiceID(profile.Config)
+		path, domain = filepath.Join("/Library/LaunchDaemons", label+".plist"), "system"
 		expected = systemLaunchPlist(profile.Binary, profile.Config)
 	default:
 		return nil, errors.New("startup is not a supported launchd profile")
 	}
+	definition, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	if string(definition) == associatedPlist(label, expected) {
+		expected, label = string(definition), appLabel(label)
+	}
+	target := domain + "/" + label
 	parent := os.Getppid()
 	if parent <= 1 {
 		return nil, errors.New("legacy launchd supervisor is missing")

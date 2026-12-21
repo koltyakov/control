@@ -43,14 +43,9 @@ trap 'exit 1' HUP INT TERM
 
 assets=("${project}_darwin_arm64" "${project}_darwin_amd64")
 mkdir "$work/payload"
-for asset in "${assets[@]}"; do
-  input="$directory/$asset"
-  [[ -f $input && ! -L $input ]] || fail "missing regular file $input"
-  arch=arm64
-  if [[ $asset == *_amd64 ]]; then arch=x86_64; fi
-  [[ $(lipo -archs "$input") == "$arch" ]] || fail "wrong architecture for $asset"
-  install -m 755 "$input" "$work/payload/$asset"
-done
+app="$work/payload/Control.app"
+cp -R "$directory/Control.app" "$app"
+lipo -verify_arch arm64 x86_64 "$app/Contents/MacOS/Control"
 
 printf %s "$APPLE_CERTIFICATE_P12_BASE64" | base64 -D > "$work/signing.p12"
 printf %s "$APPLE_API_KEY_P8_BASE64" | base64 -D > "$work/AuthKey.p8"
@@ -91,22 +86,37 @@ grep -Fq "\"$APPLE_SIGNING_IDENTITY\"" <<< "$identities" ||
 echo 'Verified the imported identity and code signing trust chain.'
 
 hashes=()
+sign() {
+  local file=$1 identifier=$2 arch details hash
+  shift 2
+  codesign --force --keychain "$keychain" --sign "$APPLE_SIGNING_IDENTITY" \
+    --identifier "$identifier" --options runtime --timestamp "$file"
+  codesign --verify --strict --verbose=2 "$file"
+  for arch in "$@"; do
+    details=$(codesign -d --arch "$arch" --verbose=4 "$file" 2>&1)
+    grep -Fxq "Identifier=$identifier" <<< "$details" || fail "unexpected identifier: $file"
+    grep -Fxq "Authority=$APPLE_SIGNING_IDENTITY" <<< "$details" || fail "unexpected signer: $file"
+    grep -Fxq "TeamIdentifier=$APPLE_TEAM_ID" <<< "$details" || fail "unexpected team: $file"
+    grep -Eq '^CodeDirectory .*flags=.*\(.*runtime.*\)' <<< "$details" || fail "missing hardened runtime: $file"
+    grep -q '^Timestamp=.' <<< "$details" || fail "missing secure timestamp: $file"
+    hash=$(sed -n 's/^CDHash=//p' <<< "$details")
+    [[ $hash =~ ^[a-f0-9]{40}$ ]] || fail "invalid code hash for $file"
+    hashes+=("$hash")
+  done
+}
+
+sign "$app" one.varro.control arm64 x86_64
+# The system copy must also be readable by every login.
+chmod -R a+rX "$app"
+(cd "$work/payload" && zip -qr "$work/app.zip" Control.app)
 for asset in "${assets[@]}"; do
   file="$work/payload/$asset"
-  codesign --force --keychain "$keychain" --sign "$APPLE_SIGNING_IDENTITY" \
-    --identifier "com.koltyakov.$project" --options runtime --timestamp "$file" ||
-    fail "codesign failed for $asset"
-  codesign --verify --strict --verbose=2 "$file"
-  details=$(codesign -d --verbose=4 "$file" 2>&1)
-  grep -Fxq "Identifier=com.koltyakov.$project" <<< "$details" || fail "unexpected identifier: $asset"
-  grep -Fxq "Authority=$APPLE_SIGNING_IDENTITY" <<< "$details" || fail "unexpected signer: $asset"
-  grep -Fxq "TeamIdentifier=$APPLE_TEAM_ID" <<< "$details" || fail "unexpected team: $asset"
-  grep -Eq '^CodeDirectory .*flags=.*\(.*runtime.*\)' <<< "$details" || fail "missing hardened runtime: $asset"
-  grep -q '^Timestamp=.' <<< "$details" || fail "missing secure timestamp: $asset"
-  hash=$(sed -n 's/^CDHash=//p' <<< "$details")
-  [[ $hash =~ ^[a-f0-9]{40}$ ]] || fail "invalid code hash for $asset"
-  hashes+=("$hash")
-  echo "Verified Developer ID signature, team, runtime and timestamp: $asset"
+  GOOS=darwin GOARCH="${asset##*_}" "$RUNNER_TEMP/bundle" --version "$RELEASE_TAG" \
+    --repository "$GITHUB_REPOSITORY" --binary "$file" --mac-app "$work/app.zip"
+  arch=arm64
+  if [[ $asset == *_amd64 ]]; then arch=x86_64; fi
+  [[ -f $file && ! -L $file && $(lipo -archs "$file") == "$arch" ]] || fail "invalid build for $asset"
+  sign "$file" "com.koltyakov.$project" "$arch"
 done
 
 auth=(--key "$work/AuthKey.p8" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER_ID")
@@ -117,17 +127,17 @@ if [[ $mode == check ]]; then
 fi
 
 # Standalone Mach-O tickets are available online, not stapled to the binaries.
-(cd "$work/payload" && zip -q "$work/submission.zip" "${assets[@]}")
+(cd "$work/payload" && zip -qr "$work/submission.zip" Control.app "${assets[@]}")
 xcrun notarytool submit "$work/submission.zip" "${auth[@]}" --no-progress --output-format json > "$work/submission.json"
 id=$(jq -er '.id | select(type == "string" and length > 0)' "$work/submission.json")
 echo "Apple notarization submission: $id"
 # Ubuntu waits for acceptance and checks the log against the submitted ZIP
-# and both code hashes. The release also verifies the signed files on macOS.
+# and each code hash. The release also verifies the signed files on macOS.
 [[ $id =~ ^[a-fA-F0-9-]{36}$ ]] || fail 'invalid submission ID'
 {
   echo "submission_id=$id"
   echo "archive_sha256=$(shasum -a 256 "$work/submission.zip" | cut -d ' ' -f 1)"
-  echo "code_hashes=${hashes[0]},${hashes[1]}"
+  (IFS=,; echo "code_hashes=${hashes[*]}")
 } >> "$GITHUB_OUTPUT"
 for asset in "${assets[@]}"; do
   mv "$work/payload/$asset" "$directory/$asset"

@@ -24,8 +24,8 @@ const archive = required('SUBMISSION_SHA256');
 const hashes = required('CODE_HASHES').split(',');
 if (
   !/^[a-f0-9]{64}$/.test(archive) ||
-  hashes.length !== 2 ||
-  hashes[0] === hashes[1] ||
+  hashes.length !== 4 ||
+  new Set(hashes).size !== hashes.length ||
   !hashes.every((hash) => /^[a-f0-9]{40}$/.test(hash))
 ) {
   throw new Error('Missing or invalid archive or code hashes');
@@ -46,7 +46,7 @@ function token() {
   return `${payload}.${signature.toString('base64url')}`;
 }
 
-/** Check both tickets against the exact bytes submitted by the signing job. @returns {Promise<void>} */
+/** Check the two CLIs and both app slices against the submitted ZIP. @returns {Promise<void>} */
 async function verifyTickets() {
   const response = await fetch(`${endpoint}/logs`, {
     headers: { Authorization: `Bearer ${token()}` },
@@ -65,7 +65,7 @@ async function verifyTickets() {
     throw new Error(`Apple log does not match accepted archive ${id}`);
   const tickets = new Set(log.ticketContents?.map((/** @type {{cdhash: string}} */ t) => t.cdhash));
   if (!hashes.every((hash) => tickets.has(hash))) throw new Error(`Missing Apple ticket for ${id}`);
-  console.log(`Apple accepted ${id} and issued both tickets.`);
+  console.log(`Apple accepted ${id} and issued all CLI and app tickets.`);
 }
 
 /** @returns {Promise<void>} */

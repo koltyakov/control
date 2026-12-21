@@ -1961,3 +1961,7 @@ The browser makes more static requests, but development and release builds serve
 A VM disconnected during restart could keep every fleet on the previous release even when the available fleet showed `complete`. After five minutes offline, move its intent atomically from `inFlight` to `recoveryPending`. This supersedes D114's indefinite publication and gateway restart block for that case. A stale report on a live connection does not count as a disconnect.
 
 Keep one record per affected identity across publications. The gateway can switch within the same protocol epoch. Crossing epochs requires compatibility with both possible runtimes. A returning node must reconcile its running software before receiving a new commit. The timeout never counts as success or permission to replay the old switch. See [recovery](updates.md#idle-reservations-and-restart-behavior).
+
+## D222: Associate signed macOS jobs with Control.app
+
+macOS displays the certificate holder for a standalone signed job and caches that attribution by launchd label. Embed a signed universal app in each Darwin release to keep single-file distribution. Register it before publishing the User, System or tunnel plist. Use new labels for associated jobs and keep the existing plist paths so ownership checks still find the old registration. The app opens Login Items settings. The CLI continues to run the service directly. See [macOS signing](macos-signing.md).

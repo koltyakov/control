@@ -39,9 +39,14 @@ Set `APPLE_SIGNING_IDENTITY` to the full Developer ID Application common name,
 `APPLE_TEAM_ID` to the developer team ID, and `APPLE_API_KEY_ID` and
 `APPLE_API_ISSUER_ID` to the key ID and issuer UUID for that P8.
 
-The Mac submits one ZIP and exits. Ubuntu uses only the P8 and API identifiers
+The Mac signs a universal `Control.app` (`one.varro.control`) with the same
+team as the CLI. `control-bundle --mac-app` embeds its ZIP into both Darwin
+executables through a temporary Go build overlay. The updater still downloads
+a single executable. The CLI keeps its `com.koltyakov.control` signing identifier.
+
+The Mac submits both CLIs and the intact app in one ZIP. Ubuntu uses only the P8 and API identifiers
 to check Apple's status every 30 seconds for up to one hour. It requires an
-accepted submission, the exact archive SHA-256 and both code hashes in Apple's
+accepted submission, the exact archive SHA-256 and all four code hashes in Apple's
 ticket log. On timeout, re-run **failed jobs** to check the original submission
 ID. Re-running the signing job changes the timestamps and submits again.
 

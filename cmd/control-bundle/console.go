@@ -12,7 +12,7 @@ import (
 
 // Strip comments, including JSDoc types, only from the copies embedded by Go.
 // Preserve module boundaries, relative imports and exported names.
-func consoleOverlay(dir string) (string, error) {
+func buildOverlay(dir, macApp string) (string, error) {
 	pattern, err := filepath.Abs("internal/gateway/consoleweb/*.js")
 	if err != nil {
 		return "", err
@@ -44,6 +44,24 @@ func consoleOverlay(dir string) (string, error) {
 			return "", err
 		}
 		replacements[file] = output
+	}
+	// Keep the release a single executable. The signed app is available only
+	// to this build, never to later developer builds from the same checkout.
+	if macApp != "" {
+		app, err := os.ReadFile(macApp)
+		if err != nil {
+			return "", err
+		}
+		team := os.Getenv("APPLE_TEAM_ID")
+		if len(app) == 0 || len(team) != 10 {
+			return "", fmt.Errorf("missing signed Control.app or Apple team ID")
+		}
+		src := fmt.Sprintf("package installation\nconst macAppArchive = %q\nconst macAppTeam = %q\n", app, team)
+		payload := filepath.Join(dir, "mac_payload_darwin.go")
+		if err := os.WriteFile(payload, []byte(src), 0600); err != nil {
+			return "", err
+		}
+		replacements["internal/installation/mac_payload_darwin.go"] = payload
 	}
 	data, err := json.Marshal(struct{ Replace map[string]string }{replacements})
 	if err != nil {
