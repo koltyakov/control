@@ -60,11 +60,13 @@ type Updater struct {
 	lease       time.Time
 	staged      string
 	nextAttempt time.Time
-	reportMu    sync.Mutex
-	lastReport  Status
-	lastAt      time.Time
-	lastSession uint64
-	reported    bool
+	// deadlineRejected marks an error that ends by itself at nextAttempt.
+	deadlineRejected bool
+	reportMu         sync.Mutex
+	lastReport       Status
+	lastAt           time.Time
+	lastSession      uint64
+	reported         bool
 }
 
 func NewUpdater(options UpdaterOptions) (*Updater, error) {
@@ -167,6 +169,7 @@ func (a *Updater) Run(ctx context.Context) {
 			if !a.lease.IsZero() && time.Now().After(a.lease) {
 				a.resume()
 			}
+			a.retryRejectedDeadline(time.Now())
 		case <-cleanup.C:
 			a.cleanup(ctx)
 		case command := <-a.commands:
@@ -233,6 +236,7 @@ func (a *Updater) resume() {
 	}
 	_ = os.Remove(a.marker())
 	a.lease = time.Time{}
+	a.deadlineRejected = false
 	a.options.Resume()
 	a.mu.Lock()
 	a.status.Paused = false
@@ -335,13 +339,15 @@ func (a *Updater) process(ctx context.Context, message queuedCommand) {
 			// A child's hold cannot be converted into a software commit.
 			return
 		}
-		if command.LeaseUntil.Before(time.Now()) || command.LeaseUntil.After(time.Now().Add(5*time.Minute)) {
+		if now := time.Now(); command.LeaseUntil.Before(now) || command.LeaseUntil.After(now.Add(maxReservation)) {
+			a.rejectDeadline(command.LeaseUntil, now)
 			return
 		}
 		if !a.options.Pause() {
 			a.set("busy", nil)
 			return
 		}
+		a.deadlineRejected = false
 		a.lease = command.LeaseUntil
 		a.target.LeaseUntil = command.LeaseUntil
 		a.target.ProxyFor, a.target.ProxyURL = command.ProxyFor, command.ProxyURL
@@ -411,6 +417,46 @@ func (a *Updater) process(ctx context.Context, message queuedCommand) {
 			a.set("error", err)
 		}
 	}
+}
+
+// maxReservation is the longest gateway reservation a node accepts. Gateways
+// request two minutes, so a later deadline means that the clocks disagree.
+const maxReservation = 5 * time.Minute
+
+// rejectDeadline reports a reservation that this machine's clock places outside
+// the accepted window. Ignoring it silently would leave the node looking staged
+// and idle while it can never update.
+func (a *Updater) rejectDeadline(deadline, now time.Time) {
+	state := a.Snapshot()
+	// A delayed duplicate must not end a newer reservation or a restart.
+	if state.State == "restarting" || deadline.Before(now) && now.Before(a.lease) {
+		return
+	}
+	if state.Paused {
+		a.resume()
+	}
+	a.deadlineRejected = true
+	a.nextAttempt = now.Add(30 * time.Second)
+	err := deadlineError(deadline, now)
+	a.set("error", err)
+	slog.Warn("update reservation", "error", err)
+}
+
+// retryRejectedDeadline restores the state from before a rejection, so that the
+// gateway asks again and a corrected clock needs no other action.
+func (a *Updater) retryRejectedDeadline(now time.Time) {
+	if a.deadlineRejected && !now.Before(a.nextAttempt) {
+		a.resume()
+	}
+}
+
+func deadlineError(deadline, now time.Time) error {
+	direction, offset := "ahead of", deadline.Sub(now)
+	if offset < 0 {
+		direction, offset = "behind", -offset
+	}
+	return fmt.Errorf("update reservation rejected: gateway deadline %s is %s %s this machine's clock (%s); check system time synchronization",
+		deadline.UTC().Format(time.RFC3339), offset.Round(time.Second), direction, now.UTC().Format(time.RFC3339))
 }
 
 func (a *Updater) validProxy(command Command) bool {

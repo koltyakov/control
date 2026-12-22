@@ -866,7 +866,9 @@ func (g *Gateway) nodeUpdateProgress(d *update.Deployment, s update.Status, now 
 // advanceNodes never reserves an unrelated node or waits for a fleet-wide idle
 // snapshot. At most two live contexts receive commit intent concurrently.
 // Excess reservations, including those left by an older coordinator, are
-// released. Node-owned admission rechecks work immediately before replacement.
+// released, and a node that does not answer a reservation request gives up its
+// slot after reservationTimeout. Node-owned admission rechecks work immediately
+// before replacement.
 func (g *Gateway) advanceNodes(d *update.Deployment, peers []rolloutPeer, gatewaySoftwareCurrent, holdNodes bool, send func(string, string, update.Command)) (bool, error) {
 	for _, peer := range peers {
 		if peer.fresh && peer.status.ID == d.ID && slices.Contains(d.InFlight, peer.node.ID) &&
@@ -877,6 +879,11 @@ func (g *Gateway) advanceNodes(d *update.Deployment, peers []rolloutPeer, gatewa
 		}
 	}
 	d = g.updates.Current()
+	now := time.Now()
+	g.retainReservations(d, peers)
+	peers = g.reservationOrder(peers)
+	asked := make(map[string]bool, 2)
+	defer func() { g.suspendReservations(asked) }()
 	slots := 0
 	for _, peer := range peers {
 		if slices.Contains(d.Deferred, peer.node.ID) && !peer.node.Online {
@@ -954,6 +961,11 @@ func (g *Gateway) advanceNodes(d *update.Deployment, peers []rolloutPeer, gatewa
 			continue
 		}
 		owned := slices.Contains(d.InFlight, peer.node.ID)
+		// Durable commit intent keeps its slot: whether that switch ran is
+		// unknown. Only an unanswered request to reserve can lose one.
+		if !owned && !s.Paused && g.reservationHeld(peer.node, now) {
+			continue
+		}
 		if !owned && slots >= 2 {
 			if s.Paused {
 				send(peer.node.ID, "update.resume", update.Command{ID: d.ID})
@@ -963,8 +975,12 @@ func (g *Gateway) advanceNodes(d *update.Deployment, peers []rolloutPeer, gatewa
 		if !owned {
 			slots++
 		}
+		if !owned && !s.Paused {
+			g.requestReservation(d.ID, peer.node.ID, now)
+			asked[peer.node.ID] = true
+		}
 		if !s.Paused || time.Until(s.LeaseUntil) <= 30*time.Second {
-			send(peer.node.ID, "update.prepare", update.Command{ID: d.ID, LeaseUntil: time.Now().Add(2 * time.Minute).UTC()})
+			send(peer.node.ID, "update.prepare", update.Command{ID: d.ID, LeaseUntil: now.Add(2 * time.Minute).UTC()})
 			continue
 		}
 		if err := g.updates.NodeInstall(d.ID, peer.node.ID, true); err != nil {

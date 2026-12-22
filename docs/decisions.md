@@ -1965,3 +1965,11 @@ Keep one record per affected identity across publications. The gateway can switc
 ## D222: Associate signed macOS jobs with Control.app
 
 macOS displays the certificate holder for a standalone signed job and caches that attribution by launchd label. Embed a signed universal app in each Darwin release to keep single-file distribution. Register it before publishing the User, System or tunnel plist. Use new labels for associated jobs and keep the existing plist paths so ownership checks still find the old registration. The app opens Login Items settings. The CLI continues to run the service directly. See [macOS signing](macos-signing.md).
+
+## D223: Release slots held by unanswered update reservations
+
+The gateway offers two commit slots in node ID order and counted a slot as used as soon as it sent `update.prepare`. Two idle nodes that never acknowledged it therefore blocked every node after them. One machine with a slow clock was enough, because both of its Hybrid contexts silently ignored a deadline that looked too far away.
+
+An unanswered request now ends after 30 seconds. Nodes that have not timed out go first, then the ones that failed longest ago, so any number of unresponsive nodes only delays the others. The record stays in gateway memory because it is a scheduling hint and grants nothing. Durable commit intent is excluded and still follows [D221](#d221-bound-the-publication-block-for-an-offline-node).
+
+The node reports a rejected deadline as an error instead of ignoring it, and clears the error by itself so that the next request can succeed. The five-minute limit stays. Accepting any deadline would let a wrong clock keep a node reserved for hours after its coordinator is gone.

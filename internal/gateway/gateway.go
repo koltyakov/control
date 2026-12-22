@@ -179,6 +179,7 @@ type Gateway struct {
 	proxyRollout     *proxyRollout // Protected by rolloutMu, like node commit coordination.
 	proxyRetryAt     time.Time
 	proxyBlocks      map[string]bool
+	reservations     map[string]reservationRequest // Protected by rolloutMu.
 	installations    map[string]installation
 	hybridCancel     context.CancelFunc
 	hybridWG         sync.WaitGroup
