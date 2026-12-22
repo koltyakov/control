@@ -74,7 +74,9 @@ func TestWorkflowFanOutAcrossFleet(t *testing.T) {
 		t.Fatal("resolved targets", steps)
 	}
 	var task model.Task
-	if _, err = c.StartTask(ctx, "first", spec, &task); err != nil {
+	// Submit this resolution, as the CLI does. Resolving again may select a
+	// different machine, because selection follows live load.
+	if _, err = c.StartResolvedTask(ctx, "first", resolution, &task); err != nil {
 		t.Fatal(err)
 	}
 	finished, err := c.Wait(ctx, "first", "fanout-parent")

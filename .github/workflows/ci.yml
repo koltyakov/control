@@ -46,6 +46,9 @@ jobs:
       - name: Run tests with race detector
         # The package-wide budget includes serial fixtures and queued parallel
         # tests. Windows and Intel macOS need more time for the node suite.
+        # Intel macOS also limits competing packages, as release checks do.
+        env:
+          GOFLAGS: ${{ startsWith(matrix.os, 'macos') && '-p=2' || '' }}
         run: go test -race ./... -timeout=${{ startsWith(matrix.os, 'ubuntu') && '300s' || '900s' }}
       - name: Build native binary
         shell: bash

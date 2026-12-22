@@ -64,23 +64,32 @@ func TestWaitProxyActivationRequiresNewOnlineCheck(t *testing.T) {
 			if state == "old" {
 				checked = after.Add(-time.Second)
 			}
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
 			var reads atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				reads.Add(1)
+				// A second poll proves the first response was read and rejected.
+				// End the wait then, rather than after a fixed time that a
+				// loaded runner can spend on a single request.
+				if reads.Add(1) == 2 {
+					cancel()
+				}
 				_ = json.NewEncoder(w).Encode(model.PoolActivitySnapshot{Nodes: []model.NodeActivitySnapshot{{
 					ID: "worker", Online: state != "offline", Disabled: state == "disabled",
 					ProxyEndpoints: []model.ProxyEndpointStatus{{URL: "http://10.0.0.5:3128", State: model.ProxyReady, CheckedAt: checked, Managed: true}},
 				}}})
 			}))
 			defer server.Close()
-			ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
-			defer cancel()
 			_, err := (Admin{URL: server.URL}).WaitProxyActivation(ctx, "worker", "http://10.0.0.5:3128", after, 10*time.Millisecond)
 			if (err == nil) != (state == "fresh") {
 				t.Fatalf("activation %s returned %v", state, err)
 			}
-			if reads.Load() == 0 {
-				t.Fatal("activation was not observed")
+			want := int32(2)
+			if state == "fresh" {
+				want = 1
+			}
+			if got := reads.Load(); got != want {
+				t.Fatalf("activation %s polled %d times, want %d", state, got, want)
 			}
 		})
 	}

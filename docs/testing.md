@@ -153,7 +153,7 @@ make test-compose
 
 This builds the images, runs vet and the race-enabled Go suite, and runs cross-container tests twice. The first deployment requires WebRTC connections. The second uses fresh node state with `relayOnly: true` and requires relay connections. A silent fallback to the relay fails the WebRTC test.
 
-The core Go suite allows 300 seconds per package in Linux CI, Compose, and local Make runs. Native Windows and Intel macOS CI allow 900 seconds. Release verification runs `GOFLAGS=-p=2 make check TEST_TIMEOUT=900s` to limit contention between packages that sync state to disk. The package budget includes serial fixtures and queued parallel tests. Override `TEST_TIMEOUT` for local Make runs when needed. The cross-container suite has a separate 180-second timeout.
+The core Go suite allows 300 seconds per package in Linux CI, Compose, and local Make runs. Native Windows and Intel macOS CI allow 900 seconds. Intel macOS CI also sets `GOFLAGS=-p=2` to limit contention between packages. Release verification runs `GOFLAGS=-p=2 make check TEST_TIMEOUT=900s` to limit contention between packages that sync state to disk. The package budget includes serial fixtures and queued parallel tests. Override `TEST_TIMEOUT` for local Make runs when needed. The cross-container suite has a separate 180-second timeout.
 
 The script runs the core Go suite once, preserves the failing test's exit status, prints service logs on failure, and removes its containers, network, and volumes when finished. Each invocation uses a unique Compose project name. Images and build caches remain for subsequent runs.
 
