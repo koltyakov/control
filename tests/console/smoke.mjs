@@ -1171,6 +1171,34 @@ async function assertBackgroundTabLoad(context, token) {
   }
 }
 
+// Aborts console.js, so only what applies before the first paint can set colors.
+async function assertFirstPaintTheme(browser) {
+  for (const { stored, system, want } of [
+    { stored: "light", system: "dark", want: "light" },
+    { stored: "dark", system: "light", want: "dark" },
+    { stored: "", system: "light", want: "light" },
+    { stored: "", system: "dark", want: "dark" },
+  ]) {
+    const context = await browser.newContext({ colorScheme: system });
+    try {
+      const page = await context.newPage();
+      await page.route("**/console/static/console.js", (route) => route.abort());
+      if (stored) await page.addInitScript((theme) => localStorage.setItem("control-theme", theme), stored);
+      await page.goto(new URL("/login", base).href);
+      assert.deepEqual(
+        await page.evaluate(() => ({
+          theme: document.documentElement.dataset.theme,
+          canvas: document.querySelector("meta[name=color-scheme]").getAttribute("content"),
+          background: getComputedStyle(document.body).backgroundColor,
+        })),
+        { theme: want, canvas: want, background: want === "light" ? "rgb(245, 247, 251)" : "rgb(13, 21, 37)" },
+        `Theme before console.js runs, stored ${stored || "system"} on a ${system} system`,
+      );
+    } finally {
+      await context.close();
+    }
+  }
+}
 async function assertAsyncConsoleOwnership(browser) {
   const context = await browser.newContext();
   const page = await context.newPage();
@@ -3722,6 +3750,7 @@ try {
       errors.push(message.text());
   });
   await login(page, "browser-owner");
+  await assertFirstPaintTheme(browser);
   await assertAsyncConsoleOwnership(browser);
   await assertAuditRequestOwnership(browser);
   await assertAccessLockFixtures(browser);
