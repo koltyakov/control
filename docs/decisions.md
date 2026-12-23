@@ -1973,3 +1973,9 @@ The gateway offers two commit slots in node ID order and counted a slot as used 
 An unanswered request now ends after 30 seconds. Nodes that have not timed out go first, then the ones that failed longest ago, so any number of unresponsive nodes only delays the others. The record stays in gateway memory because it is a scheduling hint and grants nothing. Durable commit intent is excluded and still follows [D221](#d221-bound-the-publication-block-for-an-offline-node).
 
 The node reports a rejected deadline as an error instead of ignoring it, and clears the error by itself so that the next request can succeed. The five-minute limit stays. Accepting any deadline would let a wrong clock keep a node reserved for hours after its coordinator is gone.
+
+## D224: Report output silence without an idle timeout
+
+A running task looked the same whether it was working or had been stuck for hours. `tasks.get` now reports the bytes written and the seconds of silence while the provider runs. Measuring silence on the worker avoids comparing clocks. The observation is not persisted and does not change `updated`, so it adds no writes.
+
+Control does not stop silent tasks. Valid work can be quiet for minutes, and a wrapper that redirects its children's output is always quiet. Only the submitter knows what silence means, so it keeps that policy and uses `timeoutSeconds` as the outer limit.

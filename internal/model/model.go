@@ -196,9 +196,21 @@ type Task struct {
 	CompletionPersistenceFailed bool `json:"completionPersistenceFailed,omitempty"`
 	// Usage is the terminal command invocation's resource accounting, if any.
 	Usage *CommandUsage `json:"usage,omitempty"`
+	// OutputProgress is observed when an executing task is read and is never
+	// persisted. Older workers omit it; absence means unknown, not silent.
+	OutputProgress *OutputProgress `json:"outputProgress,omitempty"`
 	// Pruned marks a terminal task whose record, logs, result, and workspace
 	// were removed by retention. Its ID still cannot be resubmitted.
 	Pruned bool `json:"pruned,omitempty"`
+}
+
+// OutputProgress distinguishes a working task from a silent one. The worker
+// measures the silence, so the reader's clock does not matter.
+type OutputProgress struct {
+	Bytes int64 `json:"bytes"`
+	// SilentSeconds counts from the last write, or from the start of execution
+	// when nothing has been written.
+	SilentSeconds int64 `json:"silentSeconds"`
 }
 
 func (t Task) Terminal() bool {

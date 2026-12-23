@@ -585,7 +585,11 @@ func (n *Node) taskMethod(ctx context.Context, owner, method string, args json.R
 		return nil, err
 	}
 	if method == "tasks.get" && query.WaitSeconds > 0 {
-		return n.waitTask(ctx, owner, query.ID, time.Duration(query.WaitSeconds)*time.Second)
+		task, err := n.waitTask(ctx, owner, query.ID, time.Duration(query.WaitSeconds)*time.Second)
+		if err != nil {
+			return nil, err
+		}
+		return n.withOutputProgress(task), nil
 	}
 	if method == "tasks.page" {
 		return n.taggedTaskPage(ctx, owner, query.Cursor, query.Tag, query.Limit)
@@ -636,7 +640,11 @@ func (n *Node) taskMethod(ctx context.Context, owner, method string, args json.R
 	n.mu.Unlock()
 	switch method {
 	case "tasks.get", "tasks.cancel":
-		return payload.load()
+		task, err := payload.load()
+		if err != nil {
+			return nil, err
+		}
+		return n.withOutputProgress(task), nil
 	case "tasks.logs":
 		if query.Offset < 0 {
 			return nil, errors.New("invalid log offset")
@@ -744,6 +752,11 @@ type limitedLog struct {
 	notify    func()
 	// tail, when set, retains the last bytes beyond remaining.
 	tail *logTail
+	// written counts every accepted byte, retained or not. lastWrite is the
+	// time of the latest write in nanoseconds since started.
+	started   time.Time
+	written   atomic.Int64
+	lastWrite atomic.Int64
 }
 
 func (w *limitedLog) Write(b []byte) (int, error) {
@@ -765,6 +778,10 @@ func (w *limitedLog) Write(b []byte) (int, error) {
 	if w.tail != nil {
 		w.tail.head += int64(n)
 		w.tail.add(overflow)
+	}
+	if original > 0 {
+		w.written.Add(int64(original))
+		w.lastWrite.Store(int64(time.Since(w.started)))
 	}
 	return original, nil
 }

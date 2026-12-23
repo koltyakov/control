@@ -91,7 +91,7 @@ func (n *Node) runTaskProvider(ctx context.Context, task model.Task, dir string,
 		return nil, err
 	}
 	defer func() { _ = log.Close() }()
-	output := &limitedLog{w: log, remaining: taskLogHead, notify: func() { notifier.notify(false) }, tail: &logTail{}}
+	output := &limitedLog{w: log, remaining: taskLogHead, notify: func() { notifier.notify(false) }, tail: &logTail{}, started: time.Now()}
 	notifier.live.Store(output)
 	// Persist the retained tail before the task can become terminal, then
 	// let readers switch from the live writer to the file.
