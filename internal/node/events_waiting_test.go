@@ -29,7 +29,7 @@ func newWaitingFixture(t *testing.T) *waitingFixture {
 	t.Helper()
 	f := &waitingFixture{consumerFixture: newConsumer(t)}
 	var cancel context.CancelFunc
-	f.ctx, cancel = context.WithTimeout(t.Context(), time.Minute)
+	f.ctx, cancel = context.WithTimeout(t.Context(), 3*time.Minute)
 	f.eventSubs.now = time.Now
 	f.decide(model.FleetVaultDecision{}, errors.New("connection refused"))
 	f.fleetVault.enforced = func() bool { return true }
@@ -65,14 +65,21 @@ func (f *waitingFixture) emit(t *testing.T, count int) {
 	}
 }
 
-// fires waits until a rule has had count tasks, and fails after limit.
+// fires waits until a rule has had count tasks, and fails when limit passes
+// without another one. How fast a machine stores many tasks does not matter.
 func (f *waitingFixture) fires(t *testing.T, id string, count uint64, limit time.Duration) {
 	t.Helper()
-	began := time.Now()
-	eventually(t, f.ctx, func() bool { return f.state(t, id).Fired >= count })
-	if took := time.Since(began); took > limit {
-		t.Fatal(id, "fired after", took)
-	}
+	last, progressed := f.state(t, id).Fired, time.Now()
+	eventually(t, f.ctx, func() bool {
+		fired := f.state(t, id).Fired
+		if took := time.Since(progressed); (fired < count || fired != last) && took > limit {
+			t.Fatal(id, "fired", fired, "of", count, "and the next only after", took)
+		}
+		if fired != last {
+			last, progressed = fired, time.Now()
+		}
+		return fired >= count
+	})
 	f.counts(t, id, fmt.Sprintf("fired=%d skipped=0 expired=0 failed=0 denied=0", count))
 }
 

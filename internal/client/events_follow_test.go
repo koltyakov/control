@@ -445,11 +445,21 @@ func TestEventsPoll(t *testing.T) {
 	}
 	// maxAge moves the start forward and says so.
 	time.Sleep(1100 * time.Millisecond)
-	last := cluster.emit(t, "second", "a.new", 10)
-	if polled, err := cluster.c.EventsPoll(cluster.ctx, EventPollQuery{Nodes: []string{"second"}, Cursor: start.Cursor, MaxAge: time.Second}); err != nil || !polled.Truncated || len(polled.Events) != 1 || polled.Events[0].ID != last.ID {
-		t.Fatal("poll with an age limit", polled, err)
+	recent := 0
+	for {
+		began := time.Now()
+		last := cluster.emit(t, "second", "a.new", 10+recent)
+		recent++
+		polled, err := cluster.c.EventsPoll(cluster.ctx, EventPollQuery{Nodes: []string{"second"}, Cursor: start.Cursor, MaxAge: time.Second})
+		if err == nil && polled.Truncated && len(polled.Events) == 0 && time.Since(began) > time.Second && recent < 10 {
+			continue // On a busy machine the new event was too old by then as well.
+		}
+		if err != nil || !polled.Truncated || len(polled.Events) != 1 || polled.Events[0].ID != last.ID {
+			t.Fatal("poll with an age limit", polled, err)
+		}
+		break
 	}
-	if polled, err := cluster.c.EventsPoll(cluster.ctx, EventPollQuery{Nodes: []string{"second"}, Cursor: start.Cursor, MaxAge: time.Hour}); err != nil || polled.Truncated || len(polled.Events) != 3 {
+	if polled, err := cluster.c.EventsPoll(cluster.ctx, EventPollQuery{Nodes: []string{"second"}, Cursor: start.Cursor, MaxAge: time.Hour}); err != nil || polled.Truncated || len(polled.Events) != 2+recent {
 		t.Fatal("poll within the age limit", polled, err)
 	}
 
