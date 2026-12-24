@@ -28,9 +28,12 @@ type fakeWaitWorker struct {
 	observations []model.Task
 	ignoreWait   bool
 
-	mu           sync.Mutex
-	waits        []int
-	terminalGate <-chan struct{}
+	mu    sync.Mutex
+	waits []int
+	// recorder, if set, holds each reply until the client has received the
+	// progress of every earlier observation. The notifier keeps only the newest
+	// unsent message and discards it when the call ends.
+	recorder *progressRecorder
 }
 
 func (f *fakeWaitWorker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -50,17 +53,14 @@ func (f *fakeWaitWorker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	index := min(len(f.waits), len(f.observations)-1)
 	f.waits = append(f.waits, q.WaitSeconds)
-	terminalGate := f.terminalGate
+	recorder := f.recorder
 	f.mu.Unlock()
+	if recorder != nil && !recorder.await(r.Context(), stateChanges(f.observations[:index])) {
+		return
+	}
 	task := f.observations[index]
 	task.ID = "job"
-	if task.Terminal() && terminalGate != nil {
-		select {
-		case <-terminalGate:
-		case <-r.Context().Done():
-			return
-		}
-	} else if !f.ignoreWait && !task.Terminal() && q.WaitSeconds > 0 {
+	if !f.ignoreWait && !task.Terminal() && q.WaitSeconds > 0 {
 		select {
 		case <-time.After(time.Duration(q.WaitSeconds) * progressUnit):
 		case <-r.Context().Done():
@@ -76,19 +76,33 @@ func (f *fakeWaitWorker) requests() []int {
 	return append([]int(nil), f.waits...)
 }
 
+// holdForProgress makes the worker wait for recorder before each reply.
+func (f *fakeWaitWorker) holdForProgress(recorder *progressRecorder) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.recorder = recorder
+}
+
+// stateChanges counts the observations that differ from the one before.
+func stateChanges(observations []model.Task) int {
+	changes := 0
+	for i, task := range observations {
+		if i == 0 || task.State != observations[i-1].State || task.Phase != observations[i-1].Phase {
+			changes++
+		}
+	}
+	return changes
+}
+
 type progressRecorder struct {
 	mu      sync.Mutex
 	records []mcp.ProgressNotificationParams
-	first   chan struct{}
 }
 
 func (p *progressRecorder) handle(_ context.Context, r *mcp.ProgressNotificationClientRequest) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.records = append(p.records, *r.Params)
-	if len(p.records) == 1 {
-		close(p.first)
-	}
 }
 
 func (p *progressRecorder) messages() []string {
@@ -99,6 +113,18 @@ func (p *progressRecorder) messages() []string {
 		messages[i] = record.Message
 	}
 	return messages
+}
+
+// await reports whether n messages arrived before ctx ended.
+func (p *progressRecorder) await(ctx context.Context, n int) bool {
+	for len(p.messages()) < n {
+		select {
+		case <-time.After(time.Millisecond):
+		case <-ctx.Done():
+			return false
+		}
+	}
+	return true
 }
 
 // settled returns the messages once n have arrived, or fails. Clients may
@@ -132,7 +158,7 @@ func connectProgress(t *testing.T, ctx context.Context, worker http.Handler, mid
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = serverSession.Close() })
-	recorder := &progressRecorder{first: make(chan struct{})}
+	recorder := &progressRecorder{}
 	session, err := mcp.NewClient(&mcp.Implementation{Name: "progress-test", Version: "1"}, &mcp.ClientOptions{ProgressNotificationHandler: recorder.handle}).Connect(ctx, clientTransport, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -190,6 +216,7 @@ func TestMCPTaskWaitReportsEachStateChangeOnce(t *testing.T) {
 		{State: "succeeded", Result: model.JSON("secret-result")},
 	}}
 	session, recorder := connectProgress(t, ctx, worker, nil)
+	worker.holdForProgress(recorder)
 	task := toolTask(t, ctx, session, taskGetParams(60, "wait-progress"))
 	if task.State != "succeeded" || string(task.Result) != `"secret-result"` || task.Spec.Args != nil {
 		t.Fatal("the final result differs from a single wait", task)
@@ -265,11 +292,7 @@ func TestMCPTaskWaitReportsStateWithoutPhase(t *testing.T) {
 	defer cancel()
 	worker := &fakeWaitWorker{t: t, observations: []model.Task{{State: "running"}, {State: "succeeded"}}}
 	session, recorder := connectProgress(t, ctx, worker, nil)
-	// Keep the call open until the client receives progress. Otherwise the
-	// terminal reply can cancel the pending notification before it is sent.
-	worker.mu.Lock()
-	worker.terminalGate = recorder.first
-	worker.mu.Unlock()
+	worker.holdForProgress(recorder)
 	if task := toolTask(t, ctx, session, taskGetParams(30, "no-phase")); task.State != "succeeded" {
 		t.Fatal("unexpected task", task)
 	}
@@ -333,6 +356,7 @@ func TestMCPTaskWaitCancellationStopsPolling(t *testing.T) {
 	defer cancel()
 	worker := &fakeWaitWorker{t: t, observations: []model.Task{{State: "queued"}, {State: "running", Phase: "executing"}}}
 	session, recorder := connectProgress(t, ctx, worker, nil)
+	worker.holdForProgress(recorder)
 	callCtx, stop := context.WithCancel(ctx)
 	done := make(chan error, 1)
 	go func() {
