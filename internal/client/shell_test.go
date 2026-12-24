@@ -75,6 +75,10 @@ func TestShellAcrossPeerTransports(t *testing.T) {
 			}) {
 				t.Fatalf("expected live %s shell on the interactive lane: %+v, %v", mode, info.Sessions, err)
 			}
+			var before string
+			if shell == "bash" {
+				before = awaitShellPrompt(t, s)
+			}
 			if err := s.Resize(103, 41); err != nil {
 				t.Fatal(err)
 			}
@@ -92,10 +96,10 @@ func TestShellAcrossPeerTransports(t *testing.T) {
 			out, err := io.ReadAll(io.LimitReader(s, 256<<10))
 			code, exited := s.ExitCode()
 			if err != nil || !exited || code != 23 || !strings.Contains(string(out), expected) {
-				t.Fatalf("shell output=%q exit=(%d,%v) err=%v", out, code, exited, err)
+				t.Fatalf("shell output=%q exit=(%d,%v) err=%v", before+string(out), code, exited, err)
 			}
 			if shell == "bash" && !strings.Contains(string(out), "41 103") {
-				t.Fatalf("resize not applied: %q", out)
+				t.Fatalf("resize not applied: %q", before+string(out))
 			}
 			if err := s.Close(); err != nil {
 				t.Fatal(err)
@@ -204,6 +208,27 @@ func assertShellError(t *testing.T, c Client, ctx context.Context, worker string
 	if err == nil || !strings.Contains(err.Error(), want) {
 		t.Fatalf("opening %s: got %v, want %q", worker, err, want)
 	}
+}
+
+// awaitShellPrompt returns the output up to a prompt that bash shows once it
+// waits for input. While preparing a prompt, readline reads the terminal size
+// and writes it back, which can undo a resize that arrives in between.
+func awaitShellPrompt(t *testing.T, s *Shell) string {
+	t.Helper()
+	// The quotes keep the echoed command from matching.
+	if _, err := io.WriteString(s, "PS1='control-''ready> '\r"); err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	buffer := make([]byte, 4096)
+	for !strings.Contains(out.String(), "control-ready> ") {
+		n, err := s.Read(buffer)
+		out.Write(buffer[:n])
+		if err != nil {
+			t.Fatalf("shell ended before its prompt: %q, %v", out.String(), err)
+		}
+	}
+	return out.String()
 }
 
 func awaitShellSlot(t *testing.T, ctx context.Context, c Client) {

@@ -80,6 +80,10 @@ func TestBashDefaultTerm(t *testing.T) {
 func TestResize(t *testing.T) {
 	tty := startBash(t, context.Background(), 80, 24, "", "")
 	out := record(tty)
+	// While preparing a prompt, readline reads the terminal size and writes it
+	// back, which can undo a resize. Wait until bash is idle at its prompt.
+	write(t, tty, "PS1='control-''ready> '\n")
+	out.waitFor(t, "control-ready> ")
 	if err := tty.Resize(132, 43); err != nil {
 		t.Fatal(err)
 	}
