@@ -280,19 +280,46 @@ func decodeArtifactGrant(token string, public ed25519.PublicKey, g *artifactGran
 	return json.Unmarshal(body, g) == nil
 }
 
+// artifactReceiveTimeout bounds how long a sender waits for the receiver to
+// read what is still buffered or in flight after the last write.
+const artifactReceiveTimeout = 2 * time.Minute
+
+// awaitReceiver waits until the peer closes a stream that has carried its
+// complete payload. If the sender closed first, the multiplexer would reset
+// the stream after its short close timeout, and a reset discards everything a
+// slow receiver has not read yet.
+func awaitReceiver(ctx context.Context, conn net.Conn) error {
+	ctx, cancel := context.WithTimeoutCause(ctx, artifactReceiveTimeout, errors.New("receiver did not finish reading"))
+	defer cancel()
+	stop := context.AfterFunc(ctx, func() { _ = conn.SetReadDeadline(time.Now()) })
+	defer stop()
+	var b [1]byte
+	_, err := conn.Read(b[:])
+	if err == nil || errors.Is(err, io.EOF) {
+		return nil
+	}
+	if cause := context.Cause(ctx); cause != nil {
+		return cause
+	}
+	return err
+}
+
 func (n *Node) serveArtifact(ctx context.Context, caller string, conn net.Conn, args json.RawMessage) {
 	var q struct {
 		ID     string `json:"id"`
 		Offset int64  `json:"offset"`
 		Grant  string `json:"grant"`
+		// AwaitClose is set by receivers that close the stream themselves
+		// after the last byte. Others may read until the sender closes it.
+		AwaitClose bool `json:"awaitClose"`
 	}
 	err := json.Unmarshal(args, &q)
 	if err == nil && !n.validGrant(q.Grant, caller, q.ID) {
 		err = n.authorize(ctx, caller, "artifacts.open")
 	}
 	var a model.Artifact
+	var unpin func()
 	if err == nil {
-		var unpin func()
 		unpin, err = n.pinArtifact(ctx, q.ID)
 		if err == nil {
 			defer unpin()
@@ -333,7 +360,13 @@ func (n *Node) serveArtifact(ctx context.Context, caller string, conn net.Conn, 
 	if err = writeFrame(conn, model.Response{Result: model.JSON(a)}); err != nil {
 		return
 	}
-	_, err = io.CopyN(activityWriter{writer: conn, counter: &activity.bytes}, contextReader{ctx, f}, a.Size-q.Offset)
+	if _, err = io.CopyN(activityWriter{writer: conn, counter: &activity.bytes}, contextReader{ctx, f}, a.Size-q.Offset); err != nil || !q.AwaitClose {
+		return
+	}
+	// The wait needs no file, so it must not keep the artifact from deletion.
+	_ = f.Close()
+	unpin()
+	err = awaitReceiver(ctx, conn)
 }
 
 func (n *Node) Download(ctx context.Context, a model.Artifact, offset int64, dest io.Writer) (err error) {
@@ -372,7 +405,7 @@ func (n *Node) Download(ctx context.Context, a model.Artifact, offset int64, des
 		_, err = io.CopyN(dest, contextReader{ctx, f}, stored.Size-offset)
 		return err
 	}
-	conn, data, err := n.open(ctx, a.Node, "artifacts.open", map[string]any{"id": a.ID, "offset": offset, "grant": a.Grant})
+	conn, data, err := n.open(ctx, a.Node, "artifacts.open", map[string]any{"id": a.ID, "offset": offset, "grant": a.Grant, "awaitClose": true})
 	if err != nil {
 		return err
 	}
