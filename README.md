@@ -16,7 +16,7 @@ Control lets your AI agent work across your Windows, Linux, and macOS machines. 
 
 > Encode yesterday's recording on `video-pc` and copy the result to `nas`.
 
-Remote tasks keep running even if you close your laptop. When you're back, ask your agent how it went.
+Use it to reach the machine a job needs. Your agent can run commands there, copy files, drive desktop apps and browsers, and open services on that machine's network.
 
 Control is self-hosted. Each account has a private fleet. You can run your agent on one computer and reach the others without SSH.
 
@@ -80,7 +80,7 @@ Set up the automation tool or [MCP server](docs/protocol.md#ai-cli-and-mcp-confi
 
 > If the VPN on `office` drops, have `notifier` send me a Telegram message. Let me know when it's back up, too.
 
-Save instructions for repeat jobs in [runbooks](docs/runbooks.md). For ongoing alerts, ask your agent to set up a [monitor and subscription](docs/events.md#send-a-telegram-message-when-a-vpn-drops). The workers keep watching after you close the chat.
+Save instructions for repeat jobs in [runbooks](docs/runbooks.md). For ongoing alerts, ask your agent to set up a [monitor and subscription](docs/events.md#send-a-telegram-message-when-a-vpn-drops). Both run on the workers.
 
 ## Permissions and limits
 
