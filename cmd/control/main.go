@@ -131,17 +131,29 @@ func main() {
 		go func() { _, _ = io.Copy(io.Discard, os.Stdin); cancel() }()
 	}
 	if err := run(ctx, args); err != nil {
-		var status shellExitStatus
-		if errors.As(err, &status) {
-			os.Exit(int(status))
-		}
-		fmt.Fprintln(os.Stderr, "control:", err)
-		var failure execFailure
-		if errors.As(err, &failure) {
-			os.Exit(execFailureStatus)
-		}
-		os.Exit(1)
+		os.Exit(exitStatus(runtime.GOOS, err, os.Stderr))
 	}
+}
+
+// exitStatus reports err on stderr and returns this process's exit status. A
+// remote command's own status is passed on without a message.
+func exitStatus(goos string, err error, stderr io.Writer) int {
+	var remote shellExitStatus
+	if errors.As(err, &remote) {
+		// Unix keeps the low byte only, which would turn a Windows status such
+		// as 256 into success and 3010 into an unrelated failure.
+		if goos == "windows" || remote >= 0 && remote <= 255 {
+			return int(remote)
+		}
+		_, _ = fmt.Fprintf(stderr, "control: the remote command exited with status %d, which this system cannot pass on; exiting with %d\n", remote, execFailureStatus)
+		return execFailureStatus
+	}
+	_, _ = fmt.Fprintln(stderr, "control:", err)
+	var failure execFailure
+	if errors.As(err, &failure) {
+		return execFailureStatus
+	}
+	return 1
 }
 
 func run(ctx context.Context, args []string) error {

@@ -142,6 +142,26 @@ func finishTaskCheck(report model.TaskCheck) model.TaskCheck {
 	return report
 }
 
+// maxEncodedTaskSpec holds 1 MiB of text in which JSON escapes every byte, and
+// lets one 8 MiB message return the task together with a 1 MiB result.
+const maxEncodedTaskSpec = 13 << 19
+
+// encodedStdin returns the size of an exec.run stdin of up to 1 MiB, which does
+// not count as arguments, as received and in the canonical encoding. Escaping
+// makes them up to six times as large as the text that the command reads, so a
+// limit on them would refuse texts of very different sizes.
+func encodedStdin(spec model.TaskSpec) (received, canonical int) {
+	if spec.Capability != "exec.run" {
+		return 0, 0
+	}
+	var fields map[string]json.RawMessage
+	var text string
+	if json.Unmarshal(spec.Args, &fields) != nil || json.Unmarshal(fields["stdin"], &text) != nil || len(text) > 1<<20 {
+		return 0, 0
+	}
+	return len(fields["stdin"]), len(model.JSON(fields["stdin"]))
+}
+
 // Acceptance assigns any missing ID before using this same check and digest.
 func checkedTaskSpec(spec model.TaskSpec) (model.TaskSpec, string, error) {
 	spec, err := spec.Normalized()
@@ -149,8 +169,9 @@ func checkedTaskSpec(spec model.TaskSpec) (model.TaskSpec, string, error) {
 		return spec, "", err
 	}
 	encoded := model.JSON(spec)
-	if len(spec.Args) > 1<<20 || len(spec.Inputs) > 128 || len(spec.Outputs) > 128 || len(encoded) > 2<<20 {
-		return spec, "", errors.New("task specification exceeds limits: 1 MiB arguments, 128 inputs/outputs, 2 MiB total; use artifacts for bulk data")
+	received, canonical := encodedStdin(spec)
+	if len(spec.Args)-received > 1<<20 || len(spec.Inputs) > 128 || len(spec.Outputs) > 128 || len(encoded)-canonical > 2<<20 || len(encoded) > maxEncodedTaskSpec {
+		return spec, "", errors.New("task specification exceeds limits: 1 MiB arguments, 128 inputs/outputs, 2 MiB total, and 1 MiB of exec.run stdin text; use artifacts for bulk data")
 	}
 	if spec.TimeoutSeconds < 1 || spec.TimeoutSeconds > 86400 {
 		return spec, "", errors.New("task timeout must be 1..86400 seconds")

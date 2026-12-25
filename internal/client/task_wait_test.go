@@ -128,7 +128,8 @@ func TestWaitingForATaskOutlastsALostConnection(t *testing.T) {
 		err  error
 	}
 	waited, followed := make(chan outcome, 1), make(chan outcome, 1)
-	log := &countingWriter{notify: make(chan struct{}, 1)}
+	observed, printed := make(chan outcome, 1), make(chan outcome, 1)
+	log, plainLog := &countingWriter{notify: make(chan struct{}, 1)}, &countingWriter{notify: make(chan struct{}, 1)}
 	go func() {
 		task, err := c.WaitSubmitted(ctx, "worker", task)
 		waited <- outcome{task, err}
@@ -137,21 +138,34 @@ func TestWaitingForATaskOutlastsALostConnection(t *testing.T) {
 		task, _, err := c.FollowSubmitted(ctx, "worker", task, log)
 		followed <- outcome{task, err}
 	}()
+	// The same without a submission, as task wait and task logs --follow do. The
+	// drop comes long before a blocking read would have been answered.
+	go func() {
+		task, err := c.Wait(ctx, "worker", "outlasts")
+		observed <- outcome{task, err}
+	}()
+	go func() {
+		printed <- outcome{model.Task{State: "succeeded"}, c.FollowLogs(ctx, "worker", "outlasts", 0, plainLog)}
+	}()
 	feed <- []byte("before ")
 	<-log.notify
+	<-plainLog.notify
+	time.Sleep(250 * time.Millisecond) // Lets Wait reach its blocking read.
 	proxy.set(true)
 	feed <- []byte("during ") // The task does not notice.
 	time.Sleep(500 * time.Millisecond)
 	proxy.set(false)
 	feed <- []byte("after")
 	close(feed)
-	for name, results := range map[string]chan outcome{"wait": waited, "follow": followed} {
+	for name, results := range map[string]chan outcome{"wait": waited, "follow": followed, "task wait": observed, "task logs --follow": printed} {
 		if r := <-results; r.err != nil || r.task.State != "succeeded" {
 			t.Fatalf("%s ended with state %q: %v", name, r.task.State, r.err)
 		}
 	}
-	if got := log.b.String(); got != "before during after" {
-		t.Fatalf("followed log is %q", got)
+	for _, log := range []*countingWriter{log, plainLog} {
+		if got := log.b.String(); got != "before during after" {
+			t.Fatalf("followed log is %q", got)
+		}
 	}
 
 	// An unknown task or an offline worker is reported at once.
@@ -159,12 +173,48 @@ func TestWaitingForATaskOutlastsALostConnection(t *testing.T) {
 	if _, err := c.Wait(ctx, "worker", "never-submitted"); err == nil {
 		t.Fatal("waited for an unknown task")
 	}
+	if err := c.FollowLogs(ctx, "worker", "never-submitted", 0, io.Discard); err == nil {
+		t.Fatal("followed an unknown task")
+	}
 	_ = w.Close()
 	if _, err := c.Wait(ctx, "worker", "outlasts"); err == nil {
 		t.Fatal("waited for an offline worker")
 	}
+	if err := c.FollowLogs(ctx, "worker", "outlasts", 0, io.Discard); err == nil {
+		t.Fatal("followed the log of an offline worker")
+	}
 	if elapsed := time.Since(started); elapsed > 15*time.Second {
 		t.Fatalf("permanent failures took %v", elapsed)
+	}
+}
+
+// brokenWriter accepts part of a chunk and then fails like a closed pipe, which
+// is also what a lost connection looks like.
+type brokenWriter struct{ calls int }
+
+func (w *brokenWriter) Write(b []byte) (int, error) {
+	if len(b) == 0 {
+		return 0, nil
+	}
+	w.calls++
+	return 1, io.ErrClosedPipe
+}
+
+func TestFollowingALogStopsWhenItsDestinationFails(t *testing.T) {
+	reads := 0
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/call" {
+			http.NotFound(w, r)
+			return
+		}
+		reads++
+		_ = json.NewEncoder(w).Encode(model.Response{Result: json.RawMessage(`{"text":"output","offset":6}`)})
+	}))
+	defer api.Close()
+	dest := &brokenWriter{}
+	err := Client{URL: api.URL}.FollowLogs(t.Context(), "worker", "task", 0, dest)
+	if !errors.Is(err, io.ErrClosedPipe) || dest.calls != 1 || reads != 1 {
+		t.Fatalf("repeated output after a partial write: %d writes, %d reads, %v", dest.calls, reads, err)
 	}
 }
 

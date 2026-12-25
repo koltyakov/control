@@ -18,15 +18,40 @@ import (
 )
 
 // FollowLogs resumes from a byte offset and ends at task completion or caller
-// cancellation. Cancelling a log follower never cancels the durable task.
+// cancellation. Cancelling a log follower never cancels the durable task. Once
+// the worker has answered, a lost connection is retried like WaitSubmitted.
 func (c Client) FollowLogs(ctx context.Context, target, id string, offset int64, dest io.Writer) error {
-	return c.followLogs(ctx, target, id, &offset, dest)
+	return c.followLogs(ctx, target, id, &logPosition{offset: offset}, dest)
 }
 
-// followLogs advances next past each chunk that dest accepted, so a caller can
-// continue there. Text from older workers does not have the log's byte length.
-func (c Client) followLogs(ctx context.Context, target, id string, next *int64, dest io.Writer) error {
-	offset := *next
+// logPosition is where a log follower continues after a lost connection.
+type logPosition struct {
+	offset int64 // Follows the last chunk that the destination accepted.
+	known  bool  // The worker has answered for this task.
+	failed bool  // The destination failed, so output can be neither repeated nor continued.
+}
+
+// followLogs repeats an interrupted read until the worker has been out of reach
+// for taskReconnectTime.
+func (c Client) followLogs(ctx context.Context, target, id string, at *logPosition, dest io.Writer) error {
+	var retry taskRetry
+	for known := at.known; ; {
+		at.known = false
+		err := c.followLogsOnce(ctx, target, id, at, dest)
+		if at.known {
+			known = true
+			retry.reset()
+		}
+		if err == nil || at.failed || !known || !retry.again(ctx, err) {
+			return err
+		}
+	}
+}
+
+// followLogsOnce advances at past each chunk that dest accepted. Text from older
+// workers does not have the log's byte length.
+func (c Client) followLogsOnce(ctx context.Context, target, id string, at *logPosition, dest io.Writer) error {
+	offset := at.offset
 	ctx, cancel := c.lifetimeContext(ctx)
 	defer cancel()
 	if offset < 0 {
@@ -36,23 +61,14 @@ func (c Client) followLogs(ctx context.Context, target, id string, next *int64, 
 	if err != nil {
 		return err
 	}
-	emit := func(chunk model.TaskLogChunk) error {
-		n, err := dest.Write(chunk.Data)
-		if err == nil && n != len(chunk.Data) {
-			err = io.ErrShortWrite
-		}
-		if err == nil {
-			*next = chunk.Offset
-		}
-		return err
-	}
+	emit := func(chunk model.TaskLogChunk) error { return at.write(dest, chunk.Data, chunk.Offset) }
 	if peer != nil {
 		destination, err := peer.Lookup(ctx, target)
 		if err != nil {
 			return err
 		}
 		if destination.InstructionOnly {
-			return c.followLogsPoll(ctx, destination.ID, id, next, dest)
+			return c.followLogsPoll(ctx, destination.ID, id, at, dest)
 		}
 		return peer.FollowTaskLogs(ctx, destination.ID, id, offset, emit)
 	}
@@ -68,7 +84,7 @@ func (c Client) followLogs(ctx context.Context, target, id string, next *int64, 
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode == http.StatusNotFound {
-		return c.followLogsPoll(ctx, target, id, next, dest)
+		return c.followLogsPoll(ctx, target, id, at, dest)
 	}
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("log stream: %s", resp.Status)
@@ -97,8 +113,21 @@ func (c Client) followLogs(ctx context.Context, target, id string, next *int64, 
 	return io.ErrUnexpectedEOF
 }
 
-func (c Client) followLogsPoll(ctx context.Context, target, id string, next *int64, dest io.Writer) error {
-	offset := *next
+// write passes on a chunk that ends before next.
+func (at *logPosition) write(dest io.Writer, data []byte, next int64) error {
+	at.known = true
+	n, err := dest.Write(data)
+	if err == nil && n != len(data) {
+		err = io.ErrShortWrite
+	}
+	if at.failed = err != nil; !at.failed {
+		at.offset = next
+	}
+	return err
+}
+
+func (c Client) followLogsPoll(ctx context.Context, target, id string, at *logPosition, dest io.Writer) error {
+	offset := at.offset
 	ticker := time.NewTicker(250 * time.Millisecond)
 	defer ticker.Stop()
 	for {
@@ -113,10 +142,10 @@ func (c Client) followLogsPoll(ctx context.Context, target, id string, next *int
 		if logs.Offset < offset || (logs.Text != "" && logs.Offset == offset) {
 			return errors.New("log offset moved backwards")
 		}
-		if _, err := io.WriteString(dest, logs.Text); err != nil {
+		if err := at.write(dest, []byte(logs.Text), logs.Offset); err != nil {
 			return err
 		}
-		offset, *next = logs.Offset, logs.Offset
+		offset = logs.Offset
 		// A terminal log response can still have unread chunks of bounded logs.
 		if logs.Terminal && logs.Text == "" {
 			return nil

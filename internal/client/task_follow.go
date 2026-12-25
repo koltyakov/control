@@ -14,20 +14,9 @@ import (
 // continuing where delivery stopped. A worker keeps a bounded head of the log;
 // omitted reports how many bytes followed it.
 func (c Client) FollowSubmitted(ctx context.Context, target string, task model.Task, dest io.Writer) (_ model.Task, omitted int64, err error) {
-	var offset int64
-	var retry taskRetry
-	for {
-		before := offset
-		err := c.followLogs(ctx, target, task.ID, &offset, dest)
-		if err == nil {
-			break
-		}
-		if offset != before {
-			retry.reset()
-		}
-		if !retry.again(ctx, err) {
-			return task, 0, err
-		}
+	at := logPosition{known: true}
+	if err := c.followLogs(ctx, target, task.ID, &at, dest); err != nil {
+		return task, 0, err
 	}
 	if task, err = c.WaitSubmitted(ctx, target, task); err != nil {
 		return task, 0, err
@@ -35,10 +24,10 @@ func (c Client) FollowSubmitted(ctx context.Context, target string, task model.T
 	var end struct {
 		Size int64 `json:"size"`
 	}
-	if err := c.Call(ctx, target, "tasks.logs", map[string]any{"id": task.ID, "offset": offset}, &end); err != nil {
+	if err := c.Call(ctx, target, "tasks.logs", map[string]any{"id": task.ID, "offset": at.offset}, &end); err != nil {
 		return task, 0, err
 	}
-	return task, max(0, end.Size-offset), nil
+	return task, max(0, end.Size-at.offset), nil
 }
 
 // TaskResult returns a finished task's result, which a worker stores as an

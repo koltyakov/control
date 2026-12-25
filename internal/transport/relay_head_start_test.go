@@ -101,6 +101,68 @@ func TestBlockedDirectPathDoesNotDelayControlRequests(t *testing.T) {
 	}
 }
 
+// Waiting for a task is part of the first command, so it must not sit out the
+// direct attempt either. Only a few reads may occupy the control lane.
+func TestBlockedDirectPathDoesNotDelayTaskReads(t *testing.T) {
+	t.Parallel()
+	const direct = 4 * time.Second
+	caller, _ := headStartPair(t, direct, func(settings *webrtc.SettingEngine) {
+		settings.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeTCP4}) // No usable route.
+	})
+	read := func(ctx context.Context, method string, params map[string]any) (*sessionStream, error) {
+		// The echoed request has no error and no result, which is a valid reply.
+		conn, _, err := caller.OpenRPC(ctx, "receiver", method, params)
+		if err != nil {
+			return nil, err
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+		return conn.(*sessionStream), nil
+	}
+	started := time.Now()
+	openEcho(t, caller, ControlLane)
+	wait := map[string]any{"id": "task", "waitSeconds": 30}
+	for method, params := range map[string]map[string]any{"tasks.get": wait, "tasks.logs": {"id": "task", "follow": true}} {
+		conn, err := read(t.Context(), method, params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if elapsed := time.Since(started); conn.session.lane != ControlLane || elapsed > direct/2 {
+			t.Fatalf("%s answered after %v on the %s lane", method, elapsed, conn.session.lane)
+		}
+	}
+	for len(caller.sessionFor(t, "receiver", ControlLane).outgoing) < maxControlReads {
+		if _, err := read(t.Context(), "tasks.get", wait); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Further reads keep waiting for the interactive lane, as tunnels do.
+	for method, params := range map[string]map[string]any{"tasks.get": wait, "tcp.open": {"address": "127.0.0.1:1"}} {
+		ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+		if conn, err := read(ctx, method, params); err == nil {
+			t.Errorf("%s did not wait but used the %s lane", method, conn.session.lane)
+		}
+		cancel()
+	}
+	conn, err := read(t.Context(), "tasks.get", wait)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if elapsed := time.Since(started); conn.session.lane != InteractiveLane || elapsed < direct*3/4 {
+		t.Fatalf("read used the %s lane after %v", conn.session.lane, elapsed)
+	}
+}
+
+func (p *Peer) sessionFor(t *testing.T, target string, lane Lane) *peerSession {
+	t.Helper()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	s := p.sessions[sessionKey{p.resolved[target], lane}]
+	if s == nil {
+		t.Fatalf("no %s session", lane)
+	}
+	return s
+}
+
 func TestLateDirectSessionTakesOverNewStreams(t *testing.T) {
 	t.Parallel()
 	caller, receiver := headStartPair(t, 15*time.Second, loopbackOnly(func() { time.Sleep(400 * time.Millisecond) }))

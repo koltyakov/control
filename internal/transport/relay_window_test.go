@@ -49,13 +49,19 @@ func newRelayFleet(t *testing.T, wrap func(http.Handler) http.Handler) *relayFle
 
 func (f *relayFleet) peer(name string, bitsPerSecond int, handler func(string, net.Conn)) *Peer {
 	f.t.Helper()
+	return f.peerOver(name, bitsPerSecond, 0, handler)
+}
+
+// peerOver limits what the peer receives and sends, in bits per second.
+func (f *relayFleet) peerOver(name string, down, up int, handler func(string, net.Conn)) *Peer {
+	f.t.Helper()
 	id, err := identity.Generate()
 	if err != nil {
 		f.t.Fatal(err)
 	}
 	url := f.server.URL
-	if bitsPerSecond > 0 {
-		url = "http://" + slowDownlink(f.t, f.server.Listener.Addr().String(), bitsPerSecond)
+	if down > 0 || up > 0 {
+		url = "http://" + slowPath(f.t, f.server.Listener.Addr().String(), down, up)
 	}
 	p := New(Config{Gateway: url, Token: relayFleetToken, Identity: id, RelayOnly: true, Node: model.Node{ID: id.ID, Name: name, PublicKey: id.Public}}, handler)
 	p.networkSnapshot = func() (string, error) { return "unchanged", nil }
@@ -66,8 +72,9 @@ func (f *relayFleet) peer(name string, bitsPerSecond int, handler func(string, n
 	return p
 }
 
-// slowDownlink forwards TCP and limits what the connecting side receives.
-func slowDownlink(t *testing.T, target string, bitsPerSecond int) string {
+// slowPath forwards TCP and limits what the connecting side receives and sends.
+// Zero does not limit.
+func slowPath(t *testing.T, target string, downRate, upRate int) string {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -85,29 +92,35 @@ func slowDownlink(t *testing.T, target string, bitsPerSecond int) string {
 				_ = down.Close()
 				continue
 			}
-			go func() { _, _ = io.Copy(up, down); _ = up.Close() }()
-			go func() {
-				defer func() { _ = down.Close() }()
-				b := make([]byte, 64<<10)
-				next := time.Now()
-				for {
-					n, err := up.Read(b)
-					if err != nil {
-						return
-					}
-					if now := time.Now(); next.Before(now) {
-						next = now
-					}
-					next = next.Add(time.Duration(n) * 8 * time.Second / time.Duration(bitsPerSecond))
-					time.Sleep(time.Until(next))
-					if _, err := down.Write(b[:n]); err != nil {
-						return
-					}
-				}
-			}()
+			go copyAt(up, down, upRate)
+			go copyAt(down, up, downRate)
 		}
 	}()
 	return listener.Addr().String()
+}
+
+func copyAt(to, from net.Conn, bitsPerSecond int) {
+	defer func() { _ = to.Close() }()
+	if bitsPerSecond == 0 {
+		_, _ = io.Copy(to, from)
+		return
+	}
+	b := make([]byte, 64<<10)
+	next := time.Now()
+	for {
+		n, err := from.Read(b)
+		if err != nil {
+			return
+		}
+		if now := time.Now(); next.Before(now) {
+			next = now
+		}
+		next = next.Add(time.Duration(n) * 8 * time.Second / time.Duration(bitsPerSecond))
+		time.Sleep(time.Until(next))
+		if _, err := to.Write(b[:n]); err != nil {
+			return
+		}
+	}
 }
 
 // sendForever writes until the stream closes.
@@ -179,6 +192,39 @@ func TestConcurrentRelayDownloadsFitTheGatewayQueue(t *testing.T) {
 			stats := client.Stats()
 			if len(stats.SessionCloses) != 0 || stats.LinkOverflows != 0 || stats.GatewayReconnects != 0 {
 				t.Errorf("relay sessions did not survive: %+v", stats)
+			}
+		})
+	}
+}
+
+// The gateway drops a peer whose heartbeat answer takes longer than 10 seconds.
+// The challenge waits behind data already on its way to a slow receiver, and
+// the answer behind data from a slow sender.
+func TestSlowRelayTransfersKeepTheHeartbeat(t *testing.T) {
+	t.Parallel()
+	const slow = 1_000_000
+	for _, test := range []struct {
+		name          string
+		receive, send int // Bits per second.
+		targets       []string
+	}{
+		{name: "slow receiver", receive: slow, targets: []string{"a"}},
+		{name: "slow receiver of two", receive: slow, targets: []string{"a", "b"}},
+		{name: "slow sender", send: slow, targets: []string{"a"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			fleet := newRelayFleet(t, nil)
+			peers := []*Peer{fleet.peer("client", test.receive, nil)}
+			for _, name := range test.targets {
+				peers = append(peers, fleet.peerOver(name, 0, test.send, sendForever))
+			}
+			// The first challenge is due after 5 seconds.
+			download(t, peers[0], test.targets, BulkLane, 18*time.Second)
+			for _, p := range peers {
+				if stats := p.Stats(); len(stats.SessionCloses) != 0 || stats.GatewayReconnects != 0 {
+					t.Errorf("%s lost its gateway or session: %+v", p.cfg.Node.Name, stats)
+				}
 			}
 		})
 	}
@@ -266,6 +312,7 @@ func TestRelaySharesStayWithinTheBudget(t *testing.T) {
 	random := rand.New(rand.NewPCG(1, 2))
 	for range 200 {
 		var shares relayShares
+		now := time.Now()
 		type sender struct {
 			flow        *relayFlow
 			outstanding uint64 // Allowed and not yet consumed.
@@ -273,8 +320,8 @@ func TestRelaySharesStayWithinTheBudget(t *testing.T) {
 		senders := make([]*sender, 1+random.IntN(6))
 		for i := range senders {
 			lane := []Lane{BulkLane, ControlLane, InteractiveLane, IncomingLane}[random.IntN(4)]
-			full, _ := relayWindows(lane)
-			senders[i] = &sender{flow: &relayFlow{full: full}}
+			full, idle := relayWindows(lane)
+			senders[i] = &sender{flow: &relayFlow{full: full, idle: idle}}
 		}
 		for range 300 {
 			s := senders[random.IntN(len(senders))]
@@ -282,7 +329,7 @@ func TestRelaySharesStayWithinTheBudget(t *testing.T) {
 			if s.outstanding > 0 {
 				consumed = random.Uint64N(s.outstanding + 1)
 			}
-			window := shares.claim(s.flow, relayAmount{bytes: consumed, packets: consumed >> 16})
+			window := shares.claim(s.flow, relayAmount{bytes: consumed, packets: consumed >> 16}, now)
 			// The limit moves to the consumed position plus the window, but
 			// data sent under the previous limit is still on its way.
 			s.outstanding = max(s.outstanding-consumed, window.bytes)
@@ -300,10 +347,75 @@ func TestRelaySharesStayWithinTheBudget(t *testing.T) {
 		for _, s := range senders {
 			shares.release(s.flow)
 		}
-		full, _ := relayWindows(BulkLane)
-		if window := shares.claim(&relayFlow{full: full}, relayAmount{}); window != full {
+		full, idle := relayWindows(BulkLane)
+		if window := shares.claim(&relayFlow{full: full, idle: idle}, relayAmount{bytes: full.bytes}, now); window != full {
 			t.Fatalf("a link alone gets %+v, want %+v", window, full)
 		}
+	}
+}
+
+// drain simulates a sender that always uses its whole window. It returns the
+// time after which the window first reached half of its maximum, and the most
+// bytes that were ever outstanding in the second half of the run.
+func drain(bytesPerSecond uint64, roundTrip, period time.Duration) (ramp time.Duration, outstanding uint64) {
+	const step = time.Millisecond
+	var shares relayShares
+	full, idle := relayWindows(BulkLane)
+	flow := &relayFlow{full: full, idle: idle}
+	start := time.Now()
+	sent, consumed, announced, window := idle.bytes, uint64(0), uint64(0), idle.bytes
+	limits := []uint64{} // Announced limits still on their way to the sender.
+	for at := time.Duration(0); at < period; at += step {
+		// Data reaches the receiver at the path's rate, half a round trip late.
+		consumed = min(sent, consumed+bytesPerSecond/uint64(time.Second/step))
+		if used := consumed - announced; used >= window/8 {
+			window = shares.claim(flow, relayAmount{bytes: used}, start.Add(at)).bytes
+			announced = consumed
+		}
+		limits = append(limits, announced+window)
+		if len(limits) > int(roundTrip/step) {
+			sent, limits = max(sent, limits[0]), limits[1:]
+		}
+		if ramp == 0 && window >= full.bytes/2 {
+			ramp = at
+		}
+		if at > period/2 {
+			outstanding = max(outstanding, sent-consumed)
+		}
+	}
+	return ramp, outstanding
+}
+
+func TestRelayWindowFollowsThePath(t *testing.T) {
+	_, idle := relayWindows(BulkLane)
+	for _, rate := range []uint64{75_000, 250_000, 1_000_000} { // 0.6, 2 and 8 Mbps.
+		_, outstanding := drain(rate, 100*time.Millisecond, 20*time.Second)
+		if delay := time.Duration(outstanding) * time.Second / time.Duration(rate); delay > 7200*time.Millisecond || outstanding > idle.bytes && delay > 3500*time.Millisecond {
+			t.Errorf("at %d bytes per second a heartbeat waits %v behind %d bytes", rate, delay, outstanding)
+		}
+	}
+	// A fast path must not pay for that: a few round trips open the window.
+	for _, roundTrip := range []time.Duration{20 * time.Millisecond, 100 * time.Millisecond, 300 * time.Millisecond} {
+		if ramp, _ := drain(100_000_000, roundTrip, 5*time.Second); ramp == 0 || ramp > 4*roundTrip {
+			t.Errorf("with a round trip of %v the window took %v to open", roundTrip, ramp)
+		}
+	}
+}
+
+func TestRelayRecentForgetsOldBytes(t *testing.T) {
+	var recent relayRecent
+	start := time.Now()
+	if got := recent.add(start, 100); got != 100 {
+		t.Fatal(got)
+	}
+	if got := recent.add(start.Add(relayRecentPeriod/2), 10); got != 110 {
+		t.Fatal("dropped bytes within the period", got)
+	}
+	if got := recent.add(start.Add(relayRecentPeriod+relayRecentPeriod/4), 1); got != 11 {
+		t.Fatal("kept bytes beyond the period", got)
+	}
+	if got := recent.add(start.Add(time.Hour), 5); got != 5 {
+		t.Fatal("kept bytes across a pause", got)
 	}
 }
 

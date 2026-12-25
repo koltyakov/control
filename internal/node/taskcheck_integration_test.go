@@ -31,6 +31,37 @@ func TestTaskCheckDigestMatchesTaggedAcceptance(t *testing.T) {
 	}
 }
 
+// The 1 MiB of text that exec.run accepts on stdin is measured as the command
+// reads it, however much of it JSON has to escape.
+func TestTaskSpecCountsStdinAsText(t *testing.T) {
+	t.Parallel()
+	spec := func(capability, stdin string, extra int) model.TaskSpec {
+		return model.TaskSpec{Capability: capability, TimeoutSeconds: 1, Args: model.JSON(map[string]any{"command": "cat", "args": []string{strings.Repeat("a", extra)}, "stdin": stdin})}
+	}
+	const full = 1 << 20
+	unescaped := spec("exec.run", "", 0)
+	unescaped.Args = []byte(`{"command":"cat","stdin":"` + strings.Repeat("<", full) + `"}`)
+	for _, test := range []struct {
+		name  string
+		spec  model.TaskSpec
+		valid bool
+	}{
+		{"plain text", spec("exec.run", strings.Repeat("a", full), 0), true},
+		{"lines", spec("exec.run", strings.Repeat("\"a\"\n", full/4), 0), true},
+		{"control characters", spec("exec.run", strings.Repeat("\x01", full), 0), true},
+		{"unescaped by its sender", unescaped, true},
+		{"with other arguments", spec("exec.run", strings.Repeat("a", full), full-100), true},
+		{"one byte more", spec("exec.run", strings.Repeat("a", full+1), 0), false},
+		{"too many other arguments", spec("exec.run", strings.Repeat("a", full), full), false},
+		{"more than one reply can return", spec("exec.run", strings.Repeat("\x01", full), full-100), false},
+		{"another capability", spec("agent.run", strings.Repeat("a", full), 0), false},
+	} {
+		if _, _, err := checkedTaskSpec(test.spec); (err == nil) != test.valid {
+			t.Errorf("%s: %v", test.name, err)
+		}
+	}
+}
+
 // TestTaskCheckReportsLowDisk verifies that a check reports the low-disk
 // refusal tasks.start would return, and passes again once space is freed.
 func TestTaskCheckReportsLowDisk(t *testing.T) {

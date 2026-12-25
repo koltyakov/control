@@ -129,6 +129,18 @@ func TestExecOutputPassesStdin(t *testing.T) {
 	if err := execOutput(t.Context(), c, "worker", spec, false, &stdout, &stderr); err != nil || stdout.String() != text {
 		t.Fatalf("stdin arrived as %q: %v", stdout.String(), err)
 	}
+	// The whole documented size arrives, also if JSON escapes every byte of it.
+	for _, char := range []string{"a", "\x01"} {
+		text, err := readExecStdin(strings.NewReader(strings.Repeat(char, maxExecStdin)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		spec.Args = model.JSON(map[string]any{"command": executable, "args": []string{"-test.run=^TestExecOutputHelper$"}, "stdin": text})
+		stdout.Reset()
+		if err := execOutput(t.Context(), c, "worker", spec, false, &stdout, &stderr); err != nil || stdout.String() != text {
+			t.Fatalf("1 MiB of %q arrived as %d bytes: %v", char, stdout.Len(), err)
+		}
+	}
 	if _, err := readExecStdin(strings.NewReader("\xff")); err == nil {
 		t.Fatal("binary stdin accepted, but the request cannot carry it unchanged")
 	}

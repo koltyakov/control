@@ -205,8 +205,14 @@ const taskWaitSeconds = 30
 // answer at once, so the loop keeps a minimum poll interval for them. On error,
 // it returns the last successfully observed task, if any, without cancelling it.
 // Once the worker has answered, a lost connection is retried like WaitSubmitted.
+// The first read does not block, so that this holds from the start and not only
+// after taskWaitSeconds.
 func (c Client) Wait(ctx context.Context, target, id string) (model.Task, error) {
-	return c.wait(ctx, target, id, model.Task{})
+	var task model.Task
+	if err := c.Call(ctx, target, "tasks.get", map[string]any{"id": id}, &task); err != nil || task.Terminal() {
+		return task, err
+	}
+	return c.wait(ctx, target, id, task)
 }
 
 // WaitSubmitted waits for a task that the target has accepted. The task runs on
@@ -249,8 +255,8 @@ func (r *taskRetry) again(ctx context.Context, err error) bool {
 	}
 }
 
-// wait returns when the task is terminal. It retries only after the target has
-// answered once, which a known task proves.
+// wait returns when the task is terminal. The target has answered before, which
+// the known task proves, so a lost connection is retried.
 func (c Client) wait(ctx context.Context, target, id string, task model.Task) (model.Task, error) {
 	const interval = 250 * time.Millisecond
 	var retry taskRetry
@@ -258,7 +264,7 @@ func (c Client) wait(ctx context.Context, target, id string, task model.Task) (m
 		started := time.Now()
 		var observed model.Task
 		if err := c.Call(ctx, target, "tasks.get", map[string]any{"id": id, "waitSeconds": taskWaitSeconds}, &observed); err != nil {
-			if task.ID != "" && retry.again(ctx, err) {
+			if retry.again(ctx, err) {
 				continue
 			}
 			return task, err

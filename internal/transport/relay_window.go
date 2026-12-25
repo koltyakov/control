@@ -38,6 +38,38 @@ var relayMinimum = relayAmount{256 << 10, 32}
 // relayIdleAfter ends a link's claim on the budget.
 const relayIdleAfter = 2 * time.Second
 
+// relayRecentPeriod limits what is in flight to the bytes that arrived within
+// it. The gateway's heartbeat waits behind data already on its way to a peer,
+// and its answer behind data the peer sends. A full window took 18 seconds at
+// 2 Mbps, while the gateway drops a peer that does not answer within 10.
+const relayRecentPeriod = 3 * time.Second
+
+// relayRecent counts the bytes of the last relayRecentPeriod. A new transfer
+// doubles its window every round trip, and a burst after a stall counts only as
+// the bytes it brought, so neither needs a measured rate.
+type relayRecent struct {
+	slots [6]uint64
+	last  int64 // The slot that now belongs to, counted since relayEpoch.
+}
+
+var relayEpoch = time.Now()
+
+func (r *relayRecent) add(now time.Time, n uint64) (total uint64) {
+	slot := int64(now.Sub(relayEpoch) / (relayRecentPeriod / time.Duration(len(r.slots))))
+	if slot-r.last >= int64(len(r.slots)) {
+		*r = relayRecent{last: slot}
+	}
+	for r.last < slot {
+		r.last++
+		r.slots[r.last%int64(len(r.slots))] = 0
+	}
+	r.slots[r.last%int64(len(r.slots))] += n
+	for _, bytes := range r.slots {
+		total += bytes
+	}
+	return total
+}
+
 // relayWindows returns a link's largest window and its window while idle. The
 // bulk window leaves a single 4 MiB stream unrestricted. The accepting side
 // does not know which lane the sender uses.
@@ -55,14 +87,21 @@ func relayWindows(lane Lane) (full, idle relayAmount) {
 type relayShares struct {
 	mu     sync.Mutex
 	active map[*relayFlow]relayAmount // Upper bound of what each may still send.
+	recent relayRecent                // What all links received.
 }
 
 // claim returns the window for a link that has consumed bytes since its
 // previous claim. It never promises more than the other links leave, so a
-// second transfer waits for the first one's window to shrink.
-func (s *relayShares) claim(f *relayFlow, consumed relayAmount) relayAmount {
+// second transfer waits for the first one's window to shrink. The bytes that
+// arrived recently on all links bound the budget for a slow receiver, and those
+// of this link bound its window for a slow sender.
+func (s *relayShares) claim(f *relayFlow, consumed relayAmount, now time.Time) relayAmount {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	budget := relayBudget
+	budget.bytes = min(budget.bytes, max(f.idle.bytes, s.recent.add(now, consumed.bytes)))
+	full := f.full
+	full.bytes = min(full.bytes, max(f.idle.bytes, f.recent.add(now, consumed.bytes)))
 	if s.active == nil {
 		s.active = map[*relayFlow]relayAmount{}
 	}
@@ -74,8 +113,8 @@ func (s *relayShares) claim(f *relayFlow, consumed relayAmount) relayAmount {
 	}
 	wanted = wanted.add(f.full)
 	window := relayAmount{
-		bytes:   relayShare(f.full.bytes, wanted.bytes, taken.bytes, relayBudget.bytes, relayMinimum.bytes),
-		packets: relayShare(f.full.packets, wanted.packets, taken.packets, relayBudget.packets, relayMinimum.packets),
+		bytes:   min(full.bytes, relayShare(f.full.bytes, wanted.bytes, taken.bytes, budget.bytes, relayMinimum.bytes)),
+		packets: relayShare(f.full.packets, wanted.packets, taken.packets, budget.packets, relayMinimum.packets),
 	}
 	// A smaller window does not recall what the sender was already allowed.
 	previous := s.active[f]
@@ -105,6 +144,7 @@ type relayFlow struct {
 	peer       *Peer
 	link       *link
 	full, idle relayAmount
+	recent     relayRecent // Guarded by relayShares.
 
 	mu sync.Mutex
 	// Sending. The latest limit replaces the previous one, even with a lower
@@ -174,7 +214,7 @@ func (f *relayFlow) consume(n int) {
 	due := used.bytes >= f.window.bytes/8 || used.packets >= f.window.packets/8
 	f.mu.Unlock()
 	if due {
-		f.announce(f.peer.relayShares.claim(f, used))
+		f.announce(f.peer.relayShares.claim(f, used, time.Now()))
 		f.watchIdle()
 	}
 }
