@@ -17,9 +17,20 @@ import (
 
 func (p *Peer) newLink(ctx context.Context, id, remote, mode string, attempt *directAttempt, shared ...*rtcCarrier) (*link, error) {
 	l := &link{id: id, remote: remote, mode: mode, answer: make(chan webrtc.SessionDescription, 1), ready: make(chan struct{})}
+	if mode == "relay" {
+		l.flow = newRelayFlow(p, l)
+	}
 	l.conn = newConn(p.ctx, func(ctx context.Context, b []byte) error {
+		if l.flow != nil {
+			if err := l.flow.acquire(ctx, len(b)); err != nil {
+				return err
+			}
+		}
 		return p.send(ctx, &protocol.Packet{Kind: "data", To: remote, Session: id, Data: b})
 	}, func() {
+		if l.flow != nil {
+			l.flow.close()
+		}
 		l.dcMu.Lock()
 		dc := l.dc
 		l.dcMu.Unlock()
@@ -45,7 +56,7 @@ func (p *Peer) newLink(ctx context.Context, id, remote, mode string, attempt *di
 		if notify {
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 			defer cancel()
-			_ = p.send(ctx, &protocol.Packet{Kind: "close", To: remote, Session: id})
+			_ = p.send(ctx, &protocol.Packet{Kind: "close", To: remote, Session: id, Data: l.conn.sharedCause()})
 		}
 	})
 	if mode == "webrtc" {
@@ -178,7 +189,7 @@ func (p *Peer) bindReliableChannel(l *link, dc *webrtc.DataChannel) {
 		}
 		return dc.Send(b)
 	}
-	dc.OnClose(func() { go func() { _ = l.conn.Close() }() })
+	dc.OnClose(func() { go l.conn.fail(closeRemote) })
 	dc.OnOpen(func() {
 		raw, err := dc.DetachWithDeadline()
 		if err != nil {
@@ -211,6 +222,7 @@ func (p *Peer) bindReliableChannel(l *link, dc *webrtc.DataChannel) {
 				}
 				if !l.conn.push(buffer[:count]) {
 					p.overflow(l)
+					l.conn.fail(closeReceiveQueueFull)
 					return
 				}
 			}
@@ -330,6 +342,7 @@ func (p *Peer) accept(ctx context.Context, msg *protocol.Packet) {
 		if err = p.send(ctx, &protocol.Packet{Kind: "answer", To: msg.From, Session: msg.Session}); err != nil {
 			return
 		}
+		l.flow.receive(IncomingLane)
 	}
 	s, err := p.secureSession(ctx, l, msg.Session, msg.From, mode, IncomingLane)
 	if err != nil {
@@ -374,8 +387,19 @@ func muxConfig(lane Lane) *yamux.Config {
 		// Forwarded TCP responses, and uploads to the accepting side.
 		cfg.MaxStreamWindowSize = 1 << 20
 	}
+	if lane != ControlLane {
+		// Pings, stream opens and window updates wait behind the data already
+		// queued for the path, up to about 4 MiB. Within the 10 second default
+		// that needs 3.5 Mbps, and a slower path lost its session although data
+		// was moving. Dead paths are detected sooner by ICE and the gateway.
+		cfg.ConnectionWriteTimeout = slowPathTimeout
+		cfg.StreamOpenTimeout = slowPathTimeout
+	}
 	return cfg
 }
+
+// slowPathTimeout lets queued data drain at 0.6 Mbps.
+const slowPathTimeout = time.Minute
 
 // dial opens a session. A WebRTC attempt, when given, is finished here on
 // failure, before the link closes, so its snapshot sees the ICE agent.
@@ -503,6 +527,10 @@ func (p *Peer) dial(ctx context.Context, remote, mode string, lane Lane, attempt
 		att.fail(failureRemoteClosed)
 		return nil, transientSetup("peer closed session")
 	}
+	if l.flow != nil {
+		// The answer proves that the other side has the link to limit.
+		l.flow.receive(lane)
+	}
 	s, err := p.secureSession(ctx, l, id, remote, mode, lane)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -546,6 +574,7 @@ func (p *Peer) secureSession(ctx context.Context, l *link, id, remote, mode stri
 	}
 	muxCfg := muxConfig(lane)
 	muxCfg.AcceptBacklog = muxLimit
+	muxCfg.LogOutput = muxLog{l.conn}
 	var mux *yamux.Session
 	var err error
 	if lane == IncomingLane {

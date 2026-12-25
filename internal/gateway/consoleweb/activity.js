@@ -30,6 +30,9 @@ const auditActions = {
   "machine.startup": ["Requested startup context", ""],
   "machine.secrets.set": ["Set worker secret", ""],
   "machine.secrets.delete": ["Deleted worker secret", ""],
+  "machine.proxy.configure": ["Requested proxy change", ""],
+  "proxy.dependency.retire": ["Confirmed proxy retirement", ""],
+  "proxy.dependency.release": ["Released proxy dependency", "warn"],
   "account.create": ["Created account", "good"],
   "account.disable": ["Disabled account", "bad"],
   "account.password": ["Set browser password", ""],
@@ -92,7 +95,9 @@ function renderActivity() {
       ["machine", "Machines"],
       ["account", "Accounts"],
       ["vault", "Access lock"],
-      ...(operator ? [["update", "Updates"]] : []),
+      ["proxy", "Proxies"],
+      ["audit", "Log clearing"],
+      ...(operator ? [["update", "Updates"], ["gateway", "Gateway"]] : []),
     ];
   const rows = (data?.events || []).map((e) => {
     const [label, tone] = auditActions[e.action] || [e.action, ""];

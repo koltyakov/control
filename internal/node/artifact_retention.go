@@ -201,7 +201,10 @@ func (n *Node) pruneArtifacts(ctx context.Context, now time.Time) error {
 			// Age-based expiry is opt-in and only adds candidates; the same
 			// reference, reader and grant checks protect content still in use.
 			expired := retention > 0 && !a.Created.IsZero() && now.Sub(a.retainedSince()) >= retention
-			if err == nil && (a.Deleting || expired) && !keep(id) && !n.artifactReading(id) && !n.artifactGranted(id) {
+			// References protect content, and a pending deletion has none left
+			// to protect: nothing can read or hold it. A task submitted since
+			// must not keep it pending.
+			if err == nil && (a.Deleting || expired && !keep(id)) && !n.artifactReading(id) && !n.artifactGranted(id) {
 				err = n.deleteArtifactLocked(a)
 				if err == nil && !a.Deleting {
 					expiredCount++

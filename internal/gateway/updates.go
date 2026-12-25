@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -28,10 +29,12 @@ const updateStatusFreshness = 8 * time.Second
 const updateReconnectGrace = 2 * time.Minute
 
 type Options struct {
-	Limits          Limits
-	STUNServers     []string
-	PublicURL       string
-	SuperuserKey    string
+	Limits       Limits
+	STUNServers  []string
+	PublicURL    string
+	SuperuserKey string
+	// MetricsToken optionally admits scrapers to GET /v1/admin/metrics only.
+	MetricsToken    string
 	Software        buildinfo.Info
 	Apply           func(string) error
 	ReleaseRepo     string
@@ -110,6 +113,9 @@ func startupRefreshBlockers(d *update.Deployment, peers []rolloutPeer) int {
 	}
 	count := 0
 	for _, peer := range peers {
+		if _, ok := d.Manifest.Asset(peer.node.OS, peer.node.Software.Arch); !ok {
+			continue
+		}
 		if !peer.fresh || !updateSoftwareSettled(d, peer.status) {
 			return 0
 		}
@@ -226,6 +232,7 @@ func (g *Gateway) updateRoutes(mux *http.ServeMux) {
 			return
 		}
 		g.recordUpdateAudit(r, "update.publish", d)
+		d.UnsupportedNodes = g.unsupportedNodes(d.Manifest)
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusAccepted)
 		_ = json.NewEncoder(w).Encode(d)
@@ -236,7 +243,9 @@ func (g *Gateway) updateRoutes(mux *http.ServeMux) {
 		now := time.Now()
 		statuses := make(map[string]update.Status, len(g.nodes))
 		names := make(map[string]string)
+		var unsupported []update.UnsupportedNode
 		if d != nil {
+			unsupported = g.unsupportedNodesLocked(d.Manifest)
 			// Identify blockers without turning update status into a directory
 			// of unrelated machines in other accounts.
 			for _, id := range d.InFlight {
@@ -261,13 +270,20 @@ func (g *Gateway) updateRoutes(mux *http.ServeMux) {
 				}
 			}
 		}
+		for _, node := range unsupported {
+			names[node.ID] = node.Name
+			// A restart or gateway switch in progress is still worth showing.
+			if state := progress[node.ID]; state == "" || state == "offline-pending" {
+				progress[node.ID] = "unsupported-platform"
+			}
+		}
 		g.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		admission := make(map[string]string, len(statuses))
 		for id, status := range statuses {
 			admission[id] = "unknown"
-			if _, disconnected := progress[id]; disconnected {
-				continue
+			if _, known := progress[id]; known {
+				continue // Disconnected, or not part of this rollout.
 			}
 			progress[id] = g.nodeUpdateProgress(d, status, now)
 			// A parked child and a connected child can both be waiting
@@ -297,6 +313,9 @@ func (g *Gateway) updateRoutes(mux *http.ServeMux) {
 			return
 		}
 		g.recordUpdateAudit(r, "update.check", d)
+		if d != nil {
+			d.UnsupportedNodes = g.unsupportedNodes(d.Manifest)
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"deployment": d})
 	}))
@@ -308,7 +327,19 @@ func (g *Gateway) publishUpdate(manifest update.Manifest, source string) (*updat
 	if _, err := g.reconcileCommits(g.updates.Current(), time.Now()); err != nil {
 		return nil, err
 	}
-	return g.updates.Publish(manifest, source)
+	d, err := g.updates.Publish(manifest, source)
+	if err != nil {
+		return nil, err
+	}
+	if skipped := g.unsupportedNodes(d.Manifest); len(skipped) != 0 {
+		platforms := make([]string, 0, len(skipped))
+		for _, node := range skipped {
+			platforms = append(platforms, node.OS+"/"+cmp.Or(node.Arch, "unknown"))
+		}
+		slices.Sort(platforms)
+		slog.Warn("update lacks a binary for some nodes; they keep their current software", "version", d.Manifest.Version, "nodes", len(skipped), "platforms", slices.Compact(platforms))
+	}
+	return d, nil
 }
 
 func (g *Gateway) updateReleaseRepo(d *update.Deployment) string {
@@ -321,6 +352,8 @@ func (g *Gateway) updateReleaseRepo(d *update.Deployment) string {
 	return g.options.Software.ReleaseRepo
 }
 
+// validatePlatforms requires only the gateway's own platform. Any account can
+// enroll a machine the bundle does not cover, so nodes cannot veto a selection.
 func (g *Gateway) validatePlatforms(manifest update.Manifest) error {
 	if err := manifest.Validate(); err != nil {
 		return err
@@ -328,21 +361,27 @@ func (g *Gateway) validatePlatforms(manifest update.Manifest) error {
 	if _, ok := manifest.Asset(g.options.Software.OS, g.options.Software.Arch); !ok {
 		return errors.New("manifest must include the gateway platform")
 	}
+	return nil
+}
+
+func (g *Gateway) unsupportedNodes(manifest update.Manifest) []update.UnsupportedNode {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	for _, node := range g.nodes {
-		arch := node.Software.Arch
-		if arch == "" && node.System != nil {
-			arch = node.System.Arch
-		}
-		if arch == "" {
-			return fmt.Errorf("node %s does not report its architecture; upgrade it before managed rollout", node.Name)
-		}
-		if _, ok := manifest.Asset(node.OS, arch); !ok {
-			return fmt.Errorf("manifest lacks %s/%s required by %s", node.OS, arch, node.Name)
+	return g.unsupportedNodesLocked(manifest)
+}
+
+// unsupportedNodesLocked lists registered nodes the rollout skips because the
+// manifest has no binary for them. It spans accounts, so only the superuser may
+// see it. Caller holds g.mu.
+func (g *Gateway) unsupportedNodesLocked(manifest update.Manifest) []update.UnsupportedNode {
+	var skipped []update.UnsupportedNode
+	for id, node := range g.nodes {
+		if _, ok := manifest.Asset(node.OS, node.Software.Arch); !ok {
+			skipped = append(skipped, update.UnsupportedNode{ID: id, Name: node.Name, OS: node.OS, Arch: node.Software.Arch})
 		}
 	}
-	return nil
+	slices.SortFunc(skipped, func(a, b update.UnsupportedNode) int { return strings.Compare(a.ID, b.ID) })
+	return skipped
 }
 
 // StartUpdates begins managed rollout after the server is configured. A fresh
@@ -896,11 +935,18 @@ func (g *Gateway) advanceNodes(d *update.Deployment, peers []rolloutPeer, gatewa
 	allApplied := true
 	for _, peer := range peers {
 		asset, ok := d.Manifest.Asset(peer.node.OS, peer.node.Software.Arch)
+		s := peer.status
 		if !ok {
-			allApplied = false
+			// This deployment has nothing to offer the node, so it cannot hold up
+			// completion. Only an earlier commit with an unknown outcome can.
+			allApplied = allApplied && !slices.Contains(d.InFlight, peer.node.ID)
+			// Release a reservation left by the selection this one superseded.
+			// Proxy holds belong to their group coordinator.
+			if peer.fresh && s.Paused && s.State != "restarting" && s.ProxyFor == "" {
+				send(peer.node.ID, "update.resume", update.Command{ID: s.ID})
+			}
 			continue
 		}
-		s := peer.status
 		command := update.Command{ID: d.ID, Version: d.Manifest.Version, Asset: asset, ReleaseRepo: g.updateReleaseRepo(d)}
 		if recovery, pending := d.RecoveryPending[peer.node.ID]; pending {
 			allApplied = false

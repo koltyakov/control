@@ -296,6 +296,7 @@ func (f *Forward) serve(c Client) {
 	defer func() { go f.Close() }()
 	stop := context.AfterFunc(f.ctx, f.closeConnections)
 	defer stop()
+	var backoff time.Duration
 	for {
 		local, err := f.listener.Accept()
 		if err != nil {
@@ -303,10 +304,22 @@ func (f *Forward) serve(c Client) {
 				f.mu.Lock()
 				f.info.LastError = err.Error()
 				f.mu.Unlock()
+				// A local listener survives errors such as descriptor
+				// exhaustion, so one failed accept must not end the forward. A
+				// remote listener reports only the loss of its session.
+				if !f.info.Reverse && !errors.Is(err, net.ErrClosed) {
+					backoff = min(max(2*backoff, 5*time.Millisecond), time.Second)
+					select {
+					case <-f.ctx.Done():
+					case <-time.After(backoff):
+						continue
+					}
+				}
 			}
 			f.cancel()
 			return
 		}
+		backoff = 0
 		f.mu.Lock()
 		if f.ctx.Err() != nil {
 			f.mu.Unlock()

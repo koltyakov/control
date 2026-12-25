@@ -136,6 +136,10 @@ func main() {
 			os.Exit(int(status))
 		}
 		fmt.Fprintln(os.Stderr, "control:", err)
+		var failure execFailure
+		if errors.As(err, &failure) {
+			os.Exit(execFailureStatus)
+		}
 		os.Exit(1)
 	}
 }
@@ -430,13 +434,19 @@ func run(ctx context.Context, args []string) error {
 			limit := f.Int("limit", 100, "maximum task summaries, 1..200")
 			cursor := f.String("cursor", "", "nextCursor from the previous page")
 			tag := f.String("tag", "", "only tasks carrying this tag; the node must advertise task tags")
+			states := f.String("state", "", "only tasks in these states, separated by commas; the node must advertise task filters")
+			since := f.String("since", "", "only tasks updated within this duration, such as 2h, or since an RFC 3339 time")
 			if err := f.Parse(args[3:]); err != nil {
 				return err
 			}
 			if f.NArg() != 0 {
 				return errors.New("unexpected task list arguments")
 			}
-			return callPrint(ctx, c, target, "tasks.page", taskPageParams(*limit, *cursor, *tag))
+			params := taskPageParams(*limit, *cursor, *tag)
+			if err := filterTaskPage(params, *states, *since, time.Now()); err != nil {
+				return err
+			}
+			return callPrint(ctx, c, target, "tasks.page", params)
 		}
 		taskArgs := args[3:]
 		if method == "cancel" {
@@ -534,7 +544,7 @@ func submit(ctx context.Context, c client.Client, target string, spec model.Task
 		return err
 	}
 	if wait && !task.Terminal() {
-		observed, err := c.Wait(ctx, target, task.ID)
+		observed, err := c.WaitSubmitted(ctx, target, task)
 		if err != nil {
 			if observed.ID != "" {
 				task = observed
@@ -789,7 +799,10 @@ Environment: CONTROL_API, CONTROL_TOKEN
                                        Operate an opt-in worker agent-browser CLI
   browser view NODE [--port 4848] [--listen 127.0.0.1:0]
                                        Forward a worker browser dashboard to a local URL
-  exec NODE [--detach] [--id ID] [--timeout DURATION] [--] COMMAND [ARG...]
+  exec NODE [--detach | --raw | --follow] [--stdin] [--id ID] [--timeout DURATION] [--] COMMAND [ARG...]
+                                       Run a command as a task and print its record; --raw prints only
+                                       its stdout and stderr, --follow prints both live on stdout, and
+                                       either exits with the command's status (255 if Control failed)
   shell NODE [--] bash|cmd|powershell|pwsh
                                        Open an interactive terminal using your account login
   task start NODE JSON|@file [--wait] [--spec] [--check]
@@ -799,7 +812,8 @@ Environment: CONTROL_API, CONTROL_TOKEN
   task cancel NODE -- ID [--spec]      Cancel a literal task ID such as --tag
   task cancel NODE --tag TAG           Cancel your unfinished tasks carrying TAG; lists each outcome
   task logs NODE ID [--follow | --tail] [--offset BYTES]
-  task list NODE [--limit N --cursor ID] [--tag TAG]  Page through task summaries, optionally by tag
+  task list NODE [--limit N --cursor ID] [--tag TAG] [--state STATE,...] [--since DURATION|TIME]
+                                       Page through task summaries, optionally filtered
   task reconcile NODE ID               Inspect a workflow and its stable child IDs
   event emit TYPE [JSON|@file] [--node NAME] [--id ID]  Record an event on this host's node, or on NAME
   event read NODE [--cursor C] [--type PATTERN]... [--limit N] [--max-age DURATION]

@@ -61,6 +61,7 @@ func (p *Peer) connect(ctx context.Context) (*websocket.Conn, error) {
 		Delegation        bool     `json:"delegation"`
 		FleetVaultCheck   bool     `json:"fleetVaultCheck"`
 		LargePackets      bool     `json:"largePackets"`
+		RelayWindow       bool     `json:"relayWindow"`
 		NodeBytes         bool     `json:"nodeBytes"`
 		MachineStatePush  bool     `json:"machineStatePush"`
 		LANDiscovery      bool     `json:"lanDiscovery"`
@@ -115,6 +116,7 @@ func (p *Peer) connect(ctx context.Context) (*websocket.Conn, error) {
 	p.telemetryLiveness.Store(scope.TelemetryLiveness && scope.GatewayHeartbeat && !p.cfg.Client)
 	p.gatewayHeartbeat.Store(scope.GatewayHeartbeat)
 	p.eventHints.Store(scope.EventHints)
+	p.relayWindow.Store(scope.RelayWindow)
 	// The gateway takes positions only from a node that registered support,
 	// which it reads from the exact signed bytes.
 	p.consoleReads.Store(scope.ConsoleEvents && scope.NodeBytes)
@@ -321,7 +323,7 @@ func (p *Peer) run(ws *websocket.Conn) {
 		}
 		p.mu.Unlock()
 		for _, c := range broken {
-			_ = c.Close()
+			c.fail(closeGatewayLost)
 		}
 		// A lost socket often means a dead path; never reuse its pooled peers.
 		p.cfg.Route.CloseIdleConnections()

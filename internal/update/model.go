@@ -49,6 +49,19 @@ type Deployment struct {
 	// survives development pushes so a republished older signed release
 	// cannot roll the fleet back.
 	ReleaseFloor string `json:"releaseFloor,omitempty"`
+	// UnsupportedNodes tells the operator which registered nodes the manifest
+	// has no binary for. Publication responses fill it in; it is never stored.
+	UnsupportedNodes []UnsupportedNode `json:"unsupportedNodes,omitempty"`
+}
+
+// UnsupportedNode keeps its current software while a deployment without a
+// binary for its platform is selected. An empty Arch means the node is too old
+// to report one.
+type UnsupportedNode struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	OS   string `json:"os"`
+	Arch string `json:"arch,omitempty"`
 }
 
 // Recovery follows one interrupted switch across selections. Only executable

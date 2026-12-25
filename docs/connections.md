@@ -102,6 +102,23 @@ A common key runs what that role can: the gateway, version, clock and fleet chec
 
 Doctor composes existing reads, so its limits are theirs. `diagnostics.get` reports how many MCP sessions are starting, not why a server failed to start. Transport counters are cumulative since the worker started, not a recent window. Owner health such as leases is visible to account keys only. There is no MCP tool; agents run the CLI.
 
+## Explain a lost session
+
+When a peer session ends under active streams, their readers get `peer session closed: CAUSE`. The node counts these by cause since it started. `control diagnostics NODE` returns the counts as `transport.sessionCloses`, and `control doctor NODE` includes them.
+
+| Cause | Meaning |
+| --- | --- |
+| `relay-queue-full` | The gateway's queue for the receiver was full. Expect this only with a peer or gateway that does not support relay windows |
+| `receive-queue-full` | One side received data faster than it could process it |
+| `keepalive-timeout`, `stream-open-timeout` | The path stopped carrying data, or was too slow to do so in time |
+| `ice-disconnected` | The direct WebRTC path was lost |
+| `gateway-lost` | The gateway connection carrying a relay session was lost |
+| `relay-refused` | The gateway was in maintenance or at its session limit |
+| `network-changed` | This machine moved to another network |
+| `peer-offline`, `remote-closed` | The other side disconnected from the gateway or closed the session. Common when a machine or a client exits |
+
+Counts for the last two rows are usually harmless. Older peers send no cause, so their closes appear as `remote-closed`.
+
 ## Explain a relay fallback
 
 Each node keeps in-memory evidence of its recent direct WebRTC setups, as offerer and answerer. Read it from the machine whose sessions use the relay, then from its peer:

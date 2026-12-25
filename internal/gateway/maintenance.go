@@ -14,6 +14,10 @@ import (
 
 const gatewayDrainWindow = 30 * time.Second
 
+// bodyReadTimeout bounds reading a whole request body, however slowly it
+// arrives. Every body except a binary upload is a small JSON object.
+const bodyReadTimeout = 15 * time.Second
+
 // RelayDrainRequest is a bounded, gateway-authenticated transport instruction.
 // It never cancels a stream and expires even if its resume packet is lost.
 type RelayDrainRequest struct {
@@ -63,9 +67,28 @@ func (g *Gateway) maintenanceHandler(next http.Handler) http.Handler {
 		m.mu.Unlock()
 		if protected {
 			defer func() { m.mu.Lock(); m.httpActive--; m.mu.Unlock() }()
+			limitBodyRead(w, r)
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// limitBodyRead keeps a client that stops sending from holding the restart
+// fence, including before authentication. The deadline is absolute, so a slow
+// trickle cannot renew it, and it never limits the handler's own work: the
+// server clears it on reaching the end of the body, before it starts watching
+// for a disconnect that would cancel the request context. Until then it must
+// stay, because the server also discards what a handler left unread.
+func limitBodyRead(w http.ResponseWriter, r *http.Request) {
+	// Binary uploads take as long as the link needs, and only the superuser
+	// gets as far as sending one.
+	upload := r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/v1/admin/updates/blobs/")
+	if r.ContentLength == 0 || upload {
+		return
+	}
+	// Writers without deadline support, such as test recorders, have no
+	// connection to stall.
+	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(bodyReadTimeout))
 }
 
 func relayIdentity(from, to, session string) (relayKey, bool) {

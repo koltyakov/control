@@ -294,7 +294,7 @@ func (p *Peer) resetNetwork() {
 		_ = ws.CloseNow() // Wakes the existing, bounded gateway reconnect loop.
 	}
 	for _, l := range links {
-		_ = l.conn.Close()
+		l.conn.fail(closeNetworkChanged)
 	}
 	for _, s := range sessions {
 		_ = s.mux.Close()

@@ -2327,10 +2327,13 @@ async function assertCustomMachineOrder(page, snapshot) {
     for (const width of [1440, 768]) {
       await page.setViewportSize({ width, height: 800 });
       await page.locator(".content-scroll").evaluate((el) => { el.scrollTop = el.scrollHeight; });
-      await page.waitForFunction(() => {
+      // The table changes its layout one frame after a resize. Until then the
+      // header is already in place, but the narrow table cannot scroll yet.
+      await page.waitForFunction((fits) => {
         const viewport = document.querySelector(".content-scroll").getBoundingClientRect();
-        return Math.abs(document.querySelector(".machine-table thead").getBoundingClientRect().top - viewport.top) < 1;
-      });
+        return document.querySelector(".machine-table").classList.contains("fits") === fits &&
+          Math.abs(document.querySelector(".machine-table thead").getBoundingClientRect().top - viewport.top) < 1;
+      }, width !== 768);
       const left = await table.evaluate((el) => {
         el.scrollLeft = el.scrollWidth;
         return el.scrollLeft;

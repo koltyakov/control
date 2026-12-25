@@ -30,7 +30,6 @@ const (
 	// no received body bytes for this long ends the attempt (see D173).
 	defaultDownloadStall = 30 * time.Second
 	maxDownloadStall     = time.Hour
-	maxDownloadRedirects = 10
 )
 
 var errDownloadStalled = errors.New("HTTP download stalled")
@@ -107,8 +106,8 @@ func (n *Node) httpDownload(ctx context.Context, args json.RawMessage, e Executi
 	if req.URL.Scheme != "http" && req.URL.Scheme != "https" {
 		return nil, errors.New("URL must use http or https")
 	}
-	for k, v := range input.Headers {
-		req.Header.Set(k, v)
+	if err := applyHeaders(req, input.Headers, input.HeaderSecrets); err != nil {
+		return nil, err
 	}
 	if err := applyHeaderSecrets(req, resolver, input.HeaderSecrets); err != nil {
 		return nil, err
@@ -122,19 +121,9 @@ func (n *Node) httpDownload(ctx context.Context, args json.RawMessage, e Executi
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.DisableCompression = true
 	defer transport.CloseIdleConnections()
-	httpClient := &http.Client{Transport: transport}
+	httpClient := &http.Client{Transport: transport, CheckRedirect: followRedirect}
 	if len(input.HeaderSecrets) != 0 {
 		httpClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	} else {
-		httpClient.CheckRedirect = func(next *http.Request, via []*http.Request) error {
-			if len(via) >= maxDownloadRedirects {
-				return fmt.Errorf("stopped after %d redirects", maxDownloadRedirects)
-			}
-			if next.URL.Scheme != "http" && next.URL.Scheme != "https" {
-				return errors.New("redirect URL must use http or https")
-			}
-			return nil
-		}
 	}
 	resp, err := httpClient.Do(req)
 	if err != nil {

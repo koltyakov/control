@@ -30,9 +30,9 @@ func (n *Node) logTailPath(id string) string {
 	return filepath.Join(n.Config.DataDir, "tasks", id+".tail")
 }
 
-// logTail keeps the last taskLogTail bytes written beyond the head limit.
-// The ring is allocated only after the head is full. The owning limitedLog's
-// mutex guards it.
+// logTail keeps the last taskLogTail bytes written beyond the head, which ends
+// at its limit or at the first failed write. The ring is allocated only once
+// there are such bytes. The owning limitedLog's mutex guards it.
 type logTail struct {
 	head   int64
 	total  int64
@@ -93,7 +93,7 @@ func isContinuation(b byte) bool { return b&0xC0 == 0x80 }
 
 // tailView copies at most limit retained bytes starting at the absolute
 // offset, or at the tail start when offset precedes it. A negative offset
-// returns only the state. ok is false when the head limit was never exceeded.
+// returns only the state. ok is false when the head holds the whole output.
 func (w *limitedLog) tailView(offset int64, limit int) (logTailState, []byte, bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -121,7 +121,7 @@ func (w *limitedLog) tailView(offset int64, limit int) (logTailState, []byte, bo
 }
 
 // persistLogTail seals the live tail and writes it before the task can become
-// terminal. Logs that never exceeded the head have no tail file.
+// terminal. Logs that fit in the head have no tail file.
 func (n *Node) persistLogTail(id string, w *limitedLog) error {
 	w.mu.Lock()
 	if w.tail != nil {
@@ -191,10 +191,11 @@ func (n *Node) retainedLogTail(id string, live *limitedLog, offset int64) (logTa
 }
 
 // taskLogSnapshot serves a non-streaming tasks.logs read. Head reads keep
-// their original byte-offset semantics; a read reaching the end of the head
-// also reports the retained tail once the head limit was exceeded. A tail
-// read uses absolute offsets and falls back to a head read when there is no
-// tail, as an older worker that ignores the field would.
+// their original byte-offset semantics, but a full chunk does not split a
+// character; a read reaching the end of the head also reports the retained
+// tail once output went beyond the head. A tail read uses absolute offsets and
+// falls back to a head read when there is no tail, as an older worker that
+// ignores the field would.
 func (n *Node) taskLogSnapshot(id string, offset int64, tail, terminal bool, live *limitedLog) (map[string]any, error) {
 	if tail {
 		state, data, ok, err := n.retainedLogTail(id, live, offset)
@@ -225,8 +226,18 @@ func (n *Node) taskLogSnapshot(id string, offset int64, tail, terminal bool, liv
 		return nil, err
 	}
 	b, err := io.ReadAll(io.LimitReader(f, transport.MaxLogChunk))
+	full := len(b) == transport.MaxLogChunk
+	if full {
+		// The next read starts with the bytes trimmed here. Without any, there
+		// is nothing yet to complete the character.
+		if info, statErr := f.Stat(); statErr == nil && offset+int64(len(b)) < info.Size() {
+			if trimmed := completeText(b); len(trimmed) != 0 {
+				b = trimmed
+			}
+		}
+	}
 	response := map[string]any{"text": string(b), "offset": offset + int64(len(b)), "terminal": terminal}
-	if err == nil && len(b) < transport.MaxLogChunk {
+	if err == nil && !full {
 		// Only a read at the end of the head looks for a tail, so mid-log
 		// reads cost what they did before. Tail errors never fail head reads.
 		if state, _, ok, tailErr := n.retainedLogTail(id, live, -1); ok && tailErr == nil {

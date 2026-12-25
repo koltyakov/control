@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 const redactionMarker = "[REDACTED]"
@@ -111,6 +112,9 @@ func FuzzRedactorJSON(f *testing.F) {
 		{`["\ud800", "�"]`, "\xff", ""},
 		{`[[[[[[[[[["deep"]]]]]]]]]]`, "deep", "ee"},
 		{`{"a":1} trailing`, "a", ""},
+		{`{"k":"\u0068unter2","k":"x"}`, "hunter2", ""},
+		{`{ "k":{"\u0068unter2":1}, "\u006b":12345678, "k":0 }`, "hunter2", "12345678"},
+		{" { \"b\" : 1.0 , \"a\" : \"\\/\" } ", "", ""},
 	} {
 		f.Add(seed.document, seed.first, seed.second)
 	}
@@ -146,6 +150,22 @@ func FuzzRedactorJSON(f *testing.F) {
 			}
 		}
 		walk(value)
+		// Decoding hides the earlier values of duplicate keys. An unchanged
+		// document keeps them, so no token of the output may hold a secret.
+		tokens := json.NewDecoder(bytes.NewReader(clean))
+		tokens.UseNumber()
+		for {
+			token, err := tokens.Token()
+			if err != nil {
+				break
+			}
+			if s, ok := token.(string); ok {
+				checkMasked(t, "token", s, first, second)
+			}
+		}
+		if first == "" && second == "" && utf8.ValidString(document) && json.Valid([]byte(document)) && string(clean) != document {
+			t.Fatalf("changed a document without secrets: %q", clean)
+		}
 		// exec.run applies text masking to the re-encoded document so numeric
 		// tokens are also covered.
 		checkMasked(t, "command output", redactor.Text(string(clean)), first, second)

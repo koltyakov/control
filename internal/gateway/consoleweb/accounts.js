@@ -82,6 +82,11 @@ function updateAlerts(result) {
   return messages.length ? `<div class="notice update-alert" role="status">${messages.map(m => `<p>${m}</p>`).join("")}</div>` : "";
 }
 
+/** @type {Record<string, string>} */
+const progressLabel = {
+  "unsupported-platform": "Unsupported platform. The selected bundle has no build for this machine, so it keeps its current version.",
+};
+
 /** @param {UpdateResult} result @returns {string} */
 export function renderUpdates(result) {
   const d = result.deployment;
@@ -99,12 +104,19 @@ export function renderUpdates(result) {
     acknowledgments[id] ||= {};
     deferred.delete(id);
   }
+  const unsupported = Object.entries(result.nodeProgress || {}).filter(([, progress]) => progress === "unsupported-platform");
+  // Skipped machines may never have reported a status, and none of them will
+  // update on reconnecting.
+  for (const [id] of unsupported) {
+    acknowledgments[id] ||= {};
+    deferred.delete(id);
+  }
   const rows = Object.entries(acknowledgments).map(([id, s]) => {
     const name = updateName(result, id);
     const progress = result.nodeProgress?.[id] || s.state;
     const pending = recovery[id];
     const detail = pending ? `Recovery pending for ${pending.target.version}. This machine does not block publication.`
-      : deferred.has(id) ? "Deferred, awaiting confirmation" : progress || "Awaiting status";
+      : deferred.has(id) ? "Deferred, awaiting confirmation" : progressLabel[progress || ""] || progress || "Awaiting status";
     // The operator's fleet snapshot omits other fleets. Use the same global
     // observation as progress, even when the machine has no visible name.
     const admission = deferred.has(id) ? "unknown" : result.nodeAdmission?.[id];
@@ -118,7 +130,7 @@ export function renderUpdates(result) {
       body,
       '<button class="secondary compact" data-action="check-release">Check for release</button>',
     ) +
-    `<p class="notice">Idle nodes update independently, up to two contexts at a time. Busy nodes remain pending. The gateway separately waits for relay traffic to drain. ${deferred.size ? `${deferred.size} offline participant(s) deferred; they will update when they reconnect. ` : ""}Publish development bundles with <code>control update push DIR</code>. Browser access does not bypass binary verification or maintenance admission.</p>` +
+    `<p class="notice">Idle nodes update independently, up to two contexts at a time. Busy nodes remain pending. The gateway separately waits for relay traffic to drain. ${deferred.size ? `${deferred.size} offline participant(s) deferred; they will update when they reconnect. ` : ""}${unsupported.length ? `${unsupported.length} machine(s) have no build in this bundle and are skipped. ` : ""}Publish development bundles with <code>control update push DIR</code>. Browser access does not bypass binary verification or maintenance admission.</p>` +
     (rows.length
       ? panel(
           "Node acknowledgments",

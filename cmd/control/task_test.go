@@ -174,7 +174,7 @@ func TestTaskStartWait(t *testing.T) {
 }
 
 func TestTaskStartWaitUncertainOutcome(t *testing.T) {
-	for _, failure := range []string{"submission", "wait", "wait after observation", "cancelled wait"} {
+	for _, failure := range []string{"submission", "wait", "wait after observation", "cancelled wait", "lost wait reply"} {
 		t.Run(failure, func(t *testing.T) {
 			captureTaskStderr(t)
 			ctx, cancel := context.WithCancel(context.Background())
@@ -223,6 +223,8 @@ func TestTaskStartWaitUncertainOutcome(t *testing.T) {
 						observed.Result = json.RawMessage(`{"progress":"effect may have landed"}`)
 						response.Result = model.JSON(observed)
 					} else if (count == 1 && failure == "wait") || (count == 2 && failure == "wait after observation") {
+						response.Error = "access denied"
+					} else if count == 1 && failure == "lost wait reply" {
 						dropTaskReply(t, w)
 						return
 					} else {
@@ -240,6 +242,13 @@ func TestTaskStartWaitUncertainOutcome(t *testing.T) {
 			output, err := captureUpdatePushOutput(t, func() error {
 				return taskStartCLI(ctx, c, []string{"worker", `{"id":"uncertain-task","capability":"desktop.run","leaseId":"current-lease","args":{"command":"click","ref":"@snapshot:e1"}}`, "--wait", "--spec"})
 			})
+			if failure == "lost wait reply" {
+				// Only the read is repeated, never the submission.
+				if err != nil || !strings.Contains(output, "already applied") || starts.Load() != 1 || gets.Load() != 2 {
+					t.Fatalf("wait did not reconnect: %s, %v, starts=%d gets=%d", output, err, starts.Load(), gets.Load())
+				}
+				return
+			}
 			if err == nil || !strings.Contains(err.Error(), retained.ID) || !strings.Contains(err.Error(), "query this ID") {
 				t.Fatalf("missing reconciliation guidance: %v", err)
 			}

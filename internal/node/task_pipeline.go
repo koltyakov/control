@@ -1,6 +1,7 @@
 package node
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -92,12 +93,23 @@ func (n *Node) runTaskProvider(ctx context.Context, task model.Task, dir string,
 	}
 	defer func() { _ = log.Close() }()
 	output := &limitedLog{w: log, remaining: taskLogHead, notify: func() { notifier.notify(false) }, tail: &logTail{}, started: time.Now()}
+	output.failed = func(err error) {
+		slog.Warn("write task log; the program continues without it", "task", task.ID, "error", err)
+	}
 	notifier.live.Store(output)
 	// Persist the retained tail before the task can become terminal, then
 	// let readers switch from the live writer to the file.
 	defer func() {
+		logError := output.logError()
 		if err := n.persistLogTail(task.ID, output); err != nil {
 			slog.Warn("persist task log tail", "task", task.ID, "error", err)
+			logError = cmp.Or(logError, persistedTaskError(err.Error()))
+		}
+		if logError != "" {
+			// The terminal update that follows makes this durable.
+			n.mu.Lock()
+			n.tasks[task.ID].LogError = logError
+			n.mu.Unlock()
 		}
 		notifier.live.Store(nil)
 	}()

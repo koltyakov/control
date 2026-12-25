@@ -596,6 +596,8 @@ Separate jobs cover:
 - Both Compose transport modes.
 - govulncheck, also run by itself every Monday at 06:00 UTC.
 
+The race tests run through [`scripts/test-flaky.sh`](../scripts/test-flaky.sh). When at most five tests fail, it runs each of them once more. A test that passes the second time does not fail the job, but the job summary lists it as flaky. Fix or report those tests; the repeat only keeps one timing failure from hiding the result for a whole platform. Data races, panics, timeouts and build failures always fail the job.
+
 Linux containers on Docker Desktop do not verify Windows process handling or macOS filesystem behavior, so container testing complements the native matrix. When updating Go, match the builder tags in the [Compose Dockerfile](../tests/compose/Dockerfile) and the [Vault smoke Dockerfile](../tests/compose/vault-smoke.Dockerfile) to the version in `go.mod`.
 
 ## Local development commands

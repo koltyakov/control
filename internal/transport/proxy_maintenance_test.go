@@ -107,6 +107,7 @@ func testProxyGatewayPark(t *testing.T, relay bool) {
 		}
 		p := New(cfg, func(_ string, c net.Conn) { _, _ = io.Copy(c, c) })
 		p.api, p.trickleAPI = loopbackWebRTCAPI(p.cfg.DirectTimeout, false), loopbackWebRTCAPI(p.cfg.DirectTimeout, true)
+		p.relayDelay = time.Minute // Tests of direct sessions must not start on the relay.
 		p.networkSnapshot = func() (string, error) { return "unchanged", nil }
 		if err := p.Start(ctx); err != nil {
 			t.Fatal(err)

@@ -110,6 +110,9 @@ func (c Client) call(ctx context.Context, target, method string, params any, res
 	if err := c.requireTaskTagsOnce(ctx, target, method, params); err != nil {
 		return err
 	}
+	if err := c.requireTaskFilters(ctx, target, method, params); err != nil {
+		return err
+	}
 	peer, err := c.backend(ctx)
 	if err != nil {
 		return err
@@ -201,15 +204,66 @@ const taskWaitSeconds = 30
 // tasks.get as soon as the task finishes; older workers ignore waitSeconds and
 // answer at once, so the loop keeps a minimum poll interval for them. On error,
 // it returns the last successfully observed task, if any, without cancelling it.
+// Once the worker has answered, a lost connection is retried like WaitSubmitted.
 func (c Client) Wait(ctx context.Context, target, id string) (model.Task, error) {
+	return c.wait(ctx, target, id, model.Task{})
+}
+
+// WaitSubmitted waits for a task that the target has accepted. The task runs on
+// without this client, so a connection that breaks while waiting is no reason
+// to give up: the read-only request is repeated until the worker has been out
+// of reach for taskReconnectTime.
+func (c Client) WaitSubmitted(ctx context.Context, target string, task model.Task) (model.Task, error) {
+	return c.wait(ctx, target, task.ID, task)
+}
+
+// taskReconnectTime covers a worker or gateway restart during a managed update.
+const taskReconnectTime = time.Minute
+
+// taskRetry paces repeated reads of an accepted task.
+type taskRetry struct {
+	lost  time.Time // When the current outage began.
+	delay time.Duration
+}
+
+func (r *taskRetry) reset() { *r = taskRetry{} }
+
+// again reports whether to repeat a read that failed with err, after a pause.
+func (r *taskRetry) again(ctx context.Context, err error) bool {
+	if ctx.Err() != nil || !transport.RetryableDelivery(err) {
+		return false
+	}
+	now := time.Now()
+	if r.lost.IsZero() {
+		r.lost, r.delay = now, 125*time.Millisecond
+	}
+	r.delay = min(2*r.delay, 5*time.Second)
+	if now.Add(r.delay).Sub(r.lost) > taskReconnectTime {
+		return false
+	}
+	select {
+	case <-ctx.Done():
+		return false
+	case <-time.After(r.delay):
+		return true
+	}
+}
+
+// wait returns when the task is terminal. It retries only after the target has
+// answered once, which a known task proves.
+func (c Client) wait(ctx context.Context, target, id string, task model.Task) (model.Task, error) {
 	const interval = 250 * time.Millisecond
-	var task model.Task
+	var retry taskRetry
 	for {
 		started := time.Now()
 		var observed model.Task
 		if err := c.Call(ctx, target, "tasks.get", map[string]any{"id": id, "waitSeconds": taskWaitSeconds}, &observed); err != nil {
+			if task.ID != "" && retry.again(ctx, err) {
+				continue
+			}
 			return task, err
 		}
+		retry.reset()
 		task = observed
 		if task.Terminal() {
 			return task, nil

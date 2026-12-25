@@ -204,7 +204,8 @@ func TestGatewaySwitchOnlyGivesGraceToConnectedNodes(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, n := range pool.Nodes {
-		state, detail, progress := "offline", "", "offline-pending"
+		// These raw peers report no platform, so no later update awaits them.
+		state, detail, progress := "offline", "", "unsupported-platform"
 		if n.Name == "connected" {
 			state, detail, progress = "update", "reconnecting", "reconnecting"
 		}

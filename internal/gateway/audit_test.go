@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/url"
 	"slices"
 	"testing"
@@ -310,5 +311,58 @@ func TestClearAuditComparesInstantsWithinTheCutoffSecond(t *testing.T) {
 	actions := auditActions(readAudit(t, operator, ""))
 	if result.Removed != 1 || !slices.Contains(actions, "key.rename") || slices.Contains(actions, "key.create") {
 		t.Fatalf("cutoff removed %d events, kept %v", result.Removed, actions)
+	}
+}
+
+func TestClearAuditRecordsEachFleetsOwnCount(t *testing.T) {
+	g, s := installationFixture(t)
+	g.mu.Lock()
+	err := g.commit(change{audit: []AuditEvent{
+		{At: time.Now(), UserID: "quiet-fleet", Action: "key.create"},
+		{At: time.Now(), UserID: "busy-fleet", Action: "key.create"},
+		{At: time.Now(), UserID: "busy-fleet", Action: "key.rename"},
+		{At: time.Now(), UserID: "busy-fleet", Action: "key.revoke"},
+	}})
+	g.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result struct{ Removed int }
+	operator := testAdmin{URL: s.URL, Key: superKey}
+	if err := operator.JSON(t.Context(), "DELETE", "/v1/audit", nil, &result); err != nil || result.Removed != 4 {
+		t.Fatalf("operator cleared %d events: %v", result.Removed, err)
+	}
+	details := map[string]string{}
+	for _, e := range readAudit(t, operator, "").Events {
+		details[e.UserID] = e.Detail
+	}
+	// A gateway-wide total would tell one fleet about activity in the others.
+	want := map[string]string{"quiet-fleet": "removed all events (1)", "busy-fleet": "removed all events (3)"}
+	if !maps.Equal(details, want) {
+		t.Fatalf("clear records = %v, want %v", details, want)
+	}
+}
+
+// Every recorded action must be reachable through a category filter.
+func TestAuditCategoriesCoverProxyGatewayAndAuditEvents(t *testing.T) {
+	g, s := installationFixture(t)
+	actions := []string{"proxy.dependency.retire", "proxy.dependency.release", backupAuditAction, "audit.clear"}
+	events := []AuditEvent{}
+	for _, action := range actions {
+		events = append(events, AuditEvent{At: time.Now(), UserID: legacyUser, Action: action})
+	}
+	g.mu.Lock()
+	err := g.commit(change{audit: events})
+	g.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	operator := testAdmin{URL: s.URL, Key: superKey}
+	for category, want := range map[string][]string{
+		"proxy": {"proxy.dependency.release", "proxy.dependency.retire"}, "gateway": {backupAuditAction}, "audit": {"audit.clear"},
+	} {
+		if got := auditActions(readAudit(t, operator, "category="+category)); !slices.Equal(got, want) {
+			t.Fatalf("category %s = %v, want %v", category, got, want)
+		}
 	}
 }

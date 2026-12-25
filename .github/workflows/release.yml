@@ -61,8 +61,27 @@ jobs:
           CONTROL_TEST_SUITE: e2e
         run: make test-compose
 
+  # The verify job covers Linux only. CI also tests macOS and Windows.
+  ci:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Require a successful CI run for this commit
+        if: github.event_name == 'push' # Not for rehearsals.
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: bash scripts/require-ci.sh "$GITHUB_SHA"
+
   macos:
-    needs: verify
+    needs: [verify, ci]
     if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
     runs-on: macos-15
     timeout-minutes: 20

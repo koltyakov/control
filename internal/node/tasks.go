@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -557,6 +558,9 @@ func (n *Node) finishTask(id string, ctx context.Context, result any, artifacts 
 	notifier := n.notifiers[id]
 	delete(n.notifiers, id)
 	n.mu.Unlock()
+	if writeErr != nil {
+		slog.Error("persist task completion", "task", id, "error", writeErr)
+	}
 	if notifier != nil {
 		notifier.notify(true)
 	}
@@ -580,6 +584,10 @@ func (n *Node) taskMethod(ctx context.Context, owner, method string, args json.R
 		// Tag filters tasks.page and tasks.list; older nodes ignore it, so
 		// clients check the node.describe taskTags advertisement first.
 		Tag string `json:"tag"`
+		// States and UpdatedSince filter tasks.page. Older nodes ignore them,
+		// so clients check the taskFilters advertisement first.
+		States       []string `json:"states"`
+		UpdatedSince string   `json:"updatedSince"`
 	}
 	if err := json.Unmarshal(args, &query); err != nil {
 		return nil, err
@@ -592,7 +600,11 @@ func (n *Node) taskMethod(ctx context.Context, owner, method string, args json.R
 		return n.withOutputProgress(task), nil
 	}
 	if method == "tasks.page" {
-		return n.taggedTaskPage(ctx, owner, query.Cursor, query.Tag, query.Limit)
+		filter, err := newTaskFilter(query.Tag, query.States, query.UpdatedSince)
+		if err != nil {
+			return nil, err
+		}
+		return n.filteredTaskPage(ctx, owner, query.Cursor, filter, query.Limit)
 	}
 	if method == "tasks.list" && query.Tag != "" {
 		if err := model.ValidateTaskTag(query.Tag); err != nil {
@@ -624,7 +636,7 @@ func (n *Node) taskMethod(ctx context.Context, owner, method string, args json.R
 		n.mu.Unlock()
 		return nil, err
 	}
-	terminal := record.Terminal()
+	terminal, logError := record.Terminal(), record.LogError
 	var payload taskPayload
 	var live *limitedLog
 	if method != "tasks.logs" {
@@ -649,7 +661,14 @@ func (n *Node) taskMethod(ctx context.Context, owner, method string, args json.R
 		if query.Offset < 0 {
 			return nil, errors.New("invalid log offset")
 		}
-		return n.taskLogSnapshot(query.ID, query.Offset, query.Tail, terminal, live)
+		if live != nil {
+			logError = live.logError()
+		}
+		response, err := n.taskLogSnapshot(query.ID, query.Offset, query.Tail, terminal, live)
+		if err == nil && logError != "" {
+			response["logError"] = logError
+		}
+		return response, err
 	}
 	return nil, errors.New("unknown task method")
 }
@@ -750,8 +769,13 @@ type limitedLog struct {
 	w         io.Writer
 	remaining int64
 	notify    func()
-	// tail, when set, retains the last bytes beyond remaining.
+	// tail, when set, retains the last bytes beyond the head: those over the
+	// limit, or all of them once the head can no longer be written.
 	tail *logTail
+	// failed, when set, is called once with the error that ended head writes.
+	// failure keeps its text and is read without mu, like the counters below.
+	failed  func(error)
+	failure atomic.Pointer[string]
 	// written counts every accepted byte, retained or not. lastWrite is the
 	// time of the latest write in nanoseconds since started.
 	started   time.Time
@@ -759,29 +783,45 @@ type limitedLog struct {
 	lastWrite atomic.Int64
 }
 
+// Write never fails. An error would end the copy that drains the program's
+// output pipe, and the program would die of SIGPIPE because its log could not
+// be stored. A failed head stays closed, so its offsets remain contiguous.
 func (w *limitedLog) Write(b []byte) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	original := len(b)
-	var overflow []byte
-	if int64(len(b)) > w.remaining {
-		b, overflow = b[:w.remaining], b[w.remaining:]
-	}
-	n, err := w.w.Write(b)
-	w.remaining -= int64(n)
-	if n > 0 && w.notify != nil {
-		w.notify()
-	}
-	if err != nil {
-		return n, err
+	n := 0
+	if head := b[:min(int64(len(b)), w.remaining)]; len(head) != 0 {
+		var err error
+		n, err = w.w.Write(head)
+		w.remaining -= int64(n)
+		if err != nil {
+			w.remaining = 0
+			text := persistedTaskError(err.Error())
+			w.failure.Store(&text)
+			if w.failed != nil {
+				w.failed(err)
+			}
+		}
 	}
 	if w.tail != nil {
 		w.tail.head += int64(n)
-		w.tail.add(overflow)
+		w.tail.add(b[n:])
 	}
-	if original > 0 {
-		w.written.Add(int64(original))
+	if len(b) > 0 {
+		w.written.Add(int64(len(b)))
 		w.lastWrite.Store(int64(time.Since(w.started)))
 	}
-	return original, nil
+	// Followers read only the head, so wake them only when it grew.
+	if n > 0 && w.notify != nil {
+		w.notify()
+	}
+	return len(b), nil
+}
+
+// logError reports why output is missing from the head, or "" if none is.
+func (w *limitedLog) logError() string {
+	if text := w.failure.Load(); text != nil {
+		return *text
+	}
+	return ""
 }

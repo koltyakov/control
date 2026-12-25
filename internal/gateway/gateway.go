@@ -220,6 +220,7 @@ type Gateway struct {
 	// lockedFleets mirrors configured locks for routing without g.mu.
 	lockedFleets atomic.Pointer[lockedFleets]
 	counters     counters
+	readiness    readiness
 	console      *consoleState
 	admission    *admission
 }
@@ -243,6 +244,9 @@ func New(dir, token string, options ...Options) (*Gateway, error) {
 	}
 	if (token != "" && len(token) < 16) || (token == "" && opts.SuperuserKey == "") {
 		return nil, errors.New("gateway token must be at least 16 characters")
+	}
+	if m := opts.MetricsToken; m != "" && (len(m) < 32 || m == token || m == opts.SuperuserKey) {
+		return nil, errors.New("metrics token must be distinct from the common token and superuser key and at least 32 characters")
 	}
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, err
@@ -377,13 +381,14 @@ func New(dir, token string, options ...Options) (*Gateway, error) {
 func (g *Gateway) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("ok\n")) })
+	mux.HandleFunc("GET /readyz", g.ready)
 	mux.HandleFunc("GET /v1/nodes", g.auth(g.list))
 	mux.HandleFunc("GET /v1/lan/{id}", g.lanView)
 	mux.HandleFunc("GET /v1/status", g.auth(g.status))
 	mux.HandleFunc("GET /v1/connect", g.auth(g.connect))
 	mux.HandleFunc("GET /v1/client/connect", g.auth(g.connectClient))
 	mux.HandleFunc("GET /v1/peers/{id}", g.auth(g.lookupPeer))
-	mux.HandleFunc("GET /v1/admin/metrics", g.admin(g.metricsHandler))
+	mux.HandleFunc("GET /v1/admin/metrics", g.scraper(g.metricsHandler))
 	g.authRoutes(mux)
 	g.userRoutes(mux)
 	g.auditRoutes(mux)
@@ -800,6 +805,7 @@ func (g *Gateway) connectPeer(w http.ResponseWriter, r *http.Request, client boo
 }
 
 func (g *Gateway) Close() error {
+	g.readiness.stop()
 	if g.hybridCancel != nil {
 		g.hybridCancel()
 		g.hybridWG.Wait()
@@ -1001,6 +1007,10 @@ func (g *Gateway) servePackets(ctx context.Context, ws *websocket.Conn, c *conne
 				return
 			}
 		case "open", "answer", "data", "close":
+		case "window":
+			if len(p.Data) != 16 {
+				return
+			}
 		case "ice":
 			if !n.TrickleICE || len(p.Data) > 4096 {
 				return

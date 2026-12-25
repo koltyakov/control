@@ -38,11 +38,11 @@ func (p *Peer) releaseCarrierLocked(l *link, id string) bool {
 	return true
 }
 
-func (p *Peer) closeCarrier(c *rtcCarrier) {
-	p.closeCarrierIfDisconnected(c, nil)
+func (p *Peer) closeCarrier(c *rtcCarrier, cause string) {
+	p.closeCarrierIfDisconnected(c, nil, cause)
 }
 
-func (p *Peer) closeCarrierIfDisconnected(c *rtcCarrier, changed <-chan struct{}) {
+func (p *Peer) closeCarrierIfDisconnected(c *rtcCarrier, changed <-chan struct{}, cause string) {
 	p.mu.Lock()
 	if c.closed || (changed != nil && (!c.disconnected || changed != c.changed)) {
 		p.mu.Unlock()
@@ -58,7 +58,7 @@ func (p *Peer) closeCarrierIfDisconnected(c *rtcCarrier, changed <-chan struct{}
 	}
 	p.mu.Unlock()
 	for _, l := range links {
-		go func() { _ = l.conn.Close() }()
+		go l.conn.fail(cause)
 	}
 }
 
@@ -74,8 +74,10 @@ func (p *Peer) carrierStateChanged(c *rtcCarrier, state webrtc.PeerConnectionSta
 	changed := c.changed
 	p.mu.Unlock()
 	switch state {
-	case webrtc.PeerConnectionStateFailed, webrtc.PeerConnectionStateClosed:
-		p.closeCarrier(c)
+	case webrtc.PeerConnectionStateFailed:
+		p.closeCarrier(c, closeICELost)
+	case webrtc.PeerConnectionStateClosed:
+		p.closeCarrier(c, closeRemote)
 	case webrtc.PeerConnectionStateDisconnected:
 		// Allow a brief ICE recovery, but do not retain a dead carrier for the
 		// much longer default ICE/yamux failure timeouts. Never replay its streams.
@@ -86,7 +88,7 @@ func (p *Peer) carrierStateChanged(c *rtcCarrier, state webrtc.PeerConnectionSta
 			case <-p.ctx.Done():
 			case <-changed:
 			case <-timer.C:
-				p.closeCarrierIfDisconnected(c, changed)
+				p.closeCarrierIfDisconnected(c, changed, closeICELost)
 			}
 		})
 	}

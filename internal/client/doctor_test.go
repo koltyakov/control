@@ -542,9 +542,12 @@ func TestDoctorRouteAndPressure(t *testing.T) {
 	p := healthyDoctorPeer(n.ID)
 	p.sessions.Sessions = []model.PeerSession{{Peer: n.ID, Lane: "control", Mode: "relay", Route: &model.PeerRoute{Kind: "gateway-relay"}}}
 	p.describe.Concurrency.Execution = model.ConcurrencyPool{Limit: 2, InUse: 2, Queued: &queued}
-	p.diagnostics = map[string]any{"tasks": map[string]any{"cleanupPending": 2}, "artifacts": map[string]any{"usedBytes": 95, "maxBytes": 100}, "transport": map[string]any{"linkOverflows": 1}}
+	p.diagnostics = map[string]any{"tasks": map[string]any{"cleanupPending": 2}, "artifacts": map[string]any{"usedBytes": 95, "maxBytes": 100}, "transport": map[string]any{"linkOverflows": 1, "sessionCloses": map[string]int{"relay-queue-full": 2, "gateway-lost": 1}}}
 	r := runDoctor(t.Context(), doctorOptions(g, "far"), p)
 	doctorExpect(t, r, map[string]string{"machine": DoctorWarning, "peer-session": DoctorWarning, "concurrency": DoctorWarning, "diagnostics": DoctorWarning})
+	if c := doctorFind(t, r, "diagnostics"); !strings.Contains(c.Detail, "lost while in use: gateway-lost 1, relay-queue-full 2") {
+		t.Fatal(c)
+	}
 	if c := doctorFind(t, r, "peer-session"); !strings.Contains(c.Hint, "control speedtest far") {
 		t.Fatal(c)
 	}

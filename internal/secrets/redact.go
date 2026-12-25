@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/url"
 	"sort"
 	"strings"
+	"unicode/utf8"
 )
 
 // Redactor masks exact values and common text encodings. Arbitrary transforms,
@@ -48,7 +51,12 @@ func (r Redactor) Text(text string) string {
 }
 
 // JSON redacts decoded strings, preserving JSON syntax even for short values.
+// A document with nothing to redact is returned as it is, sharing data's memory;
+// otherwise the result is encoded again, without its original formatting.
 func (r Redactor) JSON(data []byte) ([]byte, error) {
+	if r.unchanged(data) {
+		return data, nil
+	}
 	var value any
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.UseNumber()
@@ -74,4 +82,27 @@ func (r Redactor) JSON(data []byte) ([]byte, error) {
 		return v
 	}
 	return json.Marshal(clean(value))
+}
+
+// unchanged reports whether the original bytes of a document are free of
+// secrets. Decoding it whole would not show that: the decoder drops all but the
+// last of duplicate keys, replaces invalid UTF-8 and ignores what follows the
+// first value. So every string token is checked, shadowed or not, and the other
+// two are refused. The raw text covers what is not a string, such as a number.
+func (r Redactor) unchanged(data []byte) bool {
+	text := string(data)
+	if !utf8.Valid(data) || !json.Valid(data) || r.Text(text) != text {
+		return false
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	for {
+		token, err := decoder.Token()
+		if err != nil {
+			return errors.Is(err, io.EOF)
+		}
+		if s, ok := token.(string); ok && r.Text(s) != s {
+			return false
+		}
+	}
 }

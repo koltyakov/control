@@ -323,7 +323,7 @@ func cleanEnvironment() []string {
 	values := []string{}
 	for _, value := range os.Environ() {
 		name, _, _ := strings.Cut(value, "=")
-		if name == "CONTROL_TOKEN" || name == "CONTROL_USER_KEY" || name == "CONTROL_SUPERUSER_KEY" || name == "CONTROL_RELEASE_TOKEN" {
+		if name == "CONTROL_TOKEN" || name == "CONTROL_USER_KEY" || name == "CONTROL_SUPERUSER_KEY" || name == "CONTROL_RELEASE_TOKEN" || name == "CONTROL_METRICS_TOKEN" {
 			continue
 		}
 		values = append(values, value)

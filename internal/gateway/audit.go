@@ -47,7 +47,7 @@ const (
 
 const auditSignInFailed = "session.signin_failed"
 
-var auditCategories = map[string]bool{"session": true, "key": true, "invitation": true, "machine": true, "account": true, "update": true, "vault": true}
+var auditCategories = map[string]bool{"session": true, "key": true, "invitation": true, "machine": true, "account": true, "update": true, "vault": true, "proxy": true, "gateway": true, "audit": true}
 
 // auditPruneSlack is how many events may be written between retention passes.
 // Each pass walks up to a budget of index entries, so pruning on every
@@ -234,20 +234,20 @@ func (g *Gateway) clearAudit(w http.ResponseWriter, r *http.Request) {
 	}
 	defer func() { _ = tx.Rollback() }()
 	fleets := []string{}
+	counts := map[string]int{}
 	var removed int64
 	rows, err := tx.Query(`DELETE FROM audit_events WHERE `+scope+` RETURNING user_id`, fleet, fleet, cutoff, cutoff)
 	if err == nil {
-		seen := map[string]bool{}
 		for rows.Next() {
 			var id string
 			if err = rows.Scan(&id); err != nil {
 				break
 			}
 			removed++
-			if !seen[id] {
-				seen[id] = true
+			if counts[id] == 0 {
 				fleets = append(fleets, id)
 			}
+			counts[id]++
 		}
 		if err == nil {
 			err = rows.Err()
@@ -257,7 +257,8 @@ func (g *Gateway) clearAudit(w http.ResponseWriter, r *http.Request) {
 	if err == nil && removed > 0 {
 		events := []AuditEvent{}
 		for _, id := range fleets {
-			events = append(events, g.auditEventLocked(r, id, "audit.clear", "", "", fmt.Sprintf("%s (%d)", detail, removed)))
+			// The gateway-wide total would reveal other fleets' activity.
+			events = append(events, g.auditEventLocked(r, id, "audit.clear", "", "", fmt.Sprintf("%s (%d)", detail, counts[id])))
 		}
 		err = g.writeAudit(tx, events)
 	}

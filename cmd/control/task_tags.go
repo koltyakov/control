@@ -5,7 +5,9 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/koltyakov/control/internal/model"
 )
@@ -18,6 +20,31 @@ func taskPageParams(limit int, cursor, tag string) map[string]any {
 		params["tag"] = tag
 	}
 	return params
+}
+
+// filterTaskPage adds the filters that a node must advertise. The time is
+// relative to this machine's clock when given as a duration.
+func filterTaskPage(params map[string]any, states, since string, now time.Time) error {
+	if states != "" {
+		list := strings.Split(states, ",")
+		for _, state := range list {
+			if !slices.Contains(model.TaskStates, state) {
+				return fmt.Errorf("unknown task state %q; use %s", state, strings.Join(model.TaskStates, ", "))
+			}
+		}
+		slices.Sort(list)
+		params["states"] = slices.Compact(list)
+	}
+	if since != "" {
+		if age, err := time.ParseDuration(since); err == nil && age > 0 {
+			params["updatedSince"] = now.Add(-age).UTC().Format(time.RFC3339)
+		} else if _, err := time.Parse(time.RFC3339, since); err == nil {
+			params["updatedSince"] = since
+		} else {
+			return errors.New("--since requires a positive duration such as 2h, or an RFC 3339 time")
+		}
+	}
+	return nil
 }
 
 // Task IDs can start with hyphens. Only the tag option selects batch

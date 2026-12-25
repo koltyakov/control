@@ -64,7 +64,7 @@ func gatewayCLI(ctx context.Context, args, commandArgs []string, token string) e
 				stunServers = append(stunServers, strings.TrimSpace(server))
 			}
 		}
-		g, err := gateway.New(*data, token, gateway.Options{Limits: limits, STUNServers: stunServers, PublicURL: os.Getenv("CONTROL_PUBLIC_URL"), SuperuserKey: os.Getenv("CONTROL_SUPERUSER_KEY"), Software: buildinfo.Current(), Apply: apply, ReleaseRepo: releaseRepository(), ReleaseToken: os.Getenv("CONTROL_RELEASE_TOKEN"), ReleaseInterval: interval})
+		g, err := gateway.New(*data, token, gateway.Options{Limits: limits, STUNServers: stunServers, PublicURL: os.Getenv("CONTROL_PUBLIC_URL"), SuperuserKey: os.Getenv("CONTROL_SUPERUSER_KEY"), MetricsToken: os.Getenv("CONTROL_METRICS_TOKEN"), Software: buildinfo.Current(), Apply: apply, ReleaseRepo: releaseRepository(), ReleaseToken: os.Getenv("CONTROL_RELEASE_TOKEN"), ReleaseInterval: interval})
 		if err != nil {
 			return err
 		}
@@ -81,6 +81,7 @@ func nodeCLI(ctx context.Context, args, commandArgs []string, token string) erro
 	_ = os.Unsetenv("CONTROL_USER_KEY")
 	_ = os.Unsetenv("CONTROL_SUPERUSER_KEY")
 	_ = os.Unsetenv("CONTROL_RELEASE_TOKEN")
+	_ = os.Unsetenv("CONTROL_METRICS_TOKEN")
 	f := flag.NewFlagSet("node", flag.ContinueOnError)
 	path := f.String("config", "control.json", "node configuration JSON")
 	if err := f.Parse(args); err != nil {

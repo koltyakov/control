@@ -17,6 +17,9 @@ const (
 	largePacketSize = 64 * 1024
 	// maxQueuedPacketBytes bounds undelivered receive data per link.
 	maxQueuedPacketBytes = 8 << 20
+	// maxQueuedPackets holds everything the gateway or an SCTP window can
+	// deliver at once in small records, so a short stall does not close a link.
+	maxQueuedPackets = 1024
 )
 
 // packetConn turns ordered, reliable messages into the byte stream TLS expects.
@@ -42,7 +45,11 @@ type packetConn struct {
 	writeCancel context.CancelFunc
 	writing     bool
 	writeTimer  *time.Timer
-	queued      int // Undelivered receive bytes, protected by mu.
+	queued      int    // Undelivered receive bytes, protected by mu.
+	cause       string // Why the connection failed; see fail. Protected by mu.
+	// onConsume, when set before the first read, reports each packet taken
+	// from the receive queue.
+	onConsume func(bytes int)
 	// packetSize is fixed before the link carries traffic.
 	packetSize int
 	// holding and held batch TLS records under writeMu; see holdWrites.
@@ -79,7 +86,7 @@ func releasePacket(b *packetBuffer) {
 
 func newConn(parent context.Context, send func(context.Context, []byte) error, closeFn func()) *packetConn {
 	ctx, cancel := context.WithCancel(parent)
-	return &packetConn{ctx: ctx, cancel: cancel, in: make(chan *packetBuffer, 256), send: send, onClose: closeFn, changed: make(chan struct{}), packetSize: legacyPacketSize}
+	return &packetConn{ctx: ctx, cancel: cancel, in: make(chan *packetBuffer, maxQueuedPackets), send: send, onClose: closeFn, changed: make(chan struct{}), packetSize: legacyPacketSize}
 }
 
 // pushOwned queues b without copying; the caller transfers ownership and
@@ -171,6 +178,9 @@ func (c *packetConn) Read(b []byte) (int, error) {
 			c.mu.Lock()
 			c.queued -= len(c.buffer)
 			c.mu.Unlock()
+			if c.onConsume != nil {
+				c.onConsume(len(c.buffer))
+			}
 		case <-c.ctx.Done():
 			if timer != nil {
 				timer.Stop()

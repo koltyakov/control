@@ -83,6 +83,21 @@ func (n *Node) artifactOwner(ctx context.Context) string {
 	return n.Identity.ID
 }
 
+// reusableArtifactLocked reads the record of content about to be stored again.
+// It first completes an interrupted deletion, whose content is already gone for
+// every caller, and then reports the artifact as absent. While a reader or
+// grant remains, the record stays pending. Caller holds id's transfer lock.
+func (n *Node) reusableArtifactLocked(id string) (storedArtifact, error) {
+	a, err := n.storedArtifact(id)
+	if err != nil || !a.Deleting || n.artifactReading(id) || n.artifactGranted(id) {
+		return a, err
+	}
+	if err = n.deleteArtifactLocked(a); err != nil {
+		return a, fmt.Errorf("complete pending artifact deletion: %w", err)
+	}
+	return n.storedArtifact(id)
+}
+
 // holdArtifactLocked records owner on stored content. Caller holds the
 // artifact's transfer lock.
 func (n *Node) holdArtifactLocked(a storedArtifact, owner string) error {
@@ -222,7 +237,7 @@ func (n *Node) importArtifactPinned(ctx context.Context, reader io.Reader, name 
 		return model.Artifact{}, nil, err
 	}
 	defer unlock()
-	if existing, e := n.storedArtifact(id); e == nil {
+	if existing, e := n.reusableArtifactLocked(id); e == nil {
 		if err = n.holdArtifactLocked(existing, owner); err != nil {
 			return model.Artifact{}, nil, err
 		}
@@ -437,7 +452,7 @@ func (n *Node) pullArtifact(ctx context.Context, a model.Artifact) (_ model.Arti
 	defer unlock()
 	owner := n.artifactOwner(ctx)
 	activity.phase("checking local cache")
-	local, err := n.storedArtifact(a.ID)
+	local, err := n.reusableArtifactLocked(a.ID)
 	if err == nil {
 		err = n.holdArtifactLocked(local, owner)
 		return local.Artifact, err

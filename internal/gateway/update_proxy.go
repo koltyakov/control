@@ -63,6 +63,16 @@ func proxyPending(d *update.Deployment, peer rolloutPeer) bool {
 		!updateStartupRefreshRequired(d, peer.status)
 }
 
+// proxyHoldID names the deployment in a child's maintenance hold. A node accepts
+// a hold only for the last deployment offered to it. When the selection has no
+// binary for the child, that is an earlier one.
+func proxyHoldID(d *update.Deployment, child rolloutPeer) string {
+	if _, ok := d.Manifest.Asset(child.node.OS, child.node.Software.Arch); ok {
+		return d.ID
+	}
+	return child.status.ID
+}
+
 // coordinateProxyRollout runs under rolloutMu before ordinary node advancement.
 // It suppresses child commits until their proxy is applied and their own
 // reservation has been explicitly released and freshly acknowledged.
@@ -137,7 +147,8 @@ func (g *Gateway) coordinateProxyRollout(d *update.Deployment, peers []rolloutPe
 			for _, child := range children {
 				s := byID[child]
 				_, recovering := d.RecoveryPending[child]
-				eligible = eligible && !recovering && s.fresh && s.status.ID == d.ID && s.status.ProxyDrain &&
+				hold := proxyHoldID(d, s)
+				eligible = eligible && !recovering && s.fresh && hold != "" && s.status.ID == hold && s.status.ProxyDrain &&
 					!s.status.Busy && s.status.State != "error" && !fetchingUpdate(s.status) &&
 					(!s.status.Paused || s.status.ProxyFor == parent) && !slices.Contains(d.InFlight, child)
 			}
@@ -178,7 +189,8 @@ func (g *Gateway) advanceProxyGroup(d *update.Deployment, group *proxyRollout, p
 			// an old process's cached lease is not permission to park this one.
 			reserved = false
 		}
-		if p.fresh && s.ID == d.ID && s.Paused && s.ProxyFor == group.parent && !s.Busy && s.LeaseUntil.After(group.deadline.Add(30*time.Second)) {
+		hold := proxyHoldID(d, p)
+		if p.fresh && s.ID == hold && s.Paused && s.ProxyFor == group.parent && !s.Busy && s.LeaseUntil.After(group.deadline.Add(30*time.Second)) {
 			group.leases[child] = s.LeaseUntil
 		} else if group.parkUntil.IsZero() || p.fresh {
 			reserved = false
@@ -191,7 +203,7 @@ func (g *Gateway) advanceProxyGroup(d *update.Deployment, group *proxyRollout, p
 					url = route.URL
 				}
 				g.mu.Unlock()
-				send(child, "update.proxy-prepare", update.Command{ID: d.ID, ProxyFor: group.parent, ProxyURL: url, LeaseUntil: now.Add(2 * time.Minute).UTC()})
+				send(child, "update.proxy-prepare", update.Command{ID: hold, ProxyFor: group.parent, ProxyURL: url, LeaseUntil: now.Add(2 * time.Minute).UTC()})
 			}
 		}
 		if !now.Before(group.leases[child]) {
@@ -232,7 +244,7 @@ func (g *Gateway) advanceProxyGroup(d *update.Deployment, group *proxyRollout, p
 			url = route.URL
 		}
 		g.mu.Unlock()
-		send(child, "update.proxy-park", update.Command{ID: d.ID, ProxyFor: group.parent, ProxyURL: url, ParkUntil: group.parkUntil})
+		send(child, "update.proxy-park", update.Command{ID: proxyHoldID(d, peers[child]), ProxyFor: group.parent, ProxyURL: url, ParkUntil: group.parkUntil})
 	}
 	// The proxy still reports busy until every actual CONNECT tunnel ends. No
 	// stale child report or zero byte count substitutes for that socket fence.
@@ -250,7 +262,11 @@ func (g *Gateway) releaseProxyGroup(group *proxyRollout, peers map[string]rollou
 		g.proxyBlocks[child] = true
 		if !p.fresh || p.status.Paused || p.status.ProxyFor != "" {
 			released = false
-			send(child, "update.resume", update.Command{ID: group.deployment})
+			id := group.deployment
+			if p.status.ProxyFor == group.parent {
+				id = p.status.ID // The hold it acknowledged; see proxyHoldID.
+			}
+			send(child, "update.resume", update.Command{ID: id})
 		}
 	}
 	// Lost peers eventually recover through their own bounded reservation.

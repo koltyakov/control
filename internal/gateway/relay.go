@@ -36,6 +36,9 @@ type counters struct {
 	// Browser event reads sent to nodes, and positions refused by a node's rate.
 	consoleEventReads       atomic.Int64
 	consolePositionsDropped atomic.Int64
+	// Mutations the database refused, and when one was last logged.
+	databaseCommitFailures atomic.Int64
+	lastCommitFailureLog   atomic.Int64
 }
 
 // GatewayMetrics is the superuser diagnostic snapshot.
@@ -76,6 +79,9 @@ type GatewayMetrics struct {
 	// ConsolePositionsDropped counts console event positions over their source
 	// connection's rate limit.
 	ConsolePositionsDropped int64 `json:"consolePositionsDropped"`
+	// DatabaseCommitFailures counts mutations that could not be made durable
+	// and were therefore not acknowledged.
+	DatabaseCommitFailures int64 `json:"databaseCommitFailures"`
 }
 
 func (g *Gateway) metricsHandler(w http.ResponseWriter, r *http.Request) {
@@ -105,6 +111,7 @@ func (g *Gateway) metricsSnapshot() GatewayMetrics {
 		EventHints:   g.counters.eventHints.Load(), EventHintsRateDropped: g.counters.eventHintsRateDropped.Load(),
 		EventHintsDropped: g.counters.eventHintsDropped.Load(),
 		ConsoleEventReads: g.counters.consoleEventReads.Load(), ConsolePositionsDropped: g.counters.consolePositionsDropped.Load(),
+		DatabaseCommitFailures: g.counters.databaseCommitFailures.Load(),
 	}
 	a := g.admission
 	a.mu.Lock()

@@ -28,6 +28,7 @@ func metricsFixture() (GatewayMetrics, metricsBuild, time.Time) {
 		RelayOverflows: 1, RelayDropped: 2,
 		EventHints: 9, EventHintsRateDropped: 4, EventHintsDropped: 6,
 		ConsoleEventReads: 8, ConsolePositionsDropped: 5,
+		DatabaseCommitFailures: 2,
 	}
 	// Hostile build metadata exercises label escaping.
 	build := metricsBuild{Version: "v1.2.3 \"rc\\1\"\nnext", GatewayProtocol: 1, GOOS: "linux", GOARCH: "amd64", GoVersion: "go1.27.4"}
@@ -58,6 +59,9 @@ control_gateway_console_event_reads_total 8
 # HELP control_gateway_console_positions_dropped_total Console event positions refused by their source connection's rate limit.
 # TYPE control_gateway_console_positions_dropped_total counter
 control_gateway_console_positions_dropped_total 5
+# HELP control_gateway_database_commit_failures_total Mutations the gateway database failed to commit.
+# TYPE control_gateway_database_commit_failures_total counter
+control_gateway_database_commit_failures_total 2
 # HELP control_gateway_disconnects_total Node and client connections closed since startup.
 # TYPE control_gateway_disconnects_total counter
 control_gateway_disconnects_total 7

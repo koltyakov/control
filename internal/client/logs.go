@@ -20,6 +20,13 @@ import (
 // FollowLogs resumes from a byte offset and ends at task completion or caller
 // cancellation. Cancelling a log follower never cancels the durable task.
 func (c Client) FollowLogs(ctx context.Context, target, id string, offset int64, dest io.Writer) error {
+	return c.followLogs(ctx, target, id, &offset, dest)
+}
+
+// followLogs advances next past each chunk that dest accepted, so a caller can
+// continue there. Text from older workers does not have the log's byte length.
+func (c Client) followLogs(ctx context.Context, target, id string, next *int64, dest io.Writer) error {
+	offset := *next
 	ctx, cancel := c.lifetimeContext(ctx)
 	defer cancel()
 	if offset < 0 {
@@ -34,6 +41,9 @@ func (c Client) FollowLogs(ctx context.Context, target, id string, offset int64,
 		if err == nil && n != len(chunk.Data) {
 			err = io.ErrShortWrite
 		}
+		if err == nil {
+			*next = chunk.Offset
+		}
 		return err
 	}
 	if peer != nil {
@@ -42,7 +52,7 @@ func (c Client) FollowLogs(ctx context.Context, target, id string, offset int64,
 			return err
 		}
 		if destination.InstructionOnly {
-			return c.followLogsPoll(ctx, destination.ID, id, offset, dest)
+			return c.followLogsPoll(ctx, destination.ID, id, next, dest)
 		}
 		return peer.FollowTaskLogs(ctx, destination.ID, id, offset, emit)
 	}
@@ -58,7 +68,7 @@ func (c Client) FollowLogs(ctx context.Context, target, id string, offset int64,
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode == http.StatusNotFound {
-		return c.followLogsPoll(ctx, target, id, offset, dest)
+		return c.followLogsPoll(ctx, target, id, next, dest)
 	}
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("log stream: %s", resp.Status)
@@ -87,7 +97,8 @@ func (c Client) FollowLogs(ctx context.Context, target, id string, offset int64,
 	return io.ErrUnexpectedEOF
 }
 
-func (c Client) followLogsPoll(ctx context.Context, target, id string, offset int64, dest io.Writer) error {
+func (c Client) followLogsPoll(ctx context.Context, target, id string, next *int64, dest io.Writer) error {
+	offset := *next
 	ticker := time.NewTicker(250 * time.Millisecond)
 	defer ticker.Stop()
 	for {
@@ -105,7 +116,7 @@ func (c Client) followLogsPoll(ctx context.Context, target, id string, offset in
 		if _, err := io.WriteString(dest, logs.Text); err != nil {
 			return err
 		}
-		offset = logs.Offset
+		offset, *next = logs.Offset, logs.Offset
 		// A terminal log response can still have unread chunks of bounded logs.
 		if logs.Terminal && logs.Text == "" {
 			return nil

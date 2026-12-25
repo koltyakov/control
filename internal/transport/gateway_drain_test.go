@@ -40,6 +40,7 @@ func TestGatewayDrainRetiresIdleRelayWithoutInterruptingStreams(t *testing.T) {
 				}
 				p := New(Config{Gateway: server.URL, Token: token, Client: client, Identity: id, RelayOnly: relay, Node: model.Node{ID: id.ID, Name: name, PublicKey: id.Public}}, func(_ string, conn net.Conn) { _, _ = io.Copy(conn, conn) })
 				p.api, p.trickleAPI = loopbackWebRTCAPI(p.cfg.DirectTimeout, false), loopbackWebRTCAPI(p.cfg.DirectTimeout, true)
+				p.relayDelay = time.Minute // Tests of direct sessions must not start on the relay.
 				p.networkSnapshot = func() (string, error) { return "unchanged", nil }
 				if err := p.Start(ctx); err != nil {
 					t.Fatal(err)

@@ -14,7 +14,8 @@ func (w *limitedLog) progress(now time.Time) *model.OutputProgress {
 	return &model.OutputProgress{Bytes: w.written.Load(), SilentSeconds: max(0, int64(silent/time.Second))}
 }
 
-// withOutputProgress adds the live output observation to a task response. It is
+// withOutputProgress adds the live output observation to a task response, and
+// a log failure that the record itself only gets when execution ends. It is
 // never stored: only a task whose provider is running right now has one.
 func (n *Node) withOutputProgress(task model.Task) model.Task {
 	if task.Terminal() {
@@ -27,7 +28,7 @@ func (n *Node) withOutputProgress(task model.Task) model.Task {
 		return task
 	}
 	if live := notifier.live.Load(); live != nil {
-		task.OutputProgress = live.progress(time.Now())
+		task.OutputProgress, task.LogError = live.progress(time.Now()), live.logError()
 	}
 	return task
 }

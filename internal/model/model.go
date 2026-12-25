@@ -154,8 +154,11 @@ type TransportStats struct {
 	RelaySessions          int64 `json:"relaySessions"`
 	RelayFallbacks         int64 `json:"relayFallbacks"`
 	LinkOverflows          int64 `json:"linkOverflows"`
-	LookupHits             int64 `json:"lookupHits"`
-	LookupMisses           int64 `json:"lookupMisses"`
+	// SessionCloses counts peer sessions that closed while streams were
+	// active, by cause. Older nodes omit it.
+	SessionCloses map[string]int64 `json:"sessionCloses,omitempty"`
+	LookupHits    int64            `json:"lookupHits"`
+	LookupMisses  int64            `json:"lookupMisses"`
 	// GatewayIdleCloses counts gateway sockets closed after heartbeat silence.
 	GatewayIdleCloses int64 `json:"gatewayIdleCloses,omitempty"`
 	// UDPReceiveBufferBytes is the smallest effective WebRTC UDP receive
@@ -199,6 +202,9 @@ type Task struct {
 	// OutputProgress is observed when an executing task is read and is never
 	// persisted. Older workers omit it; absence means unknown, not silent.
 	OutputProgress *OutputProgress `json:"outputProgress,omitempty"`
+	// LogError says why the worker could not keep this task's log. The program
+	// was not affected; output beyond the log file survives at most as a tail.
+	LogError string `json:"logError,omitempty"`
 	// Pruned marks a terminal task whose record, logs, result, and workspace
 	// were removed by retention. Its ID still cannot be resubmitted.
 	Pruned bool `json:"pruned,omitempty"`

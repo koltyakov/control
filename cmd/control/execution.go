@@ -6,9 +6,11 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/koltyakov/control/internal/client"
 	"github.com/koltyakov/control/internal/identity"
@@ -69,11 +71,107 @@ func checkTaskCLI(ctx context.Context, c client.Client, target string, spec mode
 	return nil
 }
 
+// execFailureStatus separates a failure of Control, a lost worker or a timeout
+// from the command's own exit status. SSH uses the same value.
+const execFailureStatus = 255
+
+// execFailure ends exec --raw and --follow when there is no exit status to report.
+type execFailure struct{ err error }
+
+func (e execFailure) Error() string { return e.err.Error() }
+func (e execFailure) Unwrap() error { return e.err }
+
+// maxExecStdin leaves room for JSON escaping within the 8 MiB message limit.
+const maxExecStdin = 1 << 20
+
+func readExecStdin(r io.Reader) (string, error) {
+	b, err := io.ReadAll(io.LimitReader(r, maxExecStdin+1))
+	if err != nil {
+		return "", fmt.Errorf("read stdin: %w", err)
+	}
+	if len(b) > maxExecStdin {
+		return "", errors.New("--stdin accepts at most 1 MiB; upload a file instead")
+	}
+	if !utf8.Valid(b) {
+		return "", errors.New("--stdin accepts UTF-8 text only; upload a file instead")
+	}
+	return string(b), nil
+}
+
+// execOutput runs a submitted command like a local one: its output goes to
+// stdout and stderr and its exit status becomes the returned error.
+func execOutput(ctx context.Context, c client.Client, target string, spec model.TaskSpec, follow bool, stdout, stderr io.Writer) error {
+	if spec.ID == "" {
+		spec.ID = identity.NewID()
+	}
+	if !model.TaskIDPattern.MatchString(spec.ID) {
+		return execFailure{fmt.Errorf("invalid task ID %q: use 1-128 letters, digits, '_' or '-'; nothing was submitted", spec.ID)}
+	}
+	_, _ = fmt.Fprintln(stderr, "task", spec.ID)
+	prepare, stopPrepare := context.WithCancel(ctx)
+	defer stopPrepare()
+	go c.PrepareTaskWait(prepare, target)
+	var task model.Task
+	_, err := c.StartTask(ctx, target, spec, &task)
+	if err != nil {
+		return execFailure{err}
+	}
+	var omitted int64
+	if follow {
+		task, omitted, err = c.FollowSubmitted(ctx, target, task, stdout)
+	} else if !task.Terminal() {
+		task, err = c.WaitSubmitted(ctx, target, task)
+	}
+	if err != nil {
+		return execFailure{fmt.Errorf("wait for task %s; it may still be running, so query this ID before proceeding: %w", spec.ID, err)}
+	}
+	raw, err := c.TaskResult(ctx, task)
+	if err != nil {
+		return execFailure{fmt.Errorf("read the result of task %s: %w", task.ID, err)}
+	}
+	var result struct {
+		ExitCode  *int   `json:"exitCode"`
+		Stdout    string `json:"stdout"`
+		Stderr    string `json:"stderr"`
+		Truncated bool   `json:"truncated"`
+	}
+	if len(raw) != 0 {
+		if err := json.Unmarshal(raw, &result); err != nil {
+			return execFailure{fmt.Errorf("read the result of task %s: %w", task.ID, err)}
+		}
+	}
+	if !follow {
+		if _, err := io.WriteString(stdout, result.Stdout); err != nil {
+			return execFailure{err}
+		}
+		_, _ = io.WriteString(stderr, result.Stderr)
+	}
+	switch {
+	case omitted > 0:
+		_, _ = fmt.Fprintf(stderr, "control: %d more bytes of output were not shown; read the end with: control task logs %s %s --tail\n", omitted, target, task.ID)
+	case !follow && result.Truncated:
+		_, _ = fmt.Fprintf(stderr, "control: the middle of the output was omitted; read more with: control task logs %s %s --follow\n", target, task.ID)
+	}
+	if follow && task.LogError != "" {
+		_, _ = fmt.Fprintln(stderr, "control: the worker could not keep the whole log:", task.LogError)
+	}
+	switch {
+	case task.State == "succeeded":
+		return nil
+	case task.State == "failed" && result.ExitCode != nil && *result.ExitCode > 0:
+		return shellExitStatus(*result.ExitCode)
+	}
+	return execFailure{fmt.Errorf("task %s %s: %s", task.ID, task.State, task.Error)}
+}
+
 func execCLI(ctx context.Context, c client.Client, args []string) error {
 	if len(args) < 2 {
-		return errors.New("usage: control exec NODE [--detach] [--id ID] [--timeout DURATION] [--] COMMAND [ARG...]")
+		return errors.New("usage: control exec NODE [--detach | --raw | --follow] [--stdin] [--id ID] [--timeout DURATION] [--] COMMAND [ARG...]")
 	}
 	f := flag.NewFlagSet("exec", flag.ContinueOnError)
+	raw := f.Bool("raw", false, "print only the command's stdout and stderr when it ends, and exit with its status")
+	follow := f.Bool("follow", false, "print the command's combined output on stdout while it runs, and exit with its status")
+	stdin := f.Bool("stdin", false, "read up to 1 MiB of UTF-8 text from stdin and pass it to the command")
 	detach := f.Bool("detach", false, "return after durable acceptance instead of waiting")
 	id := f.String("id", "", "stable task ID for submission recovery")
 	timeout := f.Duration("timeout", time.Hour, "task timeout including queue/input time, up to 24h")
@@ -83,8 +181,22 @@ func execCLI(ctx context.Context, c client.Client, args []string) error {
 	if f.NArg() == 0 || *timeout < time.Second || *timeout > 24*time.Hour {
 		return errors.New("provide a command and a timeout between 1s and 24h")
 	}
+	if *raw && *follow || *detach && (*raw || *follow) {
+		return errors.New("--detach, --raw and --follow exclude each other")
+	}
 	command := f.Args()
-	spec := model.TaskSpec{ID: *id, Capability: "exec.run", TimeoutSeconds: int(*timeout / time.Second), Args: model.JSON(map[string]any{"command": command[0], "args": command[1:]})}
+	params := map[string]any{"command": command[0], "args": command[1:]}
+	if *stdin {
+		text, err := readExecStdin(os.Stdin)
+		if err != nil {
+			return err
+		}
+		params["stdin"] = text
+	}
+	spec := model.TaskSpec{ID: *id, Capability: "exec.run", TimeoutSeconds: int(*timeout / time.Second), Args: model.JSON(params)}
+	if *raw || *follow {
+		return execOutput(ctx, c, args[0], spec, *follow, os.Stdout, os.Stderr)
+	}
 	return submit(ctx, c, args[0], spec, !*detach, false)
 }
 

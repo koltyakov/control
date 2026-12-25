@@ -1,6 +1,8 @@
 package transport
 
 import (
+	"maps"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -66,6 +68,9 @@ type transportStats struct {
 	lookupMisses          atomic.Int64
 	gatewayIdleCloses     atomic.Int64
 	lastOverflowLog       atomic.Int64
+	closesMu              sync.Mutex
+	closes                map[string]int64 // Sessions closed under active streams, by cause.
+	lastCloseLog          time.Time
 	udpBuffers            udpBufferStats
 }
 
@@ -83,6 +88,9 @@ func (p *Peer) Stats() model.TransportStats {
 		GatewayIdleCloses:      p.stats.gatewayIdleCloses.Load(),
 		UDPReceiveBufferBytes:  p.stats.udpBuffers.value(),
 	}
+	p.stats.closesMu.Lock()
+	stats.SessionCloses = maps.Clone(p.stats.closes)
+	p.stats.closesMu.Unlock()
 	if p.attempts != nil {
 		stats.DirectAttempts = p.attempts.attempts.Load()
 		stats.DirectFailures = p.attempts.failures.Load()

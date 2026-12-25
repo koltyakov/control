@@ -1,6 +1,31 @@
 package model
 
-import "time"
+import (
+	"encoding/json"
+	"time"
+)
+
+const TaskFiltersProtocol = "task-filters-v1"
+
+// TaskStates lists every state a task can have, in lifecycle order.
+var TaskStates = []string{"queued", "running", "succeeded", "failed", "cancelled", "interrupted"}
+
+// TaskFiltersDescription is advertised by node.describe. Clients refuse to send
+// these tasks.page filters to a node without it, because older nodes ignore the
+// unknown fields and would list every task as if it matched.
+func TaskFiltersDescription() map[string]any {
+	return map[string]any{"protocol": TaskFiltersProtocol, "methods": []string{"tasks.page"}, "filters": []string{"states", "updatedSince"}, "states": TaskStates}
+}
+
+// TaskFiltersAdvertised reports whether a node.describe result supports them.
+func TaskFiltersAdvertised(description json.RawMessage) bool {
+	var d struct {
+		TaskFilters struct {
+			Protocol string `json:"protocol"`
+		} `json:"taskFilters"`
+	}
+	return json.Unmarshal(description, &d) == nil && d.TaskFilters.Protocol == TaskFiltersProtocol
+}
 
 // TaskSummary deliberately excludes arguments, results and artifact manifests.
 type TaskSummary struct {

@@ -236,6 +236,7 @@ func TestNetworkSwitchReconnectsAndDoesNotReplayStreams(t *testing.T) {
 					}
 				})
 				p.api, p.trickleAPI = loopbackWebRTCAPI(p.cfg.DirectTimeout, false), loopbackWebRTCAPI(p.cfg.DirectTimeout, true)
+				p.relayDelay = time.Minute // Tests of direct sessions must not start on the relay.
 				p.networkSnapshot = func() (string, error) { return "unchanged", nil }
 				if err := p.Start(ctx); err != nil {
 					t.Fatal(err)
@@ -390,7 +391,7 @@ func TestDisconnectedCarrierIsHiddenAndRecoveryCancelsRetirement(t *testing.T) {
 	}
 	p.mu.Unlock()
 	p.carrierStateChanged(c, webrtc.PeerConnectionStateConnected)
-	p.closeCarrierIfDisconnected(c, stale)
+	p.closeCarrierIfDisconnected(c, stale, closeICELost)
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if c.closed || c.disconnected || p.carriers[c.remote] != c {

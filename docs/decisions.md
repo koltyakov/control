@@ -1979,3 +1979,49 @@ The node reports a rejected deadline as an error instead of ignoring it, and cle
 A running task looked the same whether it was working or had been stuck for hours. `tasks.get` now reports the bytes written and the seconds of silence while the provider runs. Measuring silence on the worker avoids comparing clocks. The observation is not persisted and does not change `updated`, so it adds no writes.
 
 Control does not stop silent tasks. Valid work can be quiet for minutes, and a wrapper that redirects its children's output is always quiet. Only the submitter knows what silence means, so it keeps that policy and uses `timeoutSeconds` as the outer limit.
+
+## D225: Receiver limits for relay sessions
+
+The gateway queues at most 8 MiB for a slow receiver and closes the session that exceeds it. Yamux windows apply to one stream, so two concurrent downloads over a 20 Mbps link overflowed the queue and failed within two seconds. A larger queue only moves the limit, and pausing the sender's gateway connection would also stop its traffic to other peers.
+
+Let the receiver limit the sender. It announces the total bytes and packets the sender may have sent, and all relay sessions of one receiver share a budget below the gateway's bound. Totals rather than increments make a lost or repeated announcement harmless. Count packets as well, because many small records exhaust the packet bound first. The gateway forwards the new `window` packet kind and advertises it; older peers and gateways keep the previous behavior, including the close on overflow from [D101](#d101-bounded-gateway-admission-and-aggregate-packet-retention).
+
+The gateway cannot see or enforce these limits. They protect a receiver from its own fleet's senders. The gateway's bounds remain the protection against a peer that ignores them.
+
+## D226: Keep slow sessions open and name why a session ended
+
+Yamux closes a session when a frame waits ten seconds to be written. With 4 MiB queued ahead of it, that happened to every transfer below about 3.5 Mbps. Bulk and interactive lanes now allow 60 seconds. The control lane keeps its short limits because it carries little data and should notice a dead path quickly.
+
+A lost session reached stream readers as a normal end of stream, and the actual reason was written to a discarded log. Record the first cause as one of a few fixed words, return it with the stream error, count it, and share it with the other side where that side cannot know it. Report a lost session as an unexpected end, except when the other side closed or left, because it may have finished the stream first. Fixed words keep addresses and payloads out of diagnostics.
+
+## D227: Start the relay early on first contact
+
+A peer without a direct path made every first command wait for the five-second direct timeout. Start the relay after 750 ms on the control lane and use whichever session is ready first. Most direct setups finish before that, so they still use no relay. The direct attempt continues and takes new streams when it succeeds, as background probes already do under [D068](#d068-trickle-ice-deployment-stun-defaults-and-non-disruptive-direct-re-probes). Bulk and interactive lanes still wait, because moving a long transfer to the relay costs more than a short delay.
+
+An attempt that fails because the gateway connection was lost says nothing about the direct path, so it no longer starts the 30-second retry delay.
+
+## D228: A log failure does not fail the program
+
+An error writing the task log broke the program's output pipe, so a full disk could kill a healthy command. Keep the program running, retain the last 1 MiB in memory, and report `logError` on the task and in log reads. The result still holds stdout and stderr within its own bounds. The log is an observation of the work, not a condition for it.
+
+## D229: Reconnect task observers, never submissions
+
+`control exec` and `task wait` failed when the connection dropped, although the task continued. Waiting and following only read state, so they now reconnect for up to 60 seconds and continue at the last byte. A plain `task wait` does this only after the worker answered once, so a wrong name still fails at once. Submission keeps its rule: an uncertain one is never repeated.
+
+`--raw` and `--follow` reserve exit status 255 for failures of Control, as SSH does. The default output stays JSON because scripts parse it.
+
+## D230: A started removal ignores new task references
+
+Content marked for deletion could be imported again before its removal finished. The new task then referred to an artifact that the pending removal deleted, or whose record was already gone. This refines [D076](#d076-artifact-budgets-and-reference-protection): task references prevent a removal from starting, but once it has started, only active readers and grants delay it. An import of the same content finishes the removal first and then stores a new copy, or is refused while a reader or grant remains.
+
+## D231: Nodes cannot veto an update by platform
+
+Any account can enroll a machine on a platform the bundle lacks, and that blocked updates for every fleet. Publication now requires only the gateway's platform. Skipped nodes are reported to the superuser and in the console. Uncertain commits and protocol compatibility still hold the rollout, because continuing would cut off a node without a way to update it.
+
+## D232: A metrics token that grants nothing else
+
+Scraping required the superuser key, so a monitoring host could administer the gateway. `CONTROL_METRICS_TOKEN` reads only the metrics route. It is a separate environment value rather than a new account role, because it belongs to the deployment and has no fleet.
+
+## D233: Release only commits that passed CI
+
+Three releases in this repository were published from commits whose CI had failed, because the release workflow tested only Linux. Require a successful CI run for the tagged commit. Timing failures made CI fail often enough to be ignored, so repeat a few failed tests once and list them as flaky. Data races still fail, since a second run that happens to pass does not disprove one.

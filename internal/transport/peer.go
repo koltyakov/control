@@ -59,6 +59,7 @@ type link struct {
 	remote     string
 	mode       string
 	conn       *packetConn
+	flow       *relayFlow // Relay links only.
 	pc         *webrtc.PeerConnection
 	carrier    *rtcCarrier
 	answer     chan webrtc.SessionDescription
@@ -79,6 +80,8 @@ type Peer struct {
 	trickle          map[string]bool
 	iceServers       []webrtc.ICEServer
 	directRetry      map[string]time.Time
+	lateDirect       map[string]chan struct{} // See trackLateDirect.
+	relayDelay       time.Duration
 	lookups          map[string]lookupEntry
 	carriers         map[string]*rtcCarrier
 	api              *webrtc.API
@@ -151,6 +154,8 @@ type Peer struct {
 	consoleSlots      chan struct{}
 	consoleReads      atomic.Bool // The authenticated gateway advertised support.
 	eventHints        atomic.Bool // The authenticated gateway advertised support.
+	relayWindow       atomic.Bool // The authenticated gateway advertised support.
+	relayShares       relayShares
 	secretRequestMu   sync.Mutex
 	secretReplyMu     sync.Mutex
 	nodeHealth        bool
@@ -180,7 +185,7 @@ func New(cfg Config, handler func(string, net.Conn), options ...Options) *Peer {
 		cfg.DirectTimeout = 5 * time.Second
 	}
 	p := &Peer{
-		cfg: cfg, handler: handler, log: slog.Default(),
+		cfg: cfg, handler: handler, log: slog.Default(), relayDelay: relayHeadStart,
 		writes: make(chan *gatewayWrite, 64), priorityWrites: make(chan *gatewayWrite, 32),
 		reconnectWake: make(chan struct{}, 1), gatewayConnected: make(chan struct{}, 1), eventsConnected: make(chan struct{}, 1), machineStateWake: make(chan struct{}, 1),
 		lanSlots: make(chan struct{}, 4), lanInbound: map[string]time.Time{},
@@ -202,6 +207,11 @@ func New(cfg Config, handler func(string, net.Conn), options ...Options) *Peer {
 	}
 	p.telemetry = &netTelemetry{buffers: &p.stats.udpBuffers, sockets: newSocketRegistry()}
 	p.attempts = newAttemptLog()
+	for _, option := range options {
+		if option.RelayDelay != 0 {
+			p.relayDelay = option.RelayDelay
+		}
+	}
 	p.api = newWebRTCAPI(cfg.DirectTimeout, false, p.telemetry, options...)
 	p.trickleAPI = newWebRTCAPI(cfg.DirectTimeout, true, p.telemetry, options...)
 	return p

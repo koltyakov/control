@@ -76,7 +76,7 @@ sudo systemctl status control-gateway
 curl -fsS http://127.0.0.1:7330/healthz
 ```
 
-The last command should print `ok`. The installed CLI is the stable supervisor; managed updates run verified versioned binaries from the service's state directory. That directory must allow execution. Logs are available through `sudo journalctl -u control-gateway -f`.
+The last command should print `ok`. `/healthz` reports only that the process is serving. For monitoring, `/readyz` returns 200 when the database answers and 503 otherwise. It only reads, so it does not detect a full disk; alert on `control_gateway_database_commit_failures_total` for that. The installed CLI is the stable supervisor; managed updates run verified versioned binaries from the service's state directory. That directory must allow execution. Logs are available through `sudo journalctl -u control-gateway -f`.
 
 ## 5. Enable public HTTPS
 
@@ -101,7 +101,7 @@ sudo systemctl reload caddy
 curl -fsS https://control.example.com/healthz
 ```
 
-Caddy obtains and renews the certificate and forwards WebSocket upgrades. DNS and ports 80/443 must be reachable for certificate issuance. If using another reverse proxy, enable long-lived WebSocket connections and stream binary upload/download bodies without whole-file buffering. Permit request bodies up to 128 MiB. Alternatively, Control accepts `--tls-cert` and `--tls-key`, but certificate issuance/renewal then belongs to your deployment.
+Caddy obtains and renews the certificate and forwards WebSocket upgrades. DNS and ports 80/443 must be reachable for certificate issuance. If using another reverse proxy, enable long-lived WebSocket connections and stream binary upload/download bodies without whole-file buffering. Permit request bodies up to 128 MiB. The gateway closes a request whose body, other than a binary upload, takes longer than 15 seconds to arrive. Alternatively, Control accepts `--tls-cert` and `--tls-key`, but certificate issuance/renewal then belongs to your deployment.
 
 ## 6. Provision the first fleet
 
@@ -124,15 +124,15 @@ Keep `CONTROL_PUBLIC_URL` set to the exact HTTPS origin and preserve the Host he
 
 ## Metrics
 
-Superuser `GET /v1/admin/metrics` returns gateway-wide diagnostics as JSON by default. Add `?format=prometheus`, or send an `Accept` header that prefers `text/plain` or `application/openmetrics-text`, to receive the classic Prometheus text format (`text/plain; version=0.0.4`). Prometheus and compatible scrapers accept this format even when they prefer OpenMetrics. There is no unauthenticated metrics endpoint or separate listener. Use the gateway's public HTTPS URL. Other credentials receive HTTP 403.
+`GET /v1/admin/metrics` returns gateway-wide diagnostics as JSON by default. Add `?format=prometheus`, or send an `Accept` header that prefers `text/plain` or `application/openmetrics-text`, to receive the classic Prometheus text format (`text/plain; version=0.0.4`). Prometheus and compatible scrapers accept this format even when they prefer OpenMetrics. There is no unauthenticated metrics endpoint or separate listener. Use the gateway's public HTTPS URL. Other credentials receive HTTP 403.
 
-Only the superuser key can read the route. A scrape host that holds it can also administer the gateway, so keep the key in a file readable only by the scraper's service account:
+The superuser key or the optional metrics token can read the route. The token grants nothing else, so use it for scrapers. Generate one with `openssl rand -hex 32`, set it as `CONTROL_METRICS_TOKEN` in the gateway's environment file, and restart the gateway. It must have at least 32 characters and differ from the gateway's other credentials. Store a copy that only the scraper's service account can read:
 
 ```sh
-sudo install -m 0400 -o prometheus -g prometheus /dev/stdin /etc/prometheus/control-superuser-key
+sudo install -m 0400 -o prometheus -g prometheus /dev/stdin /etc/prometheus/control-metrics-token
 ```
 
-Paste the key, press Enter, then Ctrl-D. Then add a scrape job:
+Paste the token, press Enter, then Ctrl-D. Then add a scrape job:
 
 ```yaml
 scrape_configs:
@@ -143,7 +143,7 @@ scrape_configs:
       format: [prometheus]
     authorization:
       type: Bearer
-      credentials_file: /etc/prometheus/control-superuser-key
+      credentials_file: /etc/prometheus/control-metrics-token
     static_configs:
       - targets: ['control.example.com']
 ```
@@ -164,6 +164,7 @@ The format exports only aggregates for the whole gateway, the same data as the J
 | `control_gateway_auth_failures_total` | counter | Requests and connections with no valid credential |
 | `control_gateway_admission_rejects_total`, `control_gateway_new_identity_rejects_total`, `control_gateway_packet_queue_rejects_total` | counter | Admission, new-identity rate, and packet budget refusals |
 | `control_gateway_packet_write_failures_total` | counter | Failed queued packet writes |
+| `control_gateway_database_commit_failures_total` | counter | Changes the database failed to save |
 | `control_gateway_handshake_duration_seconds_sum`, `_count` | summary | Handshake time and attempts, including failures |
 | `control_gateway_relay_packets_total`, `control_gateway_relay_bytes_total` | counter | Relay data packets and payload bytes forwarded |
 | `control_gateway_relay_overflows_total`, `control_gateway_relay_dropped_packets_total` | counter | Relay sessions closed for a full destination queue, and dropped signaling packets |

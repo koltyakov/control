@@ -59,7 +59,7 @@ The gateway checks the latest stable, published GitHub release on startup and ev
 
 The builder also injects a UTC `buildTime`. All binaries in a bundle share the manifest's `createdAt` timestamp. `control version --json` and update status expose `buildTime` and `releaseRepo`. Extended build metadata stays out of signed machine registration. A direct `go build` reports `dev`, retains the source repository default, and has no injected build timestamp. MCP client and server identification use the same embedded software version.
 
-Configure nodes with a common key for their owning user or a redeemed installation credential. Host setup retains the user's fleet-management credential separately. The node command removes `CONTROL_USER_KEY`, `CONTROL_SUPERUSER_KEY`, and `CONTROL_RELEASE_TOKEN` from its environment before launching its service and providers.
+Configure nodes with a common key for their owning user or a redeemed installation credential. Host setup retains the user's fleet-management credential separately. The node command removes `CONTROL_USER_KEY`, `CONTROL_SUPERUSER_KEY`, `CONTROL_RELEASE_TOKEN`, and `CONTROL_METRICS_TOKEN` from its environment before launching its service and providers.
 
 Managed updates require compatible Control versions on both the gateway and nodes. When upgrading from the pre-isolation release, pause automatic polling and upgrade the gateway first, to v0.14.0, so its SQLite migration and fleet-aware authentication are available before new nodes connect. Later releases cannot import that state. An older running gateway still uses its previous rollout order until that coordinator is upgraded. The first upgrade to independent coordination therefore follows the old contract. Without `CONTROL_SUPERUSER_KEY`, user provisioning and executable update administration are disabled; existing user-account fleet management remains available.
 
@@ -92,7 +92,7 @@ For a Linux-only pool, build just its required platforms:
 make update PLATFORMS=linux/amd64,linux/arm64
 ```
 
-The bundle must include the gateway platform and every registered node's platform, including offline nodes. Versions follow `git describe --tags --always --dirty`: an exact tag such as `v0.2.0`, a post-tag version such as `v0.2.0-3-gabc1234`, or a short commit hash before the first tag. Tracked local changes append `-dirty`; unavailable Git metadata falls back to `dev`. This applies to Make targets and direct `go run ./cmd/control-bundle` builds. Set `VERSION=dev-my-change` or pass `--version` to name one explicitly. Build timestamps remain separate metadata, so rebuilding the same checkout keeps its version label while producing new build metadata and checksums.
+The bundle must include the gateway platform. Registered nodes whose platform it lacks, or that do not report one, keep their current software and show `unsupported-platform`; they do not block publication, completion or cleanup. Versions follow `git describe --tags --always --dirty`: an exact tag such as `v0.2.0`, a post-tag version such as `v0.2.0-3-gabc1234`, or a short commit hash before the first tag. Tracked local changes append `-dirty`; unavailable Git metadata falls back to `dev`. This applies to Make targets and direct `go run ./cmd/control-bundle` builds. Set `VERSION=dev-my-change` or pass `--version` to name one explicitly. Build timestamps remain separate metadata, so rebuilding the same checkout keeps its version label while producing new build metadata and checksums.
 
 Publishing the currently selected version returns the existing deployment without starting another rollout or changing its pinned assets, timestamps, phase, or participants. Single-process nodes and the gateway also skip binary staging and restart when their running version matches the selected version, regardless of checksum differences. A reported supervised runtime still requires migration. Older nodes still receive the selected bundle. To deploy changed code under a reused `-dirty` or `dev` label, select a new version explicitly. Build and upload steps can still run for an unchanged version; installation and restart are skipped.
 
@@ -122,13 +122,13 @@ git tag v0.2.0
 git push origin v0.2.0
 ```
 
-The release workflow verifies and builds the same commit using the GitHub event SHA, with the tag as the version. Its verification job checks dependencies, runs vet and race tests, and exercises both Compose transport modes before publication. Only `v*.*.*` pushes publish, excluding tags ending in `-rehearsal`. Manual dispatch is reserved for [non-publishing macOS signing rehearsals](macos-signing.md):
+The release workflow verifies and builds the same commit using the GitHub event SHA, with the tag as the version. Its verification job checks dependencies, runs vet and race tests, and exercises both Compose transport modes before publication. A second job requires a successful [CI run](testing.md#ci-and-platform-coverage) for the tagged commit, because only CI tests macOS and Windows. Push the commit to `main` first; the job waits up to an hour for CI to finish. If CI failed or was cancelled, rerun it, then rerun the release workflow. Only `v*.*.*` pushes publish, excluding tags ending in `-rehearsal`. Manual dispatch is reserved for [non-publishing macOS signing rehearsals](macos-signing.md):
 
 ```sh
 gh workflow run release.yml --ref v0.2.0-rehearsal
 ```
 
-Dispatch requires a version tag. Rehearsals skip Compose deployments, artifact uploads and release publication. Tags such as `v0.2.0-rc.1` publish as GitHub prereleases. Release runs for the same tag are serialized. To check an unsigned development bundle locally:
+Dispatch requires a version tag. Rehearsals skip the CI requirement, Compose deployments, artifact uploads and release publication. Tags such as `v0.2.0-rc.1` publish as GitHub prereleases. Release runs for the same tag are serialized. To check an unsigned development bundle locally:
 
 ```sh
 make release-local VERSION=v0.2.0
@@ -283,7 +283,7 @@ A disconnected installation participant gets two minutes to reconnect. After tha
 
 Nodes query authenticated `GET /v1/updates` at startup for the selected ID, manifest, and optional `releaseRepo`, verify and stage their platform binary, and report readiness. This endpoint exposes no fleet identities or rollout participants. The gateway still owns idle reservations and commit, so startup checks cannot interrupt accepted work or independently authorize a restart. A failed startup query leaves catch-up to offers over the authenticated connection; older gateways returning HTTP 404 retain that offer-based flow. A reservation survives a node restart, keeping new admissions closed until the gateway resumes that node.
 
-Administrative update status includes `nodeProgress`, `nodeAdmission` and `gatewayUpdate`. Node reasons include `waiting-idle`, `waiting-gateway`, `waiting-proxy`, `reserved`, `restarting`, `applied`, `offline-pending`, and `awaiting-status`; staging/download errors remain explicit. A connected node with a fresh report for the selected deployment shows `paused` or `open` in `nodeAdmission`. A parked child can still show `waiting-proxy`, but its admission becomes `unknown` on disconnect.
+Administrative update status includes `nodeProgress`, `nodeAdmission` and `gatewayUpdate`. Node reasons include `waiting-idle`, `waiting-gateway`, `waiting-proxy`, `reserved`, `restarting`, `applied`, `offline-pending`, `unsupported-platform`, and `awaiting-status`; staging/download errors remain explicit. A connected node that cannot speak a new gateway protocol still holds the gateway at `waiting-compatibility`, even if the bundle has no build for it. Disable that machine to continue. A connected node with a fresh report for the selected deployment shows `paused` or `open` in `nodeAdmission`. A parked child can still show `waiting-proxy`, but its admission becomes `unknown` on disconnect.
 
 `deployment.gatewayState` independently reports gateway progress, including `waiting-nodes`, `waiting-downloads`, `draining`, `waiting-relays`, `switching`, and `applied`. `gatewayUpdate.relayCarriers` and `activeRequests` identify current transport/request blockers without operation arguments. These global fields remain superuser-only. Fleet snapshots expose only each visible machine's own `updateState`, which the console shows beneath Updating.
 

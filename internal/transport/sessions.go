@@ -91,6 +91,7 @@ func (p *Peer) registerSession(s *peerSession) error {
 func (p *Peer) serve(s *peerSession) {
 	defer func() {
 		_ = s.mux.Close()
+		p.sessionEnded(s)
 		p.mu.Lock()
 		delete(p.allSessions, s.id)
 		key := sessionKey{s.remote, s.lane}
@@ -355,15 +356,25 @@ func (p *Peer) establish(ctx context.Context, target string, key sessionKey, d *
 		s = cached
 		return
 	}
+	if key.lane != ControlLane && d.refresh == nil {
+		// Long transfers and tunnels stay on the path they start with, so they
+		// wait for a direct attempt that a control session did not wait for.
+		p.awaitLateDirect(ctx, node.ID)
+	}
 	// Do not hold a TLS/ICE slot while waiting for another lane's setup. A
 	// full batch of bulk callers must still let their control carriers start.
 	select {
 	case p.dialSetups <- struct{}{}:
-		defer func() { <-p.dialSetups }()
 	case <-ctx.Done():
 		err = ctx.Err()
 		return
 	}
+	setupHeld := true
+	defer func() {
+		if setupHeld {
+			<-p.dialSetups
+		}
+	}()
 	p.mu.Lock()
 	tryDirect := !p.cfg.RelayOnly && (d.refresh != nil || p.directAvailableLocked(node.ID, time.Now()))
 	if tryDirect {
@@ -374,6 +385,7 @@ func (p *Peer) establish(ctx context.Context, target string, key sessionKey, d *
 	if !tryDirect && !p.cfg.RelayOnly {
 		p.attempts.skip(node.ID, node.Name)
 	}
+	install := sessionInstall{key: actualKey, name: node.Name, target: target, networkGeneration: networkGeneration, directoryGeneration: directoryGeneration, refresh: d.refresh}
 	var attempt *directAttempt
 	if tryDirect {
 		trigger := triggerInitial
@@ -381,31 +393,29 @@ func (p *Peer) establish(ctx context.Context, target string, key sessionKey, d *
 			trigger = triggerRefresh
 		}
 		attempt = p.attempts.begin(node.ID, node.Name, roleOfferer, trigger, key.lane, stunConfigured)
-		started := time.Now()
-		directCtx, cancel := context.WithTimeout(ctx, p.cfg.DirectTimeout)
-		// dial records its own failures, with a snapshot taken before the
-		// link closes.
-		s, err = p.dial(directCtx, node.ID, "webrtc", key.lane, attempt)
-		cancel()
+		if d.refresh == nil && key.lane == ControlLane {
+			var late chan directResult
+			if s, late, err = p.dialWithHeadStart(ctx, node.ID, node.Name, attempt); late != nil {
+				// The relay is ready first. The direct attempt keeps its setup
+				// slot, and replaces the relay session once that is installed.
+				replace, lateAttempt, finished := install, attempt, p.trackLateDirect(node.ID)
+				replace.refresh, attempt, setupHeld = s, nil, false
+				defer func() {
+					finish := func() { finished(); <-p.dialSetups }
+					if !p.worker(func() { defer finish(); p.finishLateDirect(<-late, replace, lateAttempt) }) {
+						finish()
+					}
+				}()
+			}
+		} else {
+			directCtx, cancel := context.WithTimeout(ctx, p.cfg.DirectTimeout)
+			s, err = p.dialDirect(directCtx, node.ID, node.Name, key.lane, attempt)
+			cancel()
+		}
 		if err != nil {
-			attempt = nil
-			p.stats.relayFallbacks.Add(1)
-			p.log.Debug("WebRTC setup failed; retaining relay fallback", "peer", node.Name, "lane", key.lane, "elapsed", time.Since(started), "error", err)
+			attempt = nil // dial recorded its own failure.
 		}
 	}
-	defer func() {
-		// A direct session that was discarded after setup did not establish.
-		if attempt == nil || attempt.finished.Load() || err == nil {
-			return
-		}
-		p.mu.Lock()
-		changed := networkGeneration != p.networkGeneration
-		p.mu.Unlock()
-		if changed {
-			attempt.fail(failureNetwork)
-		}
-		p.finishAttempt(attempt, nil, nil, err)
-	}()
 	if d.refresh != nil && (s == nil || err != nil) {
 		// A failed probe does not tear down or recreate the working relay.
 		p.mu.Lock()
@@ -428,14 +438,181 @@ func (p *Peer) establish(ctx context.Context, target string, key sessionKey, d *
 	if err != nil {
 		return
 	}
+	if err = p.install(ctx, s, install, attempt); err != nil {
+		s = nil
+	}
+}
+
+// dialDirect makes one direct attempt. dial records its failure, with a
+// snapshot taken before the link closes.
+func (p *Peer) dialDirect(ctx context.Context, remote, name string, lane Lane, attempt *directAttempt) (*peerSession, error) {
+	started, gatewaySession := time.Now(), p.gatewaySession.Load()
+	s, err := p.dial(ctx, remote, "webrtc", lane, attempt)
+	if err != nil {
+		p.stats.relayFallbacks.Add(1)
+		p.log.Debug("WebRTC setup failed; retaining relay fallback", "peer", name, "lane", lane, "elapsed", time.Since(started), "error", err)
+		if p.gatewayWS.Load() == nil || p.gatewaySession.Load() != gatewaySession {
+			// Signaling was lost, which says nothing about the direct path. Do
+			// not keep the peers on the relay for directRetryInterval.
+			p.mu.Lock()
+			delete(p.directRetry, remote)
+			p.mu.Unlock()
+		}
+	}
+	return s, err
+}
+
+type directResult struct {
+	session *peerSession
+	err     error
+}
+
+// relayHeadStart is how long a direct attempt runs alone. Most direct setups
+// finish within it. When UDP is blocked, none does, and waiting for the whole
+// DirectTimeout delayed the first response of every new client by 5 seconds.
+const relayHeadStart = 750 * time.Millisecond
+
+// dialWithHeadStart returns the direct session, or an error after which the
+// caller falls back to the relay. If the relay is ready while the direct attempt
+// is still running, it returns the relay session and the attempt's result later.
+func (p *Peer) dialWithHeadStart(ctx context.Context, remote, name string, attempt *directAttempt) (*peerSession, chan directResult, error) {
+	// The attempt outlives this setup if the relay is faster.
+	directCtx, cancel := context.WithTimeout(p.ctx, p.cfg.DirectTimeout)
+	results := make(chan directResult, 1)
+	if !p.worker(func() {
+		defer cancel()
+		s, err := p.dialDirect(directCtx, remote, name, ControlLane, attempt)
+		results <- directResult{s, err}
+	}) {
+		cancel()
+		err := errors.New("peer stopped during setup")
+		p.finishAttempt(attempt, nil, nil, err)
+		return nil, nil, err
+	}
+	timer := time.NewTimer(p.relayDelay)
+	defer timer.Stop()
+	abandon := func() (*peerSession, chan directResult, error) {
+		cancel()
+		r := <-results
+		if r.err == nil {
+			_ = r.session.mux.Close()
+			p.finishAttempt(attempt, nil, nil, ctx.Err())
+		}
+		return nil, nil, ctx.Err()
+	}
+	select {
+	case r := <-results:
+		return r.session, nil, r.err
+	case <-ctx.Done():
+		return abandon()
+	case <-timer.C:
+	}
+	relay, relayErr := p.dial(ctx, remote, "relay", ControlLane)
+	if relayErr == nil {
+		select {
+		case r := <-results:
+			if r.err != nil {
+				return relay, nil, nil
+			}
+			_ = relay.mux.Close()
+			return r.session, nil, nil
+		default:
+			return relay, results, nil
+		}
+	}
+	// Without a relay, only the direct attempt can still succeed.
+	select {
+	case r := <-results:
+		return r.session, nil, r.err
+	case <-ctx.Done():
+		return abandon()
+	}
+}
+
+// trackLateDirect lets other lanes wait for a direct attempt that is still
+// running after its control session started on the relay.
+func (p *Peer) trackLateDirect(remote string) (finished func()) {
+	done := make(chan struct{})
 	p.mu.Lock()
-	changed := networkGeneration != p.networkGeneration
+	defer p.mu.Unlock()
+	if p.lateDirect == nil {
+		p.lateDirect = map[string]chan struct{}{}
+	}
+	p.lateDirect[remote] = done
+	return func() {
+		p.mu.Lock()
+		if p.lateDirect[remote] == done {
+			delete(p.lateDirect, remote)
+		}
+		p.mu.Unlock()
+		close(done)
+	}
+}
+
+func (p *Peer) awaitLateDirect(ctx context.Context, remote string) {
+	p.mu.Lock()
+	done := p.lateDirect[remote]
+	p.mu.Unlock()
+	if done == nil {
+		return
+	}
+	select {
+	case <-done:
+	case <-ctx.Done():
+	}
+}
+
+// finishLateDirect moves new control streams to a direct session that was set
+// up after the relay. Streams on the relay stay there.
+func (p *Peer) finishLateDirect(r directResult, install sessionInstall, attempt *directAttempt) {
+	if r.err != nil {
+		return
+	}
+	p.mu.Lock()
+	current := p.sessions[install.key]
+	superseded := current != nil && current != install.refresh && !current.draining && current.usableLocked()
+	p.mu.Unlock()
+	if superseded {
+		_ = r.session.mux.Close()
+		p.finishAttempt(attempt, nil, nil, errors.New("another session was established first"))
+		return
+	}
+	_ = p.install(p.ctx, r.session, install, attempt)
+}
+
+// sessionInstall says where a new session goes. A session that replaces refresh
+// takes over new streams only.
+type sessionInstall struct {
+	key                                    sessionKey
+	name, target                           string
+	networkGeneration, directoryGeneration uint64
+	refresh                                *peerSession
+}
+
+// install registers and serves a session, or closes it.
+func (p *Peer) install(ctx context.Context, s *peerSession, to sessionInstall, attempt *directAttempt) (err error) {
+	defer func() {
+		if err == nil {
+			return
+		}
+		_ = s.mux.Close()
+		// A direct session that was discarded after setup did not establish.
+		if s.mode != "webrtc" || attempt == nil || attempt.finished.Load() {
+			return
+		}
+		p.mu.Lock()
+		changed := to.networkGeneration != p.networkGeneration
+		p.mu.Unlock()
+		if changed {
+			attempt.fail(failureNetwork)
+		}
+		p.finishAttempt(attempt, nil, nil, err)
+	}()
+	p.mu.Lock()
+	changed := to.networkGeneration != p.networkGeneration
 	p.mu.Unlock()
 	if changed || ctx.Err() != nil {
-		_ = s.mux.Close()
-		s = nil
-		err = transientSetup("peer setup interrupted by cancellation or network change")
-		return
+		return transientSetup("peer setup interrupted by cancellation or network change")
 	}
 	if s.mode == "relay" {
 		p.stats.relaySessions.Add(1)
@@ -443,49 +620,43 @@ func (p *Peer) establish(ctx context.Context, target string, key sessionKey, d *
 		p.stats.directSessions.Add(1)
 	}
 	if err = p.registerSession(s); err != nil {
-		_ = s.mux.Close()
-		s = nil
-		return
+		return err
 	}
 	p.mu.Lock()
 	if s.link != nil && s.link.generation != p.networkGeneration {
+		delete(p.allSessions, s.id)
 		p.mu.Unlock()
-		_ = s.mux.Close()
-		s = nil
-		err = transientSetup("network changed during peer setup")
-		return
+		return transientSetup("network changed during peer setup")
 	}
-	p.sessions[actualKey] = s
-	var replaced *peerSession
-	if d.refresh != nil {
-		replaced = d.refresh
+	p.sessions[to.key] = s
+	replaced := to.refresh
+	if replaced != nil {
 		replaced.draining = true
 	}
 	if s.mode == "webrtc" {
-		delete(p.directRetry, node.ID)
+		delete(p.directRetry, s.remote)
 	}
-	if directoryGeneration == p.directoryGeneration {
-		p.resolved[target], p.resolved[node.Name] = node.ID, node.ID
+	if to.directoryGeneration == p.directoryGeneration {
+		p.resolved[to.target], p.resolved[to.name] = s.remote, s.remote
 	}
 	p.mu.Unlock()
 	route := s.route()
-	p.log.Debug("peer session established", "peer", node.Name, "lane", key.lane, "transport", s.mode, "route", route.Kind, "localCandidate", route.LocalCandidate, "remoteCandidate", route.RemoteCandidate)
+	p.log.Debug("peer session established", "peer", to.name, "lane", to.key.lane, "transport", s.mode, "route", route.Kind, "localCandidate", route.LocalCandidate, "remoteCandidate", route.RemoteCandidate)
 	if attempt != nil && s.mode == "webrtc" {
 		attempt.mark("established")
 		// The snapshot waits for the ICE agent; never delay the new session.
-		established, link := attempt, s.link
-		if !p.worker(func() { p.finishAttempt(established, link, route, nil) }) {
-			p.finishAttempt(established, nil, route, nil)
+		link := s.link
+		if !p.worker(func() { p.finishAttempt(attempt, link, route, nil) }) {
+			p.finishAttempt(attempt, nil, route, nil)
 		}
 	}
 	if replaced != nil {
 		p.worker(func() { p.drainSession(replaced) })
 	}
 	if !p.worker(func() { p.serve(s) }) {
-		_ = s.mux.Close()
-		err = errors.New("peer stopped during setup")
-		s = nil
+		return errors.New("peer stopped during setup")
 	}
+	return nil
 }
 
 func (p *Peer) openStream(ctx context.Context, s *peerSession) (net.Conn, error) {

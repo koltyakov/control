@@ -144,7 +144,7 @@ func (p *Peer) receive(msg *protocol.Packet) {
 		}
 		p.mu.Unlock()
 		for _, c := range connections {
-			go func() { _ = c.Close() }()
+			go c.fail(closePeerOffline)
 		}
 		return
 	}
@@ -215,8 +215,12 @@ func (p *Peer) receive(msg *protocol.Packet) {
 			default:
 			}
 		}
+	case relayWindowKind:
+		if l.flow != nil {
+			l.flow.allow(msg.Data)
+		}
 	case "close":
-		go func() { _ = l.conn.Close() }()
+		go l.conn.fail(remoteCloseCause(msg.Data))
 	}
 }
 
@@ -268,6 +272,8 @@ func (p *Peer) receiveData(l *link, msg *protocol.Packet) {
 	if l.mode == "relay" && !l.conn.pushOwned(msg.Data) {
 		if len(msg.Data) > 0 && len(msg.Data) <= largePacketSize {
 			p.overflow(l)
+			go l.conn.fail(closeReceiveQueueFull)
+			return
 		}
 		go func() { _ = l.conn.Close() }()
 	}

@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/koltyakov/control/internal/model"
 	_ "modernc.org/sqlite"
@@ -189,15 +191,8 @@ type change struct {
 // acknowledges it. Its cost is proportional to the change, not to the gateway's
 // accumulated state. Caller holds g.mu.
 func (g *Gateway) commit(c change) error {
-	tx, err := g.db.Begin()
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-	if err = g.writeChange(tx, c); err != nil {
-		return err
-	}
-	if err = tx.Commit(); err != nil {
+	if err := g.commitChange(c); err != nil {
+		g.commitFailed(err)
 		return err
 	}
 	for id, seen := range c.keyUses {
@@ -209,6 +204,31 @@ func (g *Gateway) commit(c change) error {
 	g.publishObservations(slices.Concat(c.nodes, c.labels)...)
 	g.publishProxyObservations(c)
 	return nil
+}
+
+func (g *Gateway) commitChange(c change) error {
+	tx, err := g.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err = g.writeChange(tx, c); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// commitFailed makes a failing database visible to the operator. Callers only
+// see a generic refusal, and some audit writers ignore the error. Logging
+// is limited so a full disk cannot flood the log it may share. SQLite errors
+// name tables and columns, never the values being written.
+func (g *Gateway) commitFailed(err error) {
+	failures := g.counters.databaseCommitFailures.Add(1)
+	now := time.Now().UnixNano()
+	last := g.counters.lastCommitFailureLog.Load()
+	if now-last > int64(10*time.Second) && g.counters.lastCommitFailureLog.CompareAndSwap(last, now) {
+		slog.Error("gateway database commit failed; the change was not saved", "error", err, "failures", failures)
+	}
 }
 
 func (g *Gateway) writeChange(tx *sql.Tx, c change) error {

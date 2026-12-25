@@ -192,6 +192,21 @@ func (g *Gateway) admin(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+// scraper is admin for the metrics route, which also accepts the configured
+// metrics token. The token resolves to no principal, so no other route can
+// mistake it for a credential.
+func (g *Gateway) scraper(next http.HandlerFunc) http.HandlerFunc {
+	admin := g.admin(next)
+	return func(w http.ResponseWriter, r *http.Request) {
+		token := g.options.MetricsToken
+		if token != "" && subtle.ConstantTimeCompare([]byte(bearer(r)), []byte(token)) == 1 {
+			next(w, r)
+			return
+		}
+		admin(w, r)
+	}
+}
+
 // Recheck the caller while holding g.mu: revocation or sign-out may have
 // committed after middleware admitted the request but before its mutation.
 func (g *Gateway) keyManagerLocked(r *http.Request) (principal, bool) {
@@ -327,7 +342,7 @@ func (g *Gateway) authRoutes(mux *http.ServeMux) {
 		case "user":
 			username = p.Username
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"role": p.Role, "userId": p.UserID, "username": username, "capabilities": capabilities, "nodeHealth": true, "clientSessions": true, "clientOwners": true, "peerChannels": true, "delegation": true, "largePackets": true, "nodeBytes": true, "machineStatePush": true, "gatewayHeartbeat": true, "telemetryLiveness": true, "eventHints": true, "consoleEvents": true, "relayDrain": true, "gatewayProtocol": g.options.Software.GatewayProtocol, "trickleICE": true, "lanDiscovery": true, "lanView": true, "gatewayProxy": true, "managedGatewayProxy": true, "machineLabels": true, "fleetVaultCheck": true, "orchestratorKeys": true, "orchestratorEnrollKeys": true, "extendSystem": true, "stunServers": g.options.STUNServers})
+		_ = json.NewEncoder(w).Encode(map[string]any{"role": p.Role, "userId": p.UserID, "username": username, "capabilities": capabilities, "nodeHealth": true, "clientSessions": true, "clientOwners": true, "peerChannels": true, "delegation": true, "largePackets": true, "relayWindow": true, "nodeBytes": true, "machineStatePush": true, "gatewayHeartbeat": true, "telemetryLiveness": true, "eventHints": true, "consoleEvents": true, "relayDrain": true, "gatewayProtocol": g.options.Software.GatewayProtocol, "trickleICE": true, "lanDiscovery": true, "lanView": true, "gatewayProxy": true, "managedGatewayProxy": true, "machineLabels": true, "fleetVaultCheck": true, "orchestratorKeys": true, "orchestratorEnrollKeys": true, "extendSystem": true, "stunServers": g.options.STUNServers})
 	}))
 	create := func(w http.ResponseWriter, r *http.Request) {
 		var q struct {

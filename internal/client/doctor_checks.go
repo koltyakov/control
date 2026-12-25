@@ -3,6 +3,7 @@ package client
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/url"
 	"slices"
@@ -878,6 +879,13 @@ func (d *doctorRun) diagnosticsCheck() DoctorCheck {
 	facts = append(facts, fmt.Sprintf("MCP %d sessions, %d starting", g.MCP.Sessions, g.MCP.Starting))
 	t := g.Transport
 	facts = append(facts, fmt.Sprintf("since node start: %d gateway reconnects, %d gateway connect failures, %d relay fallbacks, %d link overflows", t.GatewayReconnects, t.GatewayConnectFailures, t.RelayFallbacks, t.LinkOverflows))
+	if len(t.SessionCloses) != 0 {
+		causes := []string{}
+		for _, cause := range slices.Sorted(maps.Keys(t.SessionCloses)) {
+			causes = append(causes, fmt.Sprintf("%s %d", cause, t.SessionCloses[cause]))
+		}
+		facts = append(facts, "peer sessions lost while in use: "+strings.Join(causes, ", "))
+	}
 	if t.LinkOverflows > 0 {
 		c.Status = DoctorWarning
 		hints = append(hints, "a link overflow closes a link whose receiver falls behind its bounded queue (docs/streaming.md#limits-and-cleanup)")
