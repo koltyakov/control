@@ -101,6 +101,23 @@ func TestBlockedDirectPathDoesNotDelayControlRequests(t *testing.T) {
 	}
 }
 
+// The direct session is ready while the relay setup still waits, as it can for
+// up to relaySetupTimeout behind the data of a slow path.
+func TestSlowRelaySetupDoesNotDelayADirectSession(t *testing.T) {
+	t.Parallel()
+	caller, receiver := headStartPair(t, 10*time.Second, nil)
+	// Only a relay link takes this lock while it is set up.
+	receiver.relayShares.mu.Lock()
+	defer receiver.relayShares.mu.Unlock()
+	started := time.Now()
+	if control := openEcho(t, caller, ControlLane); control.mode != "webrtc" {
+		t.Fatalf("the first response came over %s", control.mode)
+	}
+	if elapsed := time.Since(started); elapsed > 5*time.Second {
+		t.Fatalf("the first response took %v", elapsed)
+	}
+}
+
 // Waiting for a task is part of the first command, so it must not sit out the
 // direct attempt either. Only a few reads may occupy the control lane.
 func TestBlockedDirectPathDoesNotDelayTaskReads(t *testing.T) {

@@ -25,6 +25,10 @@ func (a relayAmount) add(b relayAmount) relayAmount {
 	return relayAmount{a.bytes + b.bytes, a.packets + b.packets}
 }
 
+func (a relayAmount) atMost(b relayAmount) relayAmount {
+	return relayAmount{min(a.bytes, b.bytes), min(a.packets, b.packets)}
+}
+
 // relayBudget is what all active relay links of one receiver may have
 // outstanding together. The gateway accepts 7.5 MiB and 960 data packets per
 // destination, counting packet overhead. The difference covers that overhead,
@@ -34,8 +38,12 @@ var relayBudget = relayAmount{6 << 20, 768}
 
 // relayMinimum lets a link progress when others hold the budget. It exceeds
 // the largest packet. On a slow path every receiving link keeps this much in
-// flight, and new requests wait behind all of it.
-var relayMinimum = relayAmount{128 << 10, 32}
+// flight, and new requests wait behind all of it. A fast path carries twice as
+// much in no time, and a link with a long round trip needs it.
+var (
+	relayMinimum     = relayAmount{128 << 10, 32}
+	relayMinimumFast = uint64(256 << 10)
+)
 
 // relayIdleAfter without data ends a link's claim on the budget, unless its data
 // may still wait behind that of other links.
@@ -86,22 +94,87 @@ func relayWindows(lane Lane) (full, idle relayAmount) {
 	return relayAmount{2 << 20, 512}, relayAmount{512 << 10, 128}
 }
 
-// relayShares divides relayBudget among the links that are receiving.
+// relayMinimumFor returns the smallest window when this many links share the
+// budget and all of them received recent bytes within relayRecentPeriod, of
+// which the minimum is what arrives in a quarter of a second. Together the
+// minimums must also fit the gateway's queue.
+func relayMinimumFor(links int, recent uint64) relayAmount {
+	n := uint64(max(links, 1))
+	bytes := min(max(relayMinimum.bytes, recent/12), relayMinimumFast)
+	return relayAmount{
+		bytes:   max(min(bytes, relayBudget.bytes/n), largePacketSize),
+		packets: max(min(relayMinimum.packets, relayBudget.packets/n), 4),
+	}
+}
+
+// relayShares divides relayBudget among the links that are receiving. It also
+// guards the claim fields of their flows.
 type relayShares struct {
 	mu     sync.Mutex
-	active map[*relayFlow]relayAmount // Upper bound of what each may still send.
-	recent relayRecent                // What all links received.
+	active map[*relayFlow]bool // Links whose credit counts against the budget.
+	recent relayRecent         // What all links received.
 	// Bytes that all links received, and when they last received any.
 	received   uint64
 	receivedAt time.Time
 }
 
-// budgetFor returns what all links may have outstanding, given the bytes that
-// arrived recently. Any link may use its idle window.
-func (s *relayShares) budgetFor(f *relayFlow, consumed uint64, now time.Time) relayAmount {
-	budget := relayBudget
-	budget.bytes = min(budget.bytes, max(f.idle.bytes, s.recent.add(now, consumed)))
-	return budget
+// relayClaim is what relayShares knows about one link.
+type relayClaim struct {
+	closed bool
+	recent relayRecent
+	at     time.Time   // The last claim.
+	window relayAmount // The last grant.
+	// credit bounds what the sender may still send or has on its way.
+	credit relayAmount
+	// settled is the value of relayShares.received at which everything that was
+	// in flight at the last claim has arrived.
+	settled uint64
+	// quiet is set while the link received nothing for relayIdleAfter, but its
+	// data may still wait behind that of other links.
+	quiet bool
+}
+
+// othersLocked sums up what the other active links may use at most, and what
+// they may still send. Most quiet links have finished, so together they reserve
+// only one minimum. With their whole credit, a path with a long round trip would
+// leave the next transfer so little that the credit would not settle for long.
+func (s *relayShares) othersLocked(f *relayFlow) (wanted, taken relayAmount) {
+	var quiet relayAmount
+	for other := range s.active {
+		switch {
+		case other == f:
+		case other.claimed.quiet:
+			quiet = relayMinimum
+		default:
+			wanted, taken = wanted.add(other.full), taken.add(other.claimed.credit)
+		}
+	}
+	return wanted.add(quiet), taken.add(quiet)
+}
+
+// settleLocked notes when everything that is in flight now will have arrived.
+func (s *relayShares) settleLocked(f *relayFlow) {
+	f.claimed.quiet, f.claimed.settled = false, s.received
+	for link := range s.active {
+		f.claimed.settled += link.claimed.credit.bytes
+	}
+}
+
+// budgetLocked returns what all links may have outstanding, given the bytes that
+// arrived recently, and the least that each of this many links gets. Any link
+// may use its idle window.
+func (s *relayShares) budgetLocked(f *relayFlow, links int, consumed uint64, now time.Time) (budget, minimum relayAmount) {
+	recent := s.recent.add(now, consumed)
+	budget = relayBudget
+	budget.bytes = min(budget.bytes, max(f.idle.bytes, recent))
+	return budget, relayMinimumFor(links, recent)
+}
+
+func (s *relayShares) activateLocked(f *relayFlow) {
+	if s.active == nil {
+		s.active = map[*relayFlow]bool{}
+	}
+	s.active[f] = true
 }
 
 // claim returns the window for a link that has consumed bytes since its
@@ -112,69 +185,82 @@ func (s *relayShares) budgetFor(f *relayFlow, consumed uint64, now time.Time) re
 func (s *relayShares) claim(f *relayFlow, consumed relayAmount, now time.Time) relayAmount {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	budget := s.budgetFor(f, consumed.bytes, now)
+	if f.claimed.closed {
+		return relayMinimum
+	}
+	s.activateLocked(f)
+	budget, minimum := s.budgetLocked(f, len(s.active), consumed.bytes, now)
 	s.received += consumed.bytes
 	s.receivedAt = now
 	full := f.full
-	full.bytes = min(full.bytes, max(f.idle.bytes, f.recent.add(now, consumed.bytes)))
-	if s.active == nil {
-		s.active = map[*relayFlow]relayAmount{}
-	}
-	var wanted, taken relayAmount
-	for other, outstanding := range s.active {
-		if other != f {
-			wanted, taken = wanted.add(other.full), taken.add(outstanding)
-		}
-	}
+	full.bytes = min(full.bytes, max(f.idle.bytes, f.claimed.recent.add(now, consumed.bytes)))
+	wanted, taken := s.othersLocked(f)
 	wanted = wanted.add(f.full)
 	window := relayAmount{
-		bytes:   min(full.bytes, relayShare(f.full.bytes, wanted.bytes, taken.bytes, budget.bytes, relayMinimum.bytes)),
-		packets: relayShare(f.full.packets, wanted.packets, taken.packets, budget.packets, relayMinimum.packets),
+		bytes:   min(full.bytes, relayShare(f.full.bytes, wanted.bytes, taken.bytes, budget.bytes, minimum.bytes)),
+		packets: relayShare(f.full.packets, wanted.packets, taken.packets, budget.packets, minimum.packets),
 	}
 	// A smaller window does not recall what the sender was already allowed.
-	previous := s.active[f]
-	s.active[f] = relayAmount{
-		bytes:   max(window.bytes, previous.bytes-min(previous.bytes, consumed.bytes)),
-		packets: max(window.packets, previous.packets-min(previous.packets, consumed.packets)),
+	credit := f.claimed.credit
+	f.claimed.credit = relayAmount{
+		bytes:   max(window.bytes, credit.bytes-min(credit.bytes, consumed.bytes)),
+		packets: max(window.packets, credit.packets-min(credit.packets, consumed.packets)),
 	}
-	f.settled = s.received + taken.bytes + s.active[f].bytes
+	f.claimed.at, f.claimed.window = now, window
+	s.settleLocked(f)
 	return window
 }
 
-// starting returns the window of a link without a claim. Data that it sends
-// waits behind that of active links, so beside those it only gets what they
-// leave of the budget.
-func (s *relayShares) starting(f *relayFlow, now time.Time) relayAmount {
+// start returns the first window of a link. The link counts as active, so that
+// links that start together share the budget.
+func (s *relayShares) start(f *relayFlow, now time.Time) relayAmount {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	var taken relayAmount
-	for other, outstanding := range s.active {
-		if other != f {
-			taken = taken.add(outstanding)
-		}
+	window := s.idleLocked(f, now)
+	f.claimed.at = now
+	if !f.claimed.closed {
+		s.activateLocked(f)
+		s.settleLocked(f)
 	}
-	if taken == (relayAmount{}) {
-		return f.idle
-	}
-	budget := s.budgetFor(f, 0, now)
-	return relayAmount{
-		bytes:   min(f.idle.bytes, max(budget.bytes-min(budget.bytes, taken.bytes), relayMinimum.bytes)),
-		packets: min(f.idle.packets, max(budget.packets-min(budget.packets, taken.packets), relayMinimum.packets)),
-	}
+	return window
 }
 
-// expire ends the claim of a link that received nothing for relayIdleAfter. It
-// reports false if the link's data may still wait behind that of other links.
-// They share the path, so it must have arrived once the others received as much
-// as all links together had outstanding at the link's last claim.
-func (s *relayShares) expire(f *relayFlow, now time.Time) bool {
+// idleLocked grants the window of a link that does not receive. Data that it
+// sends waits behind that of active links, so beside those it only gets what
+// they leave of the budget.
+func (s *relayShares) idleLocked(f *relayFlow, now time.Time) relayAmount {
+	window := f.idle
+	if _, taken := s.othersLocked(f); taken != (relayAmount{}) {
+		budget, minimum := s.budgetLocked(f, len(s.active)+1, 0, now)
+		window.bytes = min(window.bytes, max(budget.bytes-min(budget.bytes, taken.bytes), minimum.bytes))
+		window.packets = min(window.packets, max(budget.packets-min(budget.packets, taken.packets), minimum.packets))
+	}
+	f.claimed.credit, f.claimed.window = window, window
+	return window
+}
+
+// expire ends the claim of a link that received nothing for relayIdleAfter and
+// returns its idle window. It reports false if the link's data may still wait
+// behind that of other links. Such a link gets nothing new, but loses what
+// exceeds an idle window, because others may now use its share. All links share
+// the path, so the data has most likely arrived once the others received as much
+// as all links together had outstanding at the link's last claim. The gateway
+// serves links in turn, so a link with many small packets can take longer. It
+// then holds only an idle window too much, for which the gateway's queue has
+// room.
+func (s *relayShares) expire(f *relayFlow, now time.Time) (relayAmount, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if now.Sub(s.receivedAt) < relayIdleAfter && s.received < f.settled {
-		return false
+	if now.Sub(f.claimed.at) < relayIdleAfter {
+		return f.claimed.window, false // It received data while the timer fired.
+	}
+	if s.active[f] && now.Sub(s.receivedAt) < relayIdleAfter && s.received < f.claimed.settled {
+		f.claimed.quiet = true
+		f.claimed.window = f.claimed.window.atMost(f.idle)
+		return f.claimed.window, false
 	}
 	delete(s.active, f)
-	return true
+	return s.idleLocked(f, now), true
 }
 
 func relayShare(full, wanted, taken, budget, minimum uint64) uint64 {
@@ -185,9 +271,11 @@ func relayShare(full, wanted, taken, budget, minimum uint64) uint64 {
 	return max(min(share, budget-min(budget, taken)), minimum)
 }
 
+// release removes a closed link. A claim that comes later is ignored.
 func (s *relayShares) release(f *relayFlow) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	f.claimed.closed = true
 	delete(s.active, f)
 }
 
@@ -196,10 +284,10 @@ type relayFlow struct {
 	peer       *Peer
 	link       *link
 	full, idle relayAmount
-	recent     relayRecent // Guarded by relayShares, as is settled.
-	// settled is the value of relayShares.received at which everything that was
-	// in flight at the last claim has arrived.
-	settled uint64
+	claimed    relayClaim // Guarded by relayShares.
+	// claiming keeps the read path and the idle timer from claiming the same
+	// bytes twice, and their announcements in order.
+	claiming sync.Mutex
 
 	mu sync.Mutex
 	// Sending. The latest limit replaces the previous one, even with a lower
@@ -258,7 +346,10 @@ func (f *relayFlow) receive(lane Lane) {
 	}
 	f.full, f.idle = relayWindows(lane)
 	f.link.conn.onConsume = f.consume
-	f.announce(f.peer.relayShares.starting(f, time.Now()))
+	f.claiming.Lock()
+	defer f.claiming.Unlock()
+	f.announce(relayAmount{}, f.peer.relayShares.start(f, time.Now()))
+	f.watchIdle()
 }
 
 // consume runs on the link's read path, so it only schedules announcements.
@@ -269,7 +360,9 @@ func (f *relayFlow) consume(n int) {
 	due := used.bytes >= f.window.bytes/8 || used.packets >= f.window.packets/8
 	f.mu.Unlock()
 	if due {
-		f.claim(used)
+		f.claiming.Lock()
+		defer f.claiming.Unlock()
+		f.claimUnannounced()
 	}
 }
 
@@ -278,16 +371,25 @@ func (f *relayFlow) unannouncedLocked() relayAmount {
 	return relayAmount{f.consumed.bytes - f.announced.bytes, f.consumed.packets - f.announced.packets}
 }
 
-func (f *relayFlow) claim(used relayAmount) {
-	f.announce(f.peer.relayShares.claim(f, used, time.Now()))
+// claimUnannounced claims for what was consumed since the last announcement, if
+// anything. The caller holds claiming.
+func (f *relayFlow) claimUnannounced() bool {
+	f.mu.Lock()
+	at, used := f.consumed, f.unannouncedLocked()
+	f.mu.Unlock()
+	if used == (relayAmount{}) {
+		return false
+	}
+	f.announce(at, f.peer.relayShares.claim(f, used, time.Now()))
 	f.watchIdle()
+	return true
 }
 
-// announce allows window more than has been consumed so far. Only one
+// announce allows window more than was consumed at the given position. Only one
 // goroutine per link sends, and it always sends the latest state.
-func (f *relayFlow) announce(window relayAmount) {
+func (f *relayFlow) announce(at, window relayAmount) {
 	f.mu.Lock()
-	f.window, f.announced, f.dirty = window, f.consumed, true
+	f.window, f.announced, f.dirty = window, at, true
 	start := !f.sending
 	f.sending = true
 	f.mu.Unlock()
@@ -338,18 +440,22 @@ func (f *relayFlow) watchIdle() {
 	}
 	f.timer = time.AfterFunc(relayIdleAfter, func() {
 		if f.link.conn.ctx.Err() != nil {
-			f.peer.relayShares.release(f)
 			return
 		}
+		f.claiming.Lock()
+		defer f.claiming.Unlock()
+		if f.claimUnannounced() {
+			return // Slow, not idle.
+		}
+		window, idle := f.peer.relayShares.expire(f, time.Now())
 		f.mu.Lock()
-		used := f.unannouncedLocked()
+		at, changed := f.announced, f.window != window
 		f.mu.Unlock()
-		if used != (relayAmount{}) {
-			f.claim(used) // Slow, not idle.
-		} else if now := time.Now(); f.peer.relayShares.expire(f, now) {
-			f.announce(f.peer.relayShares.starting(f, now))
-		} else {
-			f.watchIdle()
+		if changed {
+			f.announce(at, window)
+		}
+		if !idle || window != f.idle {
+			f.watchIdle() // There may be room for the whole idle window later.
 		}
 	})
 }

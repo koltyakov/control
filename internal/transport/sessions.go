@@ -507,17 +507,49 @@ func (p *Peer) dialWithHeadStart(ctx context.Context, remote, name string, attem
 		return abandon()
 	case <-timer.C:
 	}
-	relay, relayErr := p.dial(ctx, remote, "relay", ControlLane)
-	if relayErr == nil {
-		select {
-		case r := <-results:
-			if r.err != nil {
-				return relay, nil, nil
+	// A relay setup can take long on a slow path. It must not hold back a direct
+	// session that is ready before it.
+	relayCtx, stopRelay := context.WithCancel(ctx)
+	defer stopRelay()
+	relays := make(chan directResult, 1)
+	if !p.worker(func() {
+		s, err := p.dial(relayCtx, remote, "relay", ControlLane)
+		relays <- directResult{s, err}
+	}) {
+		<-ctx.Done() // The peer stopped, which also ends this setup.
+		return abandon()
+	}
+	discardRelay := func() {
+		stopRelay()
+		p.worker(func() {
+			if relay := <-relays; relay.session != nil {
+				_ = relay.session.mux.Close()
 			}
-			_ = relay.mux.Close()
-			return r.session, nil, nil
-		default:
-			return relay, results, nil
+		})
+	}
+	select {
+	case r := <-results:
+		if r.err != nil { // Only the relay can still succeed.
+			relay := <-relays
+			return relay.session, nil, relay.err
+		}
+		discardRelay()
+		return r.session, nil, nil
+	case <-ctx.Done():
+		discardRelay()
+		return abandon()
+	case relay := <-relays:
+		if relay.err == nil {
+			select {
+			case r := <-results:
+				if r.err != nil {
+					return relay.session, nil, nil
+				}
+				_ = relay.session.mux.Close()
+				return r.session, nil, nil
+			default:
+				return relay.session, results, nil
+			}
 		}
 	}
 	// Without a relay, only the direct attempt can still succeed.

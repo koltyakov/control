@@ -488,54 +488,214 @@ func TestRelaySetupOutlastsAQueuedPath(t *testing.T) {
 }
 
 func TestStartingWindowsShareTheBudget(t *testing.T) {
-	var shares relayShares
-	now := time.Now()
 	bulk := func() *relayFlow {
 		full, idle := relayWindows(BulkLane)
 		return &relayFlow{full: full, idle: idle}
 	}
-	first, second, third := bulk(), bulk(), bulk()
-	if got := shares.starting(first, now); got != first.idle {
+	now := time.Now()
+	var shares relayShares
+	first := bulk()
+	if got := shares.start(first, now); got != first.idle {
 		t.Fatalf("a link alone starts with %+v, want %+v", got, first.idle)
 	}
-	// A slow path: little arrived recently, and the first link may use it all.
-	shares.claim(first, relayAmount{64 << 10, 1}, now)
-	if got := shares.starting(second, now); got.bytes != relayMinimum.bytes || got.packets < relayMinimum.packets {
-		t.Fatalf("beside a slow transfer a link starts with %+v", got)
+	// Links that start together, before anything arrived.
+	for range 3 {
+		if got := shares.start(bulk(), now); got.bytes != relayMinimum.bytes || got.packets < relayMinimum.packets {
+			t.Fatalf("beside other links a link starts with %+v", got)
+		}
 	}
-	// A fast one has room for another transfer.
+	// The rest of a starting window stays accounted for when a window shrinks.
+	window := shares.claim(first, relayAmount{64 << 10, 1}, now)
+	if left := first.idle.bytes - 64<<10; window.bytes >= left || first.claimed.credit.bytes != left {
+		t.Fatalf("window %d, credit %d; the sender may still send %d", window.bytes, first.claimed.credit.bytes, left)
+	}
+	// A fast path has room for another transfer.
+	shares = relayShares{}
 	for range 8 {
 		now = now.Add(100 * time.Millisecond)
 		shares.claim(first, relayAmount{1 << 20, 16}, now)
 	}
-	if got := shares.starting(second, now); got != second.idle {
-		t.Fatalf("beside a fast transfer a link starts with %+v, want %+v", got, second.idle)
+	if second := bulk(); shares.start(second, now) != second.idle {
+		t.Fatalf("beside a fast transfer a link starts with %+v", second.claimed.credit)
 	}
+	// Even the minimums of very many links fit the gateway's queue.
+	for _, links := range []int{31, 48, 90} {
+		if least := relayMinimumFor(links, 100<<20); least.packets*uint64(links) > 960 || least.bytes*uint64(links) > 6<<20 {
+			t.Errorf("%d links may always have %+v each in flight", links, least)
+		}
+	}
+	// A closed link must not claim again.
+	shares.release(first)
+	shares.claim(first, relayAmount{1, 1}, now)
+	if shares.active[first] {
+		t.Fatal("a closed link claimed a share")
+	}
+}
 
-	// The second link received nothing for a while. Its data may wait behind
-	// that of the first, until so much arrived that it cannot.
-	shares = relayShares{}
+// Transfers that take turns on a path with a long round trip, where a window
+// that stays at the minimum costs most of the throughput.
+func TestQuietLinksDoNotHoldBackTheNextTransfer(t *testing.T) {
+	bulk := func() *relayFlow {
+		full, idle := relayWindows(BulkLane)
+		return &relayFlow{full: full, idle: idle}
+	}
+	now := time.Now()
+	var shares relayShares
+	// Eleven transfers that just finished, on a fast path.
+	finished := make([]*relayFlow, 11)
+	shares.recent.add(now, 6<<20)
+	for i := range finished {
+		finished[i] = bulk()
+		finished[i].claimed.credit = relayAmount{2 << 20, 64}
+		shares.activateLocked(finished[i])
+	}
+	for _, f := range finished {
+		shares.settleLocked(f)
+	}
+	next := bulk()
+	shares.start(next, now)
+	if window := shares.claim(next, relayAmount{64 << 10, 1}, now); window.bytes != relayMinimumFast {
+		t.Fatalf("beside transfers that hold the budget the next one gets %d bytes", window.bytes)
+	}
+	now = now.Add(relayRecentPeriod + time.Second)
+	shares.claim(next, relayAmount{64 << 10, 1}, now)
+	for _, f := range finished {
+		if _, idle := shares.expire(f, now); idle {
+			t.Fatal("a claim ended before its data can have arrived")
+		}
+	}
+	if window := shares.claim(next, relayAmount{256 << 10, 4}, now); window.bytes != next.idle.bytes-relayMinimum.bytes {
+		t.Fatalf("quiet links leave the next transfer only %d bytes", window.bytes)
+	}
+	// Data from a quiet link makes it a full member again.
+	shares.claim(finished[0], relayAmount{1, 1}, now)
+	if finished[0].claimed.quiet {
+		t.Fatal("a receiving link counts as quiet")
+	}
+}
+
+// A sender with a large window pauses. Others then get its share, so it must
+// not be able to use that window as well once it continues.
+func TestPausedLinkLosesItsLargeWindow(t *testing.T) {
+	bulk := func() *relayFlow {
+		full, idle := relayWindows(BulkLane)
+		return &relayFlow{full: full, idle: idle}
+	}
+	now := time.Now()
+	var shares relayShares
+	paused, busy := bulk(), bulk()
+	shares.start(paused, now)
+	for range 20 {
+		now = now.Add(100 * time.Millisecond)
+		shares.claim(paused, relayAmount{512 << 10, 8}, now)
+	}
+	if window := paused.claimed.window; window != paused.full {
+		t.Fatalf("a fast transfer alone gets %+v", window)
+	}
+	shares.start(busy, now)
+	// A timer that fires while the link still receives changes nothing.
+	if window, idle := shares.expire(paused, now.Add(relayIdleAfter-1)); idle || window != paused.full || paused.claimed.quiet {
+		t.Fatalf("a receiving link expired: idle %v, window %+v", idle, window)
+	}
+	for range 40 {
+		now = now.Add(50 * time.Millisecond)
+		shares.claim(busy, relayAmount{64 << 10, 1}, now)
+	}
+	window, idle := shares.expire(paused, now)
+	if idle || window != paused.idle {
+		t.Fatalf("after a pause: idle %v, window %+v", idle, window)
+	}
+	for range 20 {
+		now = now.Add(100 * time.Millisecond)
+		grown := shares.claim(busy, relayAmount{512 << 10, 8}, now)
+		if total := grown.add(paused.claimed.window); total.bytes > relayBudget.bytes || total.packets > relayBudget.packets {
+			t.Fatalf("both links together may send %+v", total)
+		}
+	}
+	if busy.claimed.window.bytes < 4<<20 {
+		t.Fatalf("beside a paused link a transfer gets only %+v", busy.claimed.window)
+	}
+}
+
+func TestIdleWindowGrowsBack(t *testing.T) {
+	t.Parallel()
+	fleet := newRelayFleet(t, nil)
+	client := fleet.peer("client", 0, nil)
+	fleet.peer("worker", 0, answerOrSend)
+	// Another link holds the budget.
+	full, idle := relayWindows(BulkLane)
+	other := &relayFlow{full: full, idle: idle, claimed: relayClaim{credit: relayBudget}}
+	shares := &client.relayShares
+	shares.mu.Lock()
+	shares.activateLocked(other)
+	shares.mu.Unlock()
+	if err := request(t, client, "worker", 10*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	client.mu.Lock()
+	var flow *relayFlow
+	for _, l := range client.links {
+		flow = l.flow
+	}
+	client.mu.Unlock()
+	until := func(what string, reached func(window uint64, active bool) bool) {
+		t.Helper()
+		for deadline := time.Now().Add(15 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+			shares.mu.Lock()
+			active := shares.active[flow]
+			shares.mu.Unlock()
+			flow.mu.Lock()
+			window := flow.window.bytes
+			flow.mu.Unlock()
+			if reached(window, active) {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("%s: window %d, active %v", what, window, active)
+			}
+		}
+	}
+	until("idle beside a transfer", func(window uint64, active bool) bool { return !active && window == relayMinimum.bytes })
+	shares.release(other)
+	until("idle alone", func(window uint64, _ bool) bool { return window == flow.idle.bytes })
+}
+
+func TestLinksBehindOthersAreNotIdle(t *testing.T) {
+	bulk := func() *relayFlow {
+		full, idle := relayWindows(BulkLane)
+		return &relayFlow{full: full, idle: idle}
+	}
+	now := time.Now()
+	var shares relayShares
+	first, second := bulk(), bulk()
+	shares.start(first, now)
+	shares.start(second, now)
 	shares.claim(first, relayAmount{64 << 10, 1}, now)
 	shares.claim(second, relayAmount{64 << 10, 1}, now)
-	outstanding := shares.active[first].bytes + shares.active[second].bytes
-	if most := first.idle.bytes + relayMinimum.bytes; outstanding > most || most > 640<<10 {
-		t.Fatalf("two slow transfers keep %d bytes in flight", outstanding)
+	inFlight := first.claimed.credit.bytes + second.claimed.credit.bytes
+	if inFlight > 640<<10 {
+		t.Fatalf("two slow transfers keep %d bytes in flight", inFlight)
 	}
-	for received := uint64(0); received < outstanding; received += 32 << 10 {
-		if shares.expire(second, now) {
-			t.Fatalf("a link expired after %d of %d bytes", received, outstanding)
+	// The second link receives nothing for a while. Its data may wait behind
+	// that of the first, until so much arrived that it cannot.
+	for received := uint64(0); received < inFlight; received += 32 << 10 {
+		if _, idle := shares.expire(second, now); idle {
+			t.Fatalf("a link expired after %d of %d bytes", received, inFlight)
 		}
 		// The path is slow, so the windows shrink meanwhile.
 		now = now.Add(relayIdleAfter / 2)
 		shares.claim(first, relayAmount{32 << 10, 1}, now)
 	}
-	if !shares.expire(second, now) || shares.active[second] != (relayAmount{}) {
-		t.Fatal("an idle link kept its claim")
+	window, idle := shares.expire(second, now)
+	if !idle || shares.active[second] || window.bytes < relayMinimum.bytes || window.bytes+first.claimed.credit.bytes > first.idle.bytes {
+		t.Fatalf("an idle link beside a slow transfer: idle %v, window %+v", idle, window)
 	}
 	// Nothing arrives at all.
-	shares.claim(third, relayAmount{64 << 10, 1}, now)
-	if shares.expire(first, now.Add(relayIdleAfter-1)) || !shares.expire(first, now.Add(relayIdleAfter)) {
-		t.Fatal("a claim did not end with the period without data")
+	if _, idle := shares.expire(first, now.Add(relayIdleAfter-1)); idle {
+		t.Fatal("a claim ended too early")
+	}
+	if window, idle := shares.expire(first, now.Add(relayIdleAfter)); !idle || window != first.idle {
+		t.Fatalf("the last idle link: idle %v, window %+v", idle, window)
 	}
 }
 
@@ -626,11 +786,13 @@ func TestRelaySharesStayWithinTheBudget(t *testing.T) {
 			flow        *relayFlow
 			outstanding uint64 // Allowed and not yet consumed.
 		}
-		senders := make([]*sender, 1+random.IntN(6))
+		// Many links may start at the same moment.
+		senders := make([]*sender, 1+random.IntN(40))
 		for i := range senders {
 			lane := []Lane{BulkLane, ControlLane, InteractiveLane, IncomingLane}[random.IntN(4)]
 			full, idle := relayWindows(lane)
 			senders[i] = &sender{flow: &relayFlow{full: full, idle: idle}}
+			senders[i].outstanding = shares.start(senders[i].flow, now).bytes
 		}
 		for range 300 {
 			s := senders[random.IntN(len(senders))]
@@ -649,7 +811,10 @@ func TestRelaySharesStayWithinTheBudget(t *testing.T) {
 			if limit := relayBudget.bytes + uint64(len(senders))*relayMinimum.bytes; total > limit {
 				t.Fatalf("%d senders may have %d bytes outstanding, more than %d", len(senders), total, limit)
 			}
-			if window.bytes < relayMinimum.bytes || window.packets < relayMinimum.packets {
+			if credit := s.flow.claimed.credit.bytes; credit < s.outstanding {
+				t.Fatalf("a sender may still send %d bytes, but only %d are accounted for", s.outstanding, credit)
+			}
+			if minimum := relayMinimumFor(len(senders), 0); window.bytes < minimum.bytes || window.packets < minimum.packets || window.bytes < largePacketSize {
 				t.Fatalf("window %+v does not let a link progress", window)
 			}
 		}
