@@ -63,3 +63,10 @@ export function requestRender() {
 export function requestRefresh() {
   changes.dispatchEvent(new Event("refresh"));
 }
+
+// Gateway administration belongs to the operator login and to accounts that
+// were made administrators. The gateway checks every request itself.
+/** @param {ConsoleSession | null} session @returns {boolean} */
+export function administers(session) {
+  return session?.role === "superuser" || !!session?.admin;
+}

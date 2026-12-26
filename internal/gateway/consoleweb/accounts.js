@@ -53,7 +53,7 @@ export function renderUsers(items) {
       ["Account", "Status", "Created", ""],
       items.map(
         (u) =>
-          `<tr><td><strong>${esc(u.name)}</strong></td><td>${badge(u.disabled ? "Disabled" : "Enabled")}</td><td>${when(u.createdAt)}</td><td class="action-column">${!u.disabled && u.id !== "legacy" ? `<div class="row-actions"><button class="secondary compact" data-action="reset-password" data-name="${esc(u.name)}">Set browser password</button><button class="secondary compact" data-action="disable-user" data-id="${esc(u.id)}" data-name="${esc(u.name)}">Disable</button></div>` : u.id === "legacy" ? '<span class="muted">Operator fleet</span>' : ""}</td></tr>`,
+          `<tr><td><strong>${esc(u.name)}</strong>${u.admin && !u.disabled ? '<small class="muted cell-detail">Administrator</small>' : ""}</td><td>${badge(u.disabled ? "Disabled" : "Enabled")}</td><td>${when(u.createdAt)}</td><td class="action-column">${u.id === state.session?.userId && u.id !== "legacy" ? '<span class="muted">Your account</span>' : !u.disabled && u.id !== "legacy" ? `<div class="row-actions"><button class="secondary compact" data-action="${u.admin ? "remove-admin" : "make-admin"}" data-id="${esc(u.id)}" data-name="${esc(u.name)}">${u.admin ? "Remove administrator" : "Make administrator"}</button><button class="secondary compact" data-action="reset-password" data-name="${esc(u.name)}">Set browser password</button><button class="secondary compact" data-action="disable-user" data-id="${esc(u.id)}" data-name="${esc(u.name)}">Disable</button></div>` : u.id === "legacy" ? '<span class="muted">Operator fleet</span>' : ""}</td></tr>`,
       ),
     )}</section>`;
 }
@@ -285,6 +285,22 @@ export const accountActions = {
       },
       "Create account",
       false, "", true,
+    );
+  },
+  "make-admin"({ id, name }) {
+    confirmAction(
+      "Make " + name + " an administrator?",
+      "They can manage every account, set browser passwords, start updates, change the lock for every fleet and read all activity. This applies when they are signed in to this console. Their CLI keys still reach only their own fleet.",
+      () => api(`admin/users/${encodeURIComponent(id)}`, "PATCH", { admin: true }),
+      "Make administrator",
+    );
+  },
+  "remove-admin"({ id, name }) {
+    confirmAction(
+      "Remove " + name + " as administrator?",
+      "They keep their account and their own fleet. Open browser sessions lose administration immediately.",
+      () => api(`admin/users/${encodeURIComponent(id)}`, "PATCH", { admin: false }),
+      "Remove administrator",
     );
   },
   "disable-user"({ id, name }) {

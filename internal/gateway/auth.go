@@ -180,11 +180,11 @@ func bearer(r *http.Request) string {
 
 func (g *Gateway) admin(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		role := g.requestPrincipal(r).Role
-		if role == "" {
+		p := g.requestPrincipal(r)
+		if p.Role == "" {
 			g.counters.authFailures.Add(1)
 		}
-		if role != "superuser" {
+		if !p.administers() {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}

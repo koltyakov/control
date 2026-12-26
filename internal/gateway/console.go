@@ -156,7 +156,7 @@ func (g *Gateway) consoleRoutes(mux *http.ServeMux) {
 		"POST fleet/nodes/{id}/startup",
 		"GET fleet/nodes/{id}/secrets", "PUT fleet/nodes/{id}/secrets/{name}", "DELETE fleet/nodes/{id}/secrets/{name}",
 		"GET fleet/nodes/{id}/proxy", "PUT fleet/nodes/{id}/proxy",
-		"GET admin/users", "POST admin/users", "DELETE admin/users/{id}",
+		"GET admin/users", "POST admin/users", "PATCH admin/users/{id}", "DELETE admin/users/{id}",
 		"GET admin/updates", "POST admin/updates/check", "GET admin/metrics", "GET audit", "DELETE audit",
 	} {
 		method, path, _ := strings.Cut(route, " ")
@@ -251,7 +251,7 @@ func (g *Gateway) consoleSession(r *http.Request) (consoleContext, consoleSessio
 		}
 	}
 	p := g.console.passwords[s.Username]
-	return consoleContext{principal: principal{Role: p.Role, UserID: p.UserID}, Username: s.Username, Revision: s.Revision}, s, true
+	return consoleContext{principal: principal{Role: p.Role, UserID: p.UserID, Admin: g.accountAdministersLocked(p.UserID)}, Username: s.Username, Revision: s.Revision}, s, true
 }
 
 // A policy write may have waited for its request body after consoleGuard
@@ -287,7 +287,7 @@ func (g *Gateway) consoleWhoami(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "not signed in", http.StatusUnauthorized)
 		return
 	}
-	consoleJSON(w, map[string]any{"username": c.Username, "role": c.Role, "userId": c.UserID, "csrf": s.CSRF})
+	consoleJSON(w, map[string]any{"username": c.Username, "role": c.Role, "admin": c.administers(), "userId": c.UserID, "csrf": s.CSRF})
 }
 
 // Login limits count failed verifications over a 15-minute window.
@@ -463,7 +463,7 @@ func (g *Gateway) consoleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	clear(removed)
 	g.consoleSetCookie(w, r, secret, int(consoleSessionTTL/time.Second))
-	consoleJSON(w, map[string]any{"username": q.Username, "role": p.Role, "userId": p.UserID, "csrf": s.CSRF})
+	consoleJSON(w, map[string]any{"username": q.Username, "role": p.Role, "admin": p.Role == roleSuperuser || g.accountAdministersLocked(p.UserID), "userId": p.UserID, "csrf": s.CSRF})
 }
 
 func (g *Gateway) consolePasswordHTTP(w http.ResponseWriter, r *http.Request) {
@@ -483,12 +483,13 @@ func (g *Gateway) consolePasswordHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	defer func() { <-g.console.verify }()
 	g.mu.Lock()
-	username := g.users[p.UserID].Name
+	own := g.users[p.UserID].Name
 	if p.Role == "superuser" {
-		username = "@operator"
+		own = "@operator"
 	}
+	username := own
 	if q.Username != "" {
-		if p.Role != "superuser" && q.Username != username {
+		if !p.administers() && q.Username != own {
 			g.mu.Unlock()
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
@@ -496,7 +497,9 @@ func (g *Gateway) consolePasswordHTTP(w http.ResponseWriter, r *http.Request) {
 		username = q.Username
 	}
 	record := consolePassword{UserID: p.UserID, Role: p.Role}
-	if p.Role == "superuser" && username != "@operator" {
+	if username != own {
+		// Only fleet accounts match, so an administrator account cannot take
+		// over the operator login.
 		record = consolePassword{Role: "user"}
 		for _, user := range g.users {
 			if user.Name == username && !user.Disabled && user.ID != legacyUser {
@@ -528,6 +531,16 @@ func (g *Gateway) consolePasswordHTTP(w http.ResponseWriter, r *http.Request) {
 	// Do not let concurrent changes or account revocation overwrite a reset.
 	if g.console.passwords[username].Revision != old.Revision || g.users[record.UserID].Disabled || (browser && !g.consolePolicySessionLiveLocked(r)) {
 		http.Error(w, "account changed; sign in again before retrying", http.StatusConflict)
+		return
+	}
+	if username != own && !g.administersLocked(r) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	// Otherwise a copied account key could take over gateway administration,
+	// which that key does not have.
+	if !browser && p.Role == roleUser && g.users[record.UserID].Admin {
+		http.Error(w, "this account administers the gateway; change its password from a signed-in browser session or with the superuser key", http.StatusForbidden)
 		return
 	}
 	// A bearer key must not obtain a browser login that can change a

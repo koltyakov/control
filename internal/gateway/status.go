@@ -40,7 +40,7 @@ func (g *Gateway) status(w http.ResponseWriter, r *http.Request) {
 	}
 	// Read committed observation data without waiting behind SQLite writes.
 	deployment := g.updates.Current()
-	if p.Role == roleSuperuser {
+	if p.administers() {
 		result.Gateway.UpdateAttention = g.releaseFailure.Load() != nil || deployment.PublicationBlocker() != "" ||
 			deployment != nil && (deployment.Error != "" || strings.HasPrefix(deployment.GatewayState, "waiting-"))
 	}

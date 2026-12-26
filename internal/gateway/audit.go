@@ -153,7 +153,7 @@ func (g *Gateway) listAudit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	fleet := p.UserID
-	if p.Role == "superuser" {
+	if p.administers() {
 		fleet = ""
 	}
 	// Separate statements let tenant pages use the (user_id, id) index.
@@ -189,7 +189,7 @@ func (g *Gateway) listAudit(w http.ResponseWriter, r *http.Request) {
 		events = events[:limit]
 		next = events[limit-1].ID
 	}
-	if p.Role == "superuser" {
+	if p.administers() {
 		g.mu.Lock()
 		for i := range events {
 			events[i].Fleet = g.users[events[i].UserID].Name
@@ -218,7 +218,7 @@ func (g *Gateway) clearAudit(w http.ResponseWriter, r *http.Request) {
 		detail = "removed events before " + before.UTC().Format("2006-01-02 15:04 MST")
 	}
 	fleet := p.UserID
-	if p.Role == "superuser" {
+	if p.administers() {
 		fleet = ""
 	}
 	// Compare instants, not RFC 3339 strings: trimmed fractional seconds make

@@ -16,10 +16,15 @@ type User struct {
 	Name      string    `json:"name"`
 	CreatedAt time.Time `json:"createdAt"`
 	Disabled  bool      `json:"disabled"`
+	// Admin lets this account's browser sessions administer the gateway. Its
+	// CLI keys keep their fleet scope.
+	Admin bool `json:"admin,omitempty"`
 }
 
 type principal struct {
 	Role, KeyID, UserID string
+	// Admin is set only for a browser session of an administrator account.
+	Admin bool
 	// Username is an account key's browser username, published with the
 	// credential index so /v1/auth need not wait on g.mu.
 	Username string
@@ -27,6 +32,29 @@ type principal struct {
 	// so registration finds its invitation without scanning them all.
 	Installation string
 	target       *keyTime // Set only for a recognized gateway access key.
+}
+
+// administers reports gateway-wide authority: the superuser credential, or a
+// browser session of an account that was made an administrator.
+func (p principal) administers() bool { return p.Role == roleSuperuser || p.Admin }
+
+// accountAdministersLocked reports whether user's browser sessions administer
+// the gateway. Like the operator login, that needs a configured superuser key.
+// Caller holds g.mu.
+func (g *Gateway) accountAdministersLocked(user string) bool {
+	u := g.users[user]
+	return u.Admin && !u.Disabled && g.superuser != ""
+}
+
+// administersLocked rechecks the caller while holding g.mu: a sign-out or a
+// withdrawn administrator role may have committed after middleware admitted the
+// request but before its mutation.
+func (g *Gateway) administersLocked(r *http.Request) bool {
+	p := g.requestPrincipal(r)
+	if _, browser := r.Context().Value(consoleContextKey{}).(consoleContext); !browser {
+		return p.Role == roleSuperuser
+	}
+	return g.consolePolicySessionLiveLocked(r) && (p.Role == roleSuperuser || g.accountAdministersLocked(p.UserID))
 }
 
 func newCredential() (string, error) {
@@ -61,8 +89,14 @@ func (g *Gateway) userRoutes(mux *http.ServeMux) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(users)
 	}))
+	mux.HandleFunc("PATCH /v1/admin/users/{id}", g.admin(g.setUserAdmin))
 	mux.HandleFunc("DELETE /v1/admin/users/{id}", g.admin(func(w http.ResponseWriter, r *http.Request) {
 		g.mu.Lock()
+		if !g.administersLocked(r) {
+			g.mu.Unlock()
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
 		u, ok := g.users[r.PathValue("id")]
 		if !ok {
 			g.mu.Unlock()
@@ -72,6 +106,11 @@ func (g *Gateway) userRoutes(mux *http.ServeMux) {
 		if u.ID == legacyUser {
 			g.mu.Unlock()
 			http.Error(w, "the legacy operator fleet cannot be disabled", http.StatusConflict)
+			return
+		}
+		if u.ID == g.requestPrincipal(r).UserID {
+			g.mu.Unlock()
+			http.Error(w, "you cannot disable your own account; ask another administrator", http.StatusConflict)
 			return
 		}
 		old := u
@@ -117,6 +156,10 @@ func (g *Gateway) createUser(w http.ResponseWriter, r *http.Request) {
 	k := keyRecord{APIKey: APIKey{ID: identity.NewID(), UserID: u.ID, Name: "account", Role: "user", CreatedAt: u.CreatedAt}, Hash: tokenHash(token)}
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if !g.administersLocked(r) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
 	for _, existing := range g.users {
 		if existing.Name == q.Name {
 			http.Error(w, "user name already registered", http.StatusConflict)
@@ -139,4 +182,57 @@ func (g *Gateway) createUser(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
 	_ = json.NewEncoder(w).Encode(map[string]any{"user": u, "token": token})
+}
+
+// setUserAdmin makes an account a gateway administrator or withdraws that.
+// Existing sessions follow the change with their next request.
+func (g *Gateway) setUserAdmin(w http.ResponseWriter, r *http.Request) {
+	var q struct {
+		Admin *bool `json:"admin"`
+	}
+	if !decodeStrict(w, r, 4096, &q) || q.Admin == nil {
+		http.Error(w, "admin must be true or false", http.StatusBadRequest)
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if !g.administersLocked(r) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	u, ok := g.users[r.PathValue("id")]
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	_, browser := r.Context().Value(consoleContextKey{}).(consoleContext)
+	switch {
+	case u.ID == legacyUser:
+		http.Error(w, "the operator already administers the gateway", http.StatusConflict)
+		return
+	case *q.Admin && u.Disabled:
+		http.Error(w, "this account is disabled", http.StatusConflict)
+		return
+	case !*q.Admin && browser && u.ID == g.requestPrincipal(r).UserID:
+		http.Error(w, "you cannot remove your own administrator role; ask another administrator", http.StatusConflict)
+		return
+	// An administrator's browser login can change every lock. As with a
+	// password reset, a bearer key must not obtain one while a lock is on.
+	case *q.Admin && !u.Admin && !browser && g.anyVaultConfiguredLocked():
+		http.Error(w, "a fleet or gateway lock is configured; turn it off first, or do this from an administrator's browser session", http.StatusForbidden)
+		return
+	}
+	if u.Admin != *q.Admin {
+		old := u
+		u.Admin = *q.Admin
+		g.users[u.ID] = u
+		event := g.auditEventLocked(r, u.ID, actionVerb(u.Admin, "account.admin", "account.admin_remove"), u.Name, u.ID, "")
+		if err := g.commit(change{users: []string{u.ID}, audit: []AuditEvent{event}}); err != nil {
+			g.users[u.ID] = old
+			http.Error(w, "could not persist the administrator role", http.StatusInternalServerError)
+			return
+		}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(u)
 }

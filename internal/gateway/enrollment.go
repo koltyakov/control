@@ -126,7 +126,7 @@ func (g *Gateway) installationAsset(r *http.Request, osName, arch string) (updat
 		}
 		return a, info.Version, nil, nil
 	}
-	if g.options.ReleaseRepo != "" && g.requestPrincipal(r).Role == "superuser" {
+	if g.options.ReleaseRepo != "" && g.requestPrincipal(r).administers() {
 		if d, err := g.fetchRelease(r.Context()); err == nil && d != nil {
 			if a, ok := d.Manifest.Asset(osName, arch); ok {
 				return a, d.Manifest.Version, nil, nil

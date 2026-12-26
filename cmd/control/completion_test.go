@@ -60,7 +60,7 @@ func TestCompletionParsesHelpCommands(t *testing.T) {
 		"machines invites": {"clear"},
 		"keys":             {"create", "list", "rename", "revoke", "remove"},
 		"audit":            {"list", "clear"},
-		"users":            {"create", "list", "revoke"},
+		"users":            {"create", "list", "admin", "revoke"},
 		"update":           {"authorize", "push", "status", "check"},
 		"console":          {"password"},
 	}

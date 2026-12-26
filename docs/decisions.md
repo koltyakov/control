@@ -2197,3 +2197,13 @@ A task keeps its output for later reads. A direct call has no log, so the caller
 MCP hosts treat a tool without annotations as one that may destroy something. Sixteen tools now carry `readOnlyHint`. The hint covers a whole tool, so a tool stays out if any of its arguments can have an effect: `control_system` can take a new sample, `control_mcp_discover` can start a configured process, and `control_upload_status` can settle an upload.
 
 The hints cost 944 bytes of the 29 KiB that all definitions may take. The longest descriptions gave up that space. What they said about permissions and limits is now in the `control_guide` topics of [D245](#d245-server-instructions-fit-the-shortest-client-limit), and the warnings stayed. Vault mode leaves out guide lines about tools that it does not have. `control_tasks` gains the `tag` filter that [D182](#d182-owner-task-tags-and-cancel-by-tag) left to `control_call`, because it needs no new tool.
+
+## D256: Accounts can administer the gateway from the browser
+
+Gateway administration needed the separate `@operator` login, whose own fleet is usually empty. A person who runs both a fleet and the gateway had to switch logins to see an update that was stuck on their own machine. An account can now be an administrator, and the operator login stays for recovery.
+
+The role applies to browser sessions, not to the account's keys. Account keys are stored on machines and used by unattended clients, so a role on the key would put every fleet within reach of one copied file. For the same reason an administrator's account key can no longer reset that account's browser password. Uploading executables still needs the superuser key.
+
+An administrator can change every lock. The gateway already keeps bearer keys from [obtaining a login that can change a configured lock](console.md#lock-worker-access), so granting the role with the superuser key is refused while a lock is configured. An administrator's browser session can still grant it. Withdrawing the role is never refused for that reason, except that nobody can remove their own.
+
+The flag is part of the account's JSON record, so the database schema is unchanged. An older gateway ignores it and drops it when it next writes that account.

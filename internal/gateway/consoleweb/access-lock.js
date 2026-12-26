@@ -2,7 +2,7 @@
 /** @import { ConsoleSession, LockIdentity, LockAllowance, FleetLock, GlobalLock, LockRequest, AllowanceRequest, LockView, LockSetting, LockStatus, MutationGuard } from "./api.js" */
 /** @import { ConsoleActions } from "./state.js" */
 import { api } from "./api.js";
-import { state, requestRefresh } from "./state.js";
+import { state, administers, requestRefresh } from "./state.js";
 import { $, find, errorMessage, esc, icon, known, date, when, timeLeft, plural, toneBadge, empty, panel, toast } from "./ui.js";
 import { formDialog, accessKeyName } from "./dialogs.js";
 
@@ -15,7 +15,7 @@ export async function loadLockView(session) {
   /** @type {GlobalLock | null} */
   let global = null;
   let globalError = "";
-  if (session.role === "superuser") {
+  if (administers(session)) {
     // The operator minimum is optional to this page; a failed read must not
     // hide the fleet's own enforcement state.
     try {
@@ -122,7 +122,7 @@ function lockUpdates(workers, configured) {
 /** @param {LockView} view @returns {string} */
 export function renderLock(view) {
   const fleet = view.fleet,
-    operator = state.session?.role === "superuser",
+    operator = administers(state.session),
     global = globalSetting(view),
     fleetStatus = lockStatus(fleet),
     globalStatus = lockStatus(global),
@@ -145,7 +145,7 @@ export function renderLock(view) {
     notes.push(`Enforced by this fleet's lock.${globalStatus.paused && global?.pausedUntil ? ` The operator minimum is ${pausedUntil(global.pausedUntil)}.` : ""}`);
   else if (globalStatus.active) {
     const own = fleetStatus.paused && fleet.pausedUntil ? pausedUntil(fleet.pausedUntil) : fleetStatus.known ? "off" : "";
-    notes.push(`Enforced by the operator minimum${operator ? "" : ", which only the gateway operator can change"}.${own ? ` This fleet's own lock is ${own}.` : ""}`);
+    notes.push(`Enforced by the operator minimum${operator ? "" : ", which only a gateway administrator can change"}.${own ? ` This fleet's own lock is ${own}.` : ""}`);
   } else {
     const resumes = [fleetStatus.paused && fleet.pausedUntil, globalStatus.paused && global?.pausedUntil]
       .filter((value) => typeof value === "string")
@@ -259,8 +259,8 @@ function changeLock(scope, mode) {
   const view = currentLockView();
   if (!view) throw new Error("The access lock is still loading.");
   const operatorScope = scope === "global";
-  if (operatorScope && (!view.global || state.session?.role !== "superuser"))
-    throw new Error("Only the gateway operator can change the operator minimum.");
+  if (operatorScope && (!view.global || !administers(state.session)))
+    throw new Error("Only a gateway administrator can change the operator minimum.");
   const setting = operatorScope && view.global ? view.global : view.fleet,
     revision = setting.revision,
     path = operatorScope ? "admin/vault" : "fleet/vault",

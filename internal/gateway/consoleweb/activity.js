@@ -2,7 +2,7 @@
 /** @import { AuditPage } from "./api.js" */
 /** @import { ConsoleActions } from "./state.js" */
 import { api } from "./api.js";
-import { state, requestRender } from "./state.js";
+import { state, administers, requestRender } from "./state.js";
 import { $, find, esc, date, plural, toneBadge, empty, table, toast } from "./ui.js";
 import { formDialog } from "./dialogs.js";
 
@@ -36,6 +36,8 @@ const auditActions = {
   "account.create": "Created account",
   "account.disable": "Disabled account",
   "account.password": "Set browser password",
+  "account.admin": "Made administrator",
+  "account.admin_remove": "Removed administrator",
   "update.publish": "Published update",
   "update.check": "Checked for release",
   "gateway.backup": "Backed up gateway database",
@@ -85,7 +87,7 @@ function stamp(value) {
 }
 /** @returns {string} */
 function renderActivity() {
-  const operator = state.session?.role === "superuser",
+  const operator = administers(state.session),
     data = state.auxiliary?.page === "activity" ? state.auxiliary.data : null,
     categories = [
       ["", "All activity"],
@@ -175,7 +177,7 @@ export const activityActions = {
     }
   },
   "clear-audit"() {
-    const operator = state.session?.role === "superuser";
+    const operator = administers(state.session);
     formDialog(
       operator ? "Clear activity for all fleets" : "Clear activity",
       `<p>This removes events from ${operator ? "every fleet on this gateway" : "this fleet"}. The filter on the page does not limit it. ${operator ? "Each affected fleet" : "The log"} keeps a record that it was cleared.</p><label>Remove<select name="keep"><option value="30">Events older than 30 days</option><option value="7">Events older than 7 days</option><option value="">All events</option></select></label>`,

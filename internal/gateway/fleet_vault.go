@@ -169,12 +169,16 @@ func (g *Gateway) vaultBearerDeniedLocked(r *http.Request, p principal, machineI
 // paused one. The operator's login can recover every fleet, so its reset
 // closes while any lock is configured. Its first provisioning closes only for
 // the operator's own fleet or gateway lock, so a tenant cannot prevent
-// global recovery. Caller holds g.mu.
+// global recovery. An administrator account can change every lock too, so its
+// login follows all of them. Caller holds g.mu.
 func (g *Gateway) vaultPasswordResetBlockedLocked(record consolePassword, provisioned bool) bool {
 	if record.Role == roleSuperuser {
 		if !provisioned {
 			return g.fleetVaultConfiguredLocked(legacyUser)
 		}
+		return g.anyVaultConfiguredLocked()
+	}
+	if g.users[record.UserID].Admin {
 		return g.anyVaultConfiguredLocked()
 	}
 	return g.fleetVaultConfiguredLocked(record.UserID)

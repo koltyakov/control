@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -101,6 +102,7 @@ const adminUsage = `
 Superuser gateway commands:
   users create NAME                    Register an isolated user; show its account key once
   users list                           List registered users
+  users admin NAME [--off]             Let a user's browser login administer the gateway, or withdraw that
   users revoke ID                      Disable a user and its credentials
   update authorize [--key-stdin|--check] Save gateway update authorization or verify it without prompting
   update push DIR [--json]              Upload a bundle; print a summary or full deployment JSON
@@ -182,6 +184,35 @@ func parseKeyCreate(args []string) (map[string]string, error) {
 	return request, nil
 }
 
+// setUserAdmin changes one account's gateway administrator role by name or ID.
+func setUserAdmin(ctx context.Context, c client.Admin, name string, admin bool) error {
+	type user struct {
+		ID, Name string
+		Admin    bool
+	}
+	var users []user
+	if err := c.JSON(ctx, http.MethodGet, "/v1/admin/users", nil, &users); err != nil {
+		return err
+	}
+	i := slices.IndexFunc(users, func(u user) bool { return u.Name == name || u.ID == name })
+	if i < 0 {
+		return fmt.Errorf("no user named %q; see control users list", name)
+	}
+	var updated user
+	if err := c.JSON(ctx, http.MethodPatch, "/v1/admin/users/"+url.PathEscape(users[i].ID), map[string]bool{"admin": admin}, &updated); err != nil {
+		if strings.Contains(err.Error(), "405 ") {
+			return errors.New("this gateway does not support administrator accounts; update the gateway first")
+		}
+		return err
+	}
+	if updated.Admin {
+		fmt.Printf("%s now administers the gateway. Reload the web console at %s.\n", updated.Name, c.URL)
+	} else {
+		fmt.Printf("%s no longer administers the gateway.\n", updated.Name)
+	}
+	return nil
+}
+
 func adminCLI(ctx context.Context, c client.Admin, args []string) error {
 	help := len(args) < 2 || args[1] == "--help" || args[1] == "help"
 	role, authErr := c.AuthRole(ctx)
@@ -216,6 +247,14 @@ func adminCLI(ctx context.Context, c client.Admin, args []string) error {
 		err = c.JSON(ctx, http.MethodPost, "/v1/admin/users", map[string]string{"name": args[2]}, &result)
 	case "users list":
 		err = c.JSON(ctx, http.MethodGet, "/v1/admin/users", nil, &result)
+	case "users admin":
+		flags := flag.NewFlagSet("users admin", flag.ContinueOnError)
+		flags.SetOutput(io.Discard)
+		off := flags.Bool("off", false, "withdraw the administrator role")
+		if len(args) < 3 || strings.HasPrefix(args[2], "-") || flags.Parse(args[3:]) != nil || flags.NArg() != 0 {
+			return errors.New("usage: control users admin NAME [--off]")
+		}
+		return setUserAdmin(ctx, c, args[2], !*off)
 	case "users revoke":
 		if len(args) != 3 {
 			return errors.New("usage: control users revoke ID")

@@ -1500,7 +1500,7 @@ async function assertAccessLockFixtures(browser) {
     server.fleet.globalEnabled = true;
     await refreshPage(page);
     summary = await lockSummary(page);
-    assert.match(summary, /^Locked New work .* Enforced by the operator minimum, which only the gateway operator can change\. This fleet's own lock is paused until .*\(in 1h 2\dm\)\.$/);
+    assert.match(summary, /^Locked New work .* Enforced by the operator minimum, which only a gateway administrator can change\. This fleet's own lock is paused until .*\(in 1h 2\dm\)\.$/);
     await page.locator('[data-action="lock-enable"][data-id="fleet"]').filter({ hasText: "Lock this fleet" }).click();
     await submitModal(page);
     await page.locator("#dialog").waitFor({ state: "hidden" });
@@ -4514,7 +4514,35 @@ try {
 
   await login(page, "@operator");
   await pageLink(page, "users");
-  await page.getByText("browser-owner", { exact: true }).waitFor();
+  const ownerRow = page.locator("tbody tr").filter({ has: page.getByText("browser-owner", { exact: true }) });
+  await ownerRow.getByRole("button", { name: "Make administrator", exact: true }).click();
+  await submitModal(page);
+  await ownerRow.getByText("Administrator", { exact: true }).waitFor();
+  // An administrator account keeps its own fleet and gains the gateway pages.
+  const adminContext = await page.context().browser().newContext();
+  try {
+    const admin = await adminContext.newPage();
+    await login(admin, "browser-owner");
+    await pageLink(admin, "users");
+    assert.equal(await admin.locator("#menu-role").textContent(), "Administrator");
+    const own = admin.locator("tbody tr").filter({ has: admin.getByText("browser-owner", { exact: true }) });
+    await own.getByText("Your account", { exact: true }).waitFor();
+    assert.equal(await own.getByRole("button").count(), 0, "An administrator must not lock themselves out");
+    await pageLink(admin, "updates");
+    await admin.locator("#deployment-details").waitFor();
+    await pageLink(admin, "activity");
+    await admin.getByRole("columnheader", { name: "Fleet", exact: true }).waitFor();
+    // Withdrawing the role hides the pages after the next sign-in or reload.
+    await ownerRow.getByRole("button", { name: "Remove administrator", exact: true }).click();
+    await submitModal(page);
+    await ownerRow.getByRole("button", { name: "Make administrator", exact: true }).waitFor();
+    await admin.reload();
+    await admin.locator("#app").waitFor({ state: "visible" });
+    assert.equal(await admin.locator("#operator-nav").isVisible(), false);
+    assert.equal(await admin.locator("#menu-role").textContent(), "Fleet owner");
+  } finally {
+    await adminContext.close();
+  }
   await pageLink(page, "updates");
   await page.locator("#deployment-details summary").click();
   await refreshPage(page);

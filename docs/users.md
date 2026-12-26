@@ -37,6 +37,20 @@ Bob follows the same flow with his account key. He can also name a machine `rend
 
 To also execute requested work on an orchestrator machine, run `control setup --name alice-laptop --client opencode`. Setup reuses the account login, issues a separate common key for the node, and installs its background startup. Use a different name on each machine. See [startup contexts](installation.md#choose-a-startup-context) before selecting a service account.
 
+## Make an account an administrator
+
+An account can administer the gateway from the [web console](console.md), so you do not need a second login for it. With the superuser key:
+
+```sh
+control users admin alice
+```
+
+Alice reloads the console and gets the **Administration** pages: Accounts and Updates. She also sees every fleet's activity and can change the lock that covers every fleet. She keeps her own fleet, and cannot see or control other fleets' machines. Administrators can appoint and remove each other on the **Accounts** page. `control users admin alice --off` withdraws the role, and open sessions lose it with their next request.
+
+The role belongs to browser sessions only. Alice's CLI keys keep their fleet scope, so publishing a bundle with `control update push` still needs the superuser key. Because an administrator can manage every account, her account key can no longer reset her browser password. Change it on the Account page, or with the superuser key. If a copy of the account key may exist, set a new browser password after granting the role.
+
+While a fleet or gateway lock is configured, only an administrator's browser session can grant the role. Turn the lock off first to use the command. An administrator cannot remove their own role or disable their own account. The role needs a configured `CONTROL_SUPERUSER_KEY`, as the `@operator` login does.
+
 ## Credential roles
 
 | Credential | Scope |
@@ -45,11 +59,12 @@ To also execute requested work on an orchestrator machine, run `control setup --
 | Orchestrator key | Initiate work as an account client in the issuing fleet; cannot administer the fleet or enroll machines |
 | Common key | Enroll and discover machines in its owning fleet; no account, fleet-management, or update administration |
 | Redeemed installation key | Common permissions, with registration restricted to its bound identity, name, OS, and architecture |
+| Administrator account's browser session | Everything its account can do, plus accounts, release checks, rollout status, the gateway-wide lock and every fleet's activity; no executable uploads and no access to other fleets' machines |
 | Gateway superuser | Provision/disable accounts and publish gateway-wide software updates; fleet management and account-client execution operate only on the operator's legacy fleet |
 
 Account owners can also set, override and remove machine labels on the gateway with `control machines label` or the console. Labels remain discovery and selection metadata that grant no authority, and common keys cannot change them. See [owner labels](protocol.md#owner-labels).
 
-Users issue, list, rename, and revoke their own keys with `control keys create|list|rename|revoke`. `control keys create NAME --role orchestrator` issues a key for execution and discovery; the default `--role common` grants enrollment and discovery. `PATCH /v1/fleet/keys/{id}` with `{"name":...}` changes only the label. Permissions are fixed at issuance. Fleet managers cannot issue account keys for other users, change credential ownership, publish executable updates, or inspect gateway-wide rollout status. Fleet-management commands appear in help for keys with that permission. Gateway administration appears only for the superuser.
+Users issue, list, rename, and revoke their own keys with `control keys create|list|rename|revoke`. `control keys create NAME --role orchestrator` issues a key for execution and discovery; the default `--role common` grants enrollment and discovery. `PATCH /v1/fleet/keys/{id}` with `{"name":...}` changes only the label. Permissions are fixed at issuance. Fleet managers cannot issue account keys for other users, change credential ownership, publish executable updates, or inspect gateway-wide rollout status. Fleet-management commands appear in help for keys with that permission. Gateway administration commands appear only for the superuser.
 
 Only account-authenticated client sessions initiate execution authority. Enrolling a node with an account key does not grant its node identity that authority. Keep account keys off execution workers, since someone who steals one can authenticate a new orchestrator client. Worker installation/common keys do not independently execute peer commands, including through the local API or a new common-key client session.
 
@@ -115,9 +130,10 @@ To split an old shared pool into new accounts, enroll fresh node identities unde
 
 | Endpoint | Permission | Result |
 | --- | --- | --- |
-| `POST /v1/admin/users` | Superuser | JSON `name`; returns `user` and one-time `token` |
-| `GET /v1/admin/users` | Superuser | Registered users, without credentials |
-| `DELETE /v1/admin/users/{id}` | Superuser | Disable that account and its credentials |
+| `POST /v1/admin/users` | Administrator | JSON `name`; returns `user` and one-time `token` |
+| `GET /v1/admin/users` | Administrator | Registered users, without credentials |
+| `PATCH /v1/admin/users/{id}` | Administrator | JSON `admin`; grant or withdraw the [administrator role](#make-an-account-an-administrator) |
+| `DELETE /v1/admin/users/{id}` | Administrator | Disable that account and its credentials |
 | `GET /v1/auth` | Authenticated | `role`, `userId`, management capabilities, and features such as `machineLabels` |
 | `PUT /v1/console/password` | Account owner or superuser | Set own browser password; superuser may select an existing account by `username` |
 | `GET /v1/nodes` | Authenticated | Only the credential owner's fleet |
@@ -131,5 +147,7 @@ To split an old shared pool into new accounts, enroll fresh node identities unde
 | `DELETE /v1/fleet/nodes/{id}` | Fleet owner | Forget own offline registration |
 | `PATCH /v1/fleet/nodes/{id}` | Fleet owner | Enable/disable with JSON `disabled`, rename with JSON `name`, or change owner labels with JSON `labels` |
 | `DELETE /v1/fleet/nodes/{id}?stop=true` | Fleet owner | Unregister own machine regardless of online state or lifecycle support |
+
+Administrator means the superuser key, the `@operator` login, or an administrator account's browser session.
 
 The older `/v1/admin/keys`, `/v1/admin/installations`, and `/v1/admin/nodes/{id}` aliases remain superuser-only and operate on the legacy fleet. They do not provide a cross-user route. Account IDs cannot be reassigned or deleted; `users revoke` disables the account. The legacy operator fleet cannot be disabled through this endpoint.

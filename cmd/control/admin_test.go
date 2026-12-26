@@ -46,6 +46,24 @@ func TestHelpAndCommandsRequireSuperuser(t *testing.T) {
 	if err = adminCLI(ctx, user, []string{"users", "list"}); err == nil {
 		t.Fatal("user accessed gateway account management")
 	}
+	operator := client.Admin{URL: server.URL, Key: super}
+	for _, tc := range []struct {
+		args []string
+		ok   bool
+	}{
+		{[]string{"users", "admin", "alice"}, true},
+		{[]string{"users", "admin", "alice", "--off"}, true},
+		{[]string{"users", "admin"}, false},
+		{[]string{"users", "admin", "--off"}, false},
+		{[]string{"users", "admin", "nobody"}, false},
+	} {
+		if err = adminCLI(ctx, operator, tc.args); (err == nil) != tc.ok {
+			t.Errorf("%v: %v", tc.args, err)
+		}
+	}
+	if err = adminCLI(ctx, user, []string{"users", "admin", "alice"}); err == nil {
+		t.Fatal("an account key granted itself administration")
+	}
 }
 
 func TestMachineCommandReportsAuthenticationFailures(t *testing.T) {

@@ -74,6 +74,9 @@ func (g *Gateway) setGlobalVaultLocked(r *http.Request, revision int64, enabled 
 	if !g.consolePolicySessionLiveLocked(r) {
 		return globalVaultState{}, http.StatusUnauthorized, errors.New("session expired; sign in again")
 	}
+	if !g.administersLocked(r) {
+		return globalVaultState{}, http.StatusForbidden, errors.New("forbidden")
+	}
 	if revision != g.globalVault.Revision {
 		return globalVaultState{}, http.StatusConflict, errors.New("gateway lock changed; reload before editing")
 	}

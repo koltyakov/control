@@ -2,7 +2,7 @@
 /** @import { ConsoleSession, FleetKey, FleetLock } from "./api.js" */
 /** @import { ConsoleActions, Auxiliary } from "./state.js" */
 import { api } from "./api.js";
-import { state, changes } from "./state.js";
+import { state, administers, changes } from "./state.js";
 import { $, find, errorMessage, formFields, age, empty, clock, enhanceSelects, toast, clearToast } from "./ui.js";
 import { drawMesh, revealPassword } from "./login.js";
 import { tableActions, loadMachineOrder, groupedMachines, renderOverview, renderMachinesPage, layoutMachineTable } from "./machines.js";
@@ -147,14 +147,14 @@ function showApp(session) {
   $("#profile-name").textContent = session.username;
   $("#menu-name").textContent = session.username;
   $("#menu-role").textContent =
-    session.role === "superuser" ? "Gateway operator" : "Fleet owner";
+    session.role === "superuser" ? "Gateway operator" : administers(session) ? "Administrator" : "Fleet owner";
   $("#profile-role").textContent = $("#menu-role").textContent;
   $("#gateway-host").textContent = location.host;
   $("#avatar").textContent = session.username
     .replace("@", "")
     .slice(0, 1)
     .toUpperCase();
-  $("#operator-nav").hidden = session.role !== "superuser";
+  $("#operator-nav").hidden = !administers(session);
   startNotices();
   history.replaceState(null, "", "/console" + (location.hash || "#overview"));
   navigate();
@@ -335,7 +335,7 @@ export async function refresh(manual = false) {
     syncNotices(manual);
     updateInstallationProxies();
     $("#nav-count").textContent = String(groupedMachines(snapshot.nodes).length);
-    $("#nav-update-alert").hidden = session.role !== "superuser" || !snapshot.gateway?.updateAttention;
+    $("#nav-update-alert").hidden = !administers(session) || !snapshot.gateway?.updateAttention;
     $("#gateway-host").textContent = snapshot.gateway?.url || location.host;
     $("#gateway-host").title = $("#gateway-host").textContent;
     /** @type {Auxiliary | null} */
@@ -393,7 +393,7 @@ function navigate() {
   let page = location.hash.slice(1) || "overview";
   if (
     !pages[page] ||
-    (["users", "updates"].includes(page) && state.session.role !== "superuser")
+    (["users", "updates"].includes(page) && !administers(state.session))
   )
     page = "overview";
   if (state.page === "events" && page !== "events") leaveEventsPage();
@@ -404,7 +404,7 @@ function navigate() {
   banner("");
   const title = pages[page];
   $("#page-title").textContent = title;
-  $("#page-scope").textContent = page === "activity" && state.session.role === "superuser" ? "All fleets" : "";
+  $("#page-scope").textContent = page === "activity" && administers(state.session) ? "All fleets" : "";
   $("#page-scope").hidden = !$("#page-scope").textContent;
   // Refresh never re-renders the password form, so it has nothing to update there.
   $("[data-action=refresh]").hidden = page === "account";
