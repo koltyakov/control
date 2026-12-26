@@ -291,8 +291,7 @@ nav a {
   font-weight: 500;
   white-space: nowrap;
 }
-nav a .icon,
-.machine-drag-handle .icon {
+nav a .icon {
   width: 18px;
   height: 18px;
   stroke-width: 1.75;

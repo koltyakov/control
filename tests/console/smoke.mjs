@@ -2489,10 +2489,10 @@ async function assertInstallIcons(row, expected) {
   const icons = await row.locator(".install-icon").evaluateAll((elements) => elements.map((element) => ({
     label: element.getAttribute("aria-label"), title: element.title, control: !!element.closest("button, a, [tabindex='0']:not(.machine-table)"),
     size: Math.round(element.querySelector("svg").getBoundingClientRect().width), text: element.textContent,
-    dimmed: getComputedStyle(element).opacity !== "1", struck: getComputedStyle(element, "::after").content !== "none",
+    dimmed: getComputedStyle(element).opacity !== "1", badge: getComputedStyle(element, "::after").content !== "none",
   })));
   const offline = (label) => label.endsWith(" · Offline"), mixed = !expected.every(offline);
-  assert.deepEqual(icons, expected.map((label) => ({ label, title: label, control: false, size: 14, text: "", dimmed: mixed && offline(label), struck: false })));
+  assert.deepEqual(icons, expected.map((label) => ({ label, title: label, control: false, size: 14, text: "", dimmed: false, badge: mixed && offline(label) })));
   assert.equal(await row.locator(".context-choice").count(), 0, "Rows must not switch contexts");
 }
 async function selectContext(page, row, label) {
@@ -4315,6 +4315,9 @@ try {
   await page.locator("#machine-search").waitFor();
   assert.equal(await page.locator(".machine-table tbody tr").count(), 6, "All machines must include offline and disabled machines");
   const visualRow = (name) => page.locator(".machine-table tbody tr").filter({ hasText: name });
+  const platformMark = (name) => visualRow(name).locator(".os-icon svg").evaluate((svg) => svg.innerHTML),
+    marks = await Promise.all(["build-linux-01", "design-mac"].map(platformMark));
+  assert.notEqual(marks[0], marks[1], "Platforms must have their own marks");
   await assertInstallIcons(visualRow("build-linux-01"), ["System service, starts at boot"]);
   await assertInstallIcons(visualRow("design-mac"), ["User session, runs while signed in"]);
   await assertInstallIcons(visualRow("workstation"), []);

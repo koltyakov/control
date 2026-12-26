@@ -171,7 +171,7 @@ function installIcons(node) {
         ? ["Updating", statusDetail(context)].filter(Boolean).join(" · ")
         : context.online ? "" : "Offline";
       const text = label[1] + (detail ? " · " + detail : "");
-      return `<span class="install-icon${detail === "Offline" && available ? " offline" : ""}" role="img" data-context="${esc(context.id)}" aria-label="${esc(text)}" title="${esc(text)}">${icon(typeOf(context) === "user" ? "user" : "gear")}</span>`;
+      return `<span class="install-icon${detail === "Offline" && available ? " offline" : ""}" role="img" data-context="${esc(context.id)}" aria-label="${esc(text)}" title="${esc(text)}">${icon(typeOf(context) === "user" ? "user" : "shield")}</span>`;
     })
     .join("");
 }
@@ -366,7 +366,7 @@ function machineRows(nodes, showGPUs) {
       detail = statusDetail(n),
       version = n.software?.version || "Unknown version";
     const platformIcon =
-      (/** @type {Record<string, string>} */ ({ darwin: "laptop", windows: "windows", linux: "gateway" }))[n.os] ||
+      (/** @type {Record<string, string>} */ ({ darwin: "mac", windows: "windows", linux: "linux" }))[n.os] ||
       "machine";
     return `<tr data-id="${esc(n.id)}" data-order-key="${esc(machineOrderKey(n))}">
       <td class="name-column"><div class="machine-cell">
@@ -508,7 +508,7 @@ function machinePanel(overview) {
       );
   if (overview)
     return panel(
-      `Online and updating <span class="machine-count">${rows.length}</span>`,
+      `Online <span class="machine-count">${rows.length}</span>`,
       body,
       all.length
         ? `<a href="#machines" data-action="filter-machines" data-filter="all">All ${plural(all.length, "machine")}${icon("arrow")}</a>`

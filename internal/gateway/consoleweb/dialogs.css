@@ -6,10 +6,6 @@
   margin: 0;
   font-size: 13px;
 }
-.metadata.padded,
-.padded {
-  padding: 20px;
-}
 .metadata dt {
   color: var(--muted);
 }

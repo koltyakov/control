@@ -70,7 +70,13 @@ export const icons = {
     '<rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/>',
   laptop:
     '<rect x="5" y="3" width="14" height="13" rx="1"/><path d="m5 16-3 4h20l-3-4"/>',
-  windows: '<path d="M3 4h8v7H3zm10 0h8v7h-8zM3 13h8v7H3zm10 0h8v7h-8z"/>',
+  // Solid platform marks. Tux is cut out with the color of the tile behind it.
+  mac:
+    '<path fill="currentColor" stroke="none" d="M12 6c-.2-2.8 2-5 4.8-5-.1 2.7-2.2 5-4.8 5Zm8.4 2.4c-3.4 2.1-3.4 7 .6 8.6-1.2 3-3 6-5.1 6-1.4 0-2.2-1-3.9-1-1.6 0-2.6 1-3.9 1C5.7 23 2 17.4 2 12.6 2 8.7 4.5 6 7.8 6c1.6 0 3 1.1 4.1 1.1 1 0 2.7-1.2 4.6-1.2 1.6 0 3 .8 3.9 2.5Z"/>',
+  windows:
+    '<path fill="currentColor" stroke="none" d="M2 2h9.3v9.3H2zm10.7 0H22v9.3h-9.3zM2 12.7h9.3V22H2zm10.7 0H22V22h-9.3z"/>',
+  linux:
+    '<path fill="currentColor" stroke="none" fill-rule="evenodd" d="M12 1c-4 0-5 3.4-5 6.7 0 2.3-4.5 6.2-3.8 10l3 2.2c3.8 2.6 7.8 2.6 11.6 0l3-2.2C21.5 14 17 10 17 7.7 17 4.4 16 1 12 1Zm0 9c3.6-2 7.4 10 0 10S8.4 8 12 10ZM11.6 6.8a1.3 1.9 0 1 0-2.6 0 1.3 1.9 0 1 0 2.6 0Zm3.4 0a1.3 1.9 0 1 0-2.6 0 1.3 1.9 0 1 0 2.6 0Z"/><path fill="var(--mark-background)" stroke-width="1.2" d="m9 9 3-1.4L15 9l-3 1.8ZM2 20l1-3 2.8-.6L9 21l-1 1.4-6-1ZM22 20l-1-3-2.8-.6L15 21l1 1.4 6-1Z"/><path d="M10.6 6.6v.3m2.8-.3v.3"/>',
   invitation:
     '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 6 9 7 9-7"/>',
   key: '<circle cx="8" cy="8" r="5"/><path d="m12 12 9 9m-3-3 3-3m-6 0 3-3"/>',
@@ -94,7 +100,8 @@ export const icons = {
   trash: '<path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/>',
   undo: '<path d="m9 4-6 6 6 6M3 10h12a6 6 0 0 1 0 12h-2"/>',
   close: '<path d="m6 6 12 12M6 18 18 6"/>',
-  gear: '<path d="M10.6 4.5L10.8 1.6L13.2 1.6L13.4 4.5L16.3 5.7L18.6 3.8L20.2 5.4L18.3 7.7L19.5 10.6L22.4 10.8L22.4 13.2L19.5 13.4L18.3 16.3L20.2 18.6L18.6 20.2L16.3 18.3L13.4 19.5L13.2 22.4L10.8 22.4L10.6 19.5L7.7 18.3L5.4 20.2L3.8 18.6L5.7 16.3L4.5 13.4L1.6 13.2L1.6 10.8L4.5 10.6L5.7 7.7L3.8 5.4L5.4 3.8L7.7 5.7Z"/><circle cx="12" cy="12" r="3"/>',
+  shield:
+    '<path d="M12 2 21 5.5V11C21 16.5 17 20 12 22 7 20 3 16.5 3 11V5.5Z"/><path fill="currentColor" stroke="none" d="M12 2V22C7 20 3 16.5 3 11V5.5Z"/>',
   user: '<circle cx="12" cy="8" r="4"/><path d="M4 21v-1a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v1"/>',
   minus: '<path d="M5 12h14"/>',
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',

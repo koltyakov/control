@@ -334,28 +334,31 @@
   max-width: 23ch;
 }
 .os-icon {
+  --mark-background: var(--platform);
   display: grid;
   place-items: center;
   width: 36px;
   height: 36px;
-  background: var(--table-head);
+  background: var(--mark-background);
   border-radius: 9px;
-  color: var(--muted);
+  color: var(--platform-mark);
   flex-shrink: 0;
+}
+.os-icon .icon {
+  width: 20px;
+  height: 20px;
+  stroke-width: 2;
 }
 .machine-drag-handle {
   border: 1px solid transparent;
-  background: var(--soft);
-  color: var(--nav-text);
   padding: 0;
   cursor: grab;
   touch-action: none;
   user-select: none;
 }
 .machine-drag-handle:hover {
-  background: var(--action-soft);
-  border-color: var(--focus);
-  color: var(--action);
+  --mark-background: var(--action);
+  color: var(--action-text);
 }
 .reordering-machines,
 .reordering-machines * {
@@ -436,6 +439,7 @@
 }
 /* What kind of installation this is, at a glance. Not a control. */
 .install-icon {
+  position: relative;
   flex-shrink: 0;
   align-self: center;
   color: var(--muted);
@@ -445,11 +449,17 @@
   height: 14px;
   stroke-width: 2;
 }
-.install-icon.offline {
-  opacity: 0.45;
-}
-.install-icon + .install-icon {
-  margin-left: -4px;
+/* A minus badge marks the unavailable half of a Hybrid host. */
+.install-icon.offline::after {
+  content: "";
+  position: absolute;
+  right: -4px;
+  bottom: -3px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: linear-gradient(var(--panel), var(--panel)) center / 5px 1.5px no-repeat var(--yellow);
+  box-shadow: 0 0 0 1.5px var(--panel);
 }
 .context-switch {
   display: inline-flex;
