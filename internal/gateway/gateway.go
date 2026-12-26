@@ -46,7 +46,13 @@ type Hello struct {
 	RelayDrain       bool   `json:"relayDrain,omitempty"`
 	// EventHints asks for events.available packets. Peers set it only for a
 	// gateway that advertises eventHints; older ones cannot verify the proof.
-	EventHints     bool   `json:"eventHints,omitempty"`
+	EventHints bool `json:"eventHints,omitempty"`
+	// Instance and Attempt let a peer replace its own earlier connection.
+	// Instance is random for each running peer. Attempt counts its logins, so
+	// that one it gave up on cannot end a later connection. Peers set them only
+	// for a gateway that advertises gatewayInstance.
+	Instance       string `json:"instance,omitempty"`
+	Attempt        uint64 `json:"attempt,omitempty"`
 	OwnerKey       []byte `json:"ownerKey,omitempty"`
 	OwnerSignature []byte `json:"ownerSignature,omitempty"`
 	Signature      []byte `json:"signature"`
@@ -68,6 +74,9 @@ func (h Hello) Message(challenge []byte) []byte {
 	}
 	if h.EventHints {
 		b = append(b, []byte("control-event-hints-v1\x00")...)
+	}
+	if h.Instance != "" {
+		b = fmt.Appendf(b, "control-gateway-instance-v1\x00%s\x00%d\x00", h.Instance, h.Attempt)
 	}
 	if len(h.NodeBytes) != 0 {
 		b = append(b, []byte("control-node-bytes-v1\x00")...)
@@ -112,6 +121,10 @@ type connection struct {
 	relay             *relayScheduler
 	writeBuffer       []byte // Owned exclusively by writePackets.
 	writing           socketWrite
+	cancel            context.CancelFunc // Ends the connection.
+	gone              chan struct{}      // Closed once it is unregistered.
+	instance          string             // From the login, as is attempt.
+	attempt           uint64
 	queued            atomic.Int64 // Relay payload bytes waiting in out.
 	queues            *packetQueues
 	keyID             string
@@ -514,6 +527,7 @@ func (g *Gateway) connectPeer(w http.ResponseWriter, r *http.Request, client boo
 	// Only proof-verified handshakes hydrate identity caches. In particular,
 	// admission rejection must not wait behind the mutation lock just to trim.
 	defer g.trimIdentityCache()
+	g.retireReplaced(handshake, n.ID, reservation.user, hello)
 	g.mu.Lock()
 	p := g.authenticateLocked(bearer(r))
 	if err := g.loadIdentityLocked(n.ID); err != nil {
@@ -591,8 +605,9 @@ func (g *Gateway) connectPeer(w http.ResponseWriter, r *http.Request, client boo
 		}
 	}
 	if existing, exists := g.peers[n.ID]; exists {
-		// A proof-verified reconnect usually means the previous socket died on
-		// an old network path. Probe it now so a stale registration clears in
+		// retireReplaced handled a later login of the same running peer. This is
+		// an older version, a restarted process or a copy of the identity, and the
+		// previous socket may have died on an old network path. Probe it now so a stale registration clears in
 		// seconds instead of after a full heartbeat period; a live duplicate
 		// still answers and keeps its registration.
 		existing.requestProbe()
@@ -605,7 +620,7 @@ func (g *Gateway) connectPeer(w http.ResponseWriter, r *http.Request, client boo
 		_ = ws.Close(websocket.StatusTryAgainLater, "new identity rate limit reached")
 		return
 	}
-	c := &connection{client: client, ws: ws, out: make(chan *protocol.Packet, relayQueuePackets),
+	c := &connection{client: client, cancel: cancel, gone: make(chan struct{}), instance: hello.Instance, attempt: hello.Attempt, ws: ws, out: make(chan *protocol.Packet, relayQueuePackets),
 		keyID: p.KeyID, userID: p.UserID, heartbeat: hello.GatewayHeartbeat, relayDrain: hello.RelayDrain, eventHints: hello.EventHints, pong: make(chan string, 1), probe: make(chan struct{}, 1), lanDiscovery: n.LANDiscovery, machineStatePush: n.MachineStatePush && !client, lockUnenforced: !client && !n.FleetVaultCheck, relay: newRelayScheduler(),
 		queues: &packetQueues{local: packetBudget{limit: relayQueueBytes}, global: &g.admission.packets, account: &reservation.account.packets, rejected: g.admission}}
 	if !client && n.LANDiscovery {
@@ -741,6 +756,7 @@ func (g *Gateway) connectPeer(w http.ResponseWriter, r *http.Request, client boo
 	}
 	g.mu.Unlock()
 	g.counters.connects.Add(1)
+	defer close(c.gone)
 	defer func() {
 		g.counters.disconnects.Add(1)
 		g.mu.Lock()
@@ -874,6 +890,9 @@ func verifyHello(handshake context.Context, ws *websocket.Conn, client bool) (He
 	}
 	n, err := hello.RegisteredNode()
 	if err != nil {
+		return Hello{}, model.Node{}, "", false
+	}
+	if hello.Instance != "" && !validInstance(hello.Instance) {
 		return Hello{}, model.Node{}, "", false
 	}
 	if hello.Client != client || hello.Version != model.Version || !validName.MatchString(n.Name) || len(n.PublicKey) != ed25519.PublicKeySize || identity.ID(n.PublicKey) != n.ID {

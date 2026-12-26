@@ -67,6 +67,7 @@ func (p *Peer) connect(ctx context.Context) (*websocket.Conn, error) {
 		LANDiscovery      bool     `json:"lanDiscovery"`
 		LANView           bool     `json:"lanView"`
 		GatewayHeartbeat  bool     `json:"gatewayHeartbeat"`
+		GatewayInstance   bool     `json:"gatewayInstance"`
 		TelemetryLiveness bool     `json:"telemetryLiveness"`
 		RelayDrain        bool     `json:"relayDrain"`
 		EventHints        bool     `json:"eventHints"`
@@ -174,6 +175,11 @@ func (p *Peer) connect(ctx context.Context) (*websocket.Conn, error) {
 		p.mu.Unlock()
 		hello := gateway.Hello{Version: model.Version, Node: node, Client: p.cfg.Client, GatewayHeartbeat: scope.GatewayHeartbeat, RelayDrain: scope.RelayDrain,
 			EventHints: scope.EventHints && (!p.cfg.Client || p.cfg.EventHints)}
+		if scope.GatewayInstance {
+			// This peer closed its previous socket, so the gateway need not
+			// check whether that one is alive.
+			hello.Instance, hello.Attempt = p.instance, p.connectAttempts.Add(1)
+		}
 		if nodeBytes {
 			// Sign the exact registration bytes so a gateway that does not know
 			// a newer field ignores it instead of failing signature verification.

@@ -254,7 +254,7 @@ func (p *Peer) beginDialLocked(target string, key sessionKey) *sessionDial {
 	default:
 		return nil
 	}
-	dialCtx, cancel := context.WithTimeout(p.ctx, 20*time.Second)
+	dialCtx, cancel := context.WithTimeout(p.ctx, dialTimeout)
 	d := &sessionDial{done: make(chan struct{}), cancel: cancel, generation: p.networkGeneration}
 	p.pending[key] = d
 	p.wg.Add(1)

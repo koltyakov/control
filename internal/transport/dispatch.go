@@ -163,7 +163,11 @@ func (p *Peer) receive(msg *protocol.Packet) {
 		}
 		select {
 		case p.setups <- struct{}{}:
-			ctx, cancel := context.WithTimeout(p.ctx, 20*time.Second)
+			timeout := 20 * time.Second
+			if len(msg.Data) == 0 { // A relay carries no offer.
+				timeout = relaySetupTimeout
+			}
+			ctx, cancel := context.WithTimeout(p.ctx, timeout)
 			setup := &incomingSetup{remote: msg.From, cancel: cancel, candidates: make(chan webrtc.ICECandidateInit, maxTrickleCandidates)}
 			p.mu.Lock()
 			p.incomingSetups[msg.Session] = setup

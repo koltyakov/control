@@ -1990,7 +1990,7 @@ The gateway cannot see or enforce these limits. They protect a receiver from its
 
 ## D226: Keep slow sessions open and name why a session ended
 
-Yamux closes a session when a frame waits ten seconds to be written. With 4 MiB queued ahead of it, that happened to every transfer below about 3.5 Mbps. Bulk and interactive lanes now allow 60 seconds. The control lane keeps its short limits because it carries little data and should notice a dead path quickly.
+Yamux closes a session when a frame waits ten seconds to be written. With 4 MiB queued ahead of it, that happened to every transfer below about 3.5 Mbps. Bulk and interactive lanes now allow 60 seconds. The control lane keeps its short limits because it carries little data and should notice a dead path quickly. [D238](#d238-starting-windows-count-against-the-shared-budget) changes that for relayed sessions, and the limit to 90 seconds.
 
 A lost session reached stream readers as a normal end of stream, and the actual reason was written to a discarded log. Record the first cause as one of a few fixed words, return it with the stream error, count it, and share it with the other side where that side cannot know it. Report a lost session as an unexpected end, except when the other side closed or left, because it may have finished the stream first. Fixed words keep addresses and payloads out of diagnostics.
 
@@ -2059,3 +2059,23 @@ Packets from the endpoint now extend a write as they extend a heartbeat: it fail
 A blocked write must not hold up a reconnecting identity. A reconnect request limits the write to the three seconds that the check itself allows, counted from the start of the write. One that has been blocked for longer ends at once. If a challenge for a reconnect is already outstanding, a write that starts later ends at its deadline unless the echo has arrived. An echo from before the request does not answer it.
 
 Ending any write as soon as a request arrives was rejected. A socket write cannot be resumed, so ending it closes the connection. During a transfer to a slow endpoint almost every moment falls into some write, and a duplicate connection attempt would then end a live registration without a check. The cost is that a reconnect can wait up to three seconds for the write and three more for the check.
+
+## D238: Starting windows count against the shared budget
+
+With four transfers to one receiver at 1.5 Mbps or less, new requests failed for as long as the transfers ran. The windows of [D234](#d234-limit-relay-data-in-flight-by-what-arrived-recently) should have kept three seconds of data in flight, but 2 MiB were on their way, 11 seconds at 1.5 Mbps. Nearly all of that waited in socket and network buffers, where the gateway cannot let a request pass it.
+
+A link without data for two seconds counted as idle and got its idle window of 512 KiB again, outside the budget. On a slow path every link waits that long behind the others. The delay then broke requests in three ways. The control session closed when a stream was not accepted within 15 seconds or a keepalive not answered within 10, which also ended every other request on it. Its replacement needed an answer and a TLS exchange, each behind the same queue, within 15 seconds. So one timeout made the next more likely.
+
+A link now stays active until as much data arrived as all links had outstanding at its last claim, or until nothing arrives on any link for two seconds. A link that starts beside active ones gets what they leave of the budget, at least the minimum, which is now 128 KiB. In a simulation this reduced the data in flight from 2 MiB to 0.5 MiB without changing the throughput between 20 and 400 Mbps.
+
+Relayed control sessions now have the same limits as other lanes, because their packets wait in the same queue. The gateway detects a dead peer within 15 seconds and tells the other side, so the short limits added little there. They remain on direct paths. The common limit is 90 seconds instead of 60. After a sudden slowdown the smaller windows let a sender wait for the whole backlog, 54 seconds from 50 to 0.7 Mbps. A relay setup may take 30 seconds instead of 15, and only runs as long as a caller waits for it.
+
+Letting requests pass queued data in the gateway was rejected for now. The queue is in the kernel's send buffers, and usually in those of a reverse proxy.
+
+## D239: A running peer replaces its own gateway connection
+
+A reconnecting identity was refused until the gateway had checked its old connection, which took up to three seconds and three more for a write in progress ([D237](#d237-packets-extend-a-blocked-gateway-write)). Ending that write at once would have dropped live connections: the gateway cannot tell a write that is slow from one that is stuck on an abandoned path.
+
+The peer can tell. It holds one connection at a time and closes it before the next login. Each login therefore carries a random instance, which identifies the running peer, and an attempt number, both signed. A login with the same instance and a higher attempt ends the registered connection at once and takes its place. The number keeps a login that the peer gave up on, and that arrives late, from ending a newer connection.
+
+A copied identity or a restarted process has another instance, and older versions send none. They still go through the check, so a live registration is only replaced by the peer that owns it.

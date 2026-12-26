@@ -166,6 +166,8 @@ type Peer struct {
 	// readIdle overrides gatewayReadIdle in tests.
 	readIdle         time.Duration
 	gatewaySession   atomic.Uint64
+	instance         string // Identifies this running peer to the gateway.
+	connectAttempts  atomic.Uint64
 	clientSessions   bool
 	machineStatePush atomic.Bool
 	// fleetVaultCheck records that the authenticated gateway advertised
@@ -185,7 +187,7 @@ func New(cfg Config, handler func(string, net.Conn), options ...Options) *Peer {
 		cfg.DirectTimeout = 5 * time.Second
 	}
 	p := &Peer{
-		cfg: cfg, handler: handler, log: slog.Default(), relayDelay: relayHeadStart,
+		cfg: cfg, handler: handler, log: slog.Default(), relayDelay: relayHeadStart, instance: identity.NewID(),
 		writes: make(chan *gatewayWrite, 64), priorityWrites: make(chan *gatewayWrite, 32),
 		reconnectWake: make(chan struct{}, 1), gatewayConnected: make(chan struct{}, 1), eventsConnected: make(chan struct{}, 1), machineStateWake: make(chan struct{}, 1),
 		lanSlots: make(chan struct{}, 4), lanInbound: map[string]time.Time{},

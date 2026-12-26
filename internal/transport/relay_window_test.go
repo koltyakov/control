@@ -2,6 +2,7 @@ package transport
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -364,19 +365,177 @@ func TestSeveralRelayTransfersSurviveASlowdown(t *testing.T) {
 	targets := []string{"a", "b", "c", "d"}
 	peers := []*Peer{}
 	for _, name := range targets {
-		peers = append(peers, fleet.peer(name, 0, sendForever))
+		peers = append(peers, fleet.peer(name, 0, answerOrSend))
 	}
 	var rate atomic.Int64
 	rate.Store(50_000_000)
 	client := fleet.peerAt("client", pathTo(t, fleet.server.Listener.Addr().String(),
 		func(to, from net.Conn) { copyInSteps(to, from, &rate) },
 		func(to, from net.Conn) { copyAt(to, from, 0) }), nil)
+	// A request made right after the slowdown waits for about 35 seconds behind
+	// data that was already sent. Its session must not give up before.
+	if err := request(t, client, "a", 10*time.Second); err != nil {
+		t.Fatal(err)
+	}
 	time.AfterFunc(3*time.Second, func() { rate.Store(1_000_000) })
-	download(t, client, targets, BulkLane, 45*time.Second)
+	answered := make(chan error, 1)
+	time.AfterFunc(4*time.Second, func() { answered <- request(t, client, "a", 46*time.Second) })
+	download(t, client, targets, BulkLane, 50*time.Second)
+	if err := <-answered; err != nil {
+		t.Errorf("request during the slowdown: %v", err)
+	}
 	for _, peer := range append(peers, client) {
 		if stats := peer.Stats(); len(stats.SessionCloses) != 0 || stats.GatewayReconnects != 0 {
 			t.Errorf("a connection was lost: %+v", stats)
 		}
+	}
+}
+
+// answerOrSend serves request and download.
+func answerOrSend(peer string, conn net.Conn) {
+	var kind [1]byte
+	if _, err := io.ReadFull(conn, kind[:]); err != nil {
+		return
+	}
+	if kind[0] != 2 {
+		sendForever(peer, conn)
+		return
+	}
+	_, _ = conn.Write(make([]byte, 2000))
+	_, _ = conn.Read(kind[:]) // Until the other side closes.
+}
+
+// request makes one small request on the control lane.
+func request(t *testing.T, client *Peer, target string, patience time.Duration) error {
+	ctx, cancel := context.WithTimeout(t.Context(), patience)
+	defer cancel()
+	conn, err := client.OpenLane(ctx, target, ControlLane)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = conn.Close() }()
+	_ = conn.SetDeadline(time.Now().Add(patience))
+	if _, err = conn.Write([]byte{2}); err == nil {
+		_, err = io.ReadFull(conn, make([]byte, 2000))
+	}
+	return err
+}
+
+// Links that wait behind other links used to look idle. Each then got its idle
+// window again, so four transfers kept 2 MiB in flight. At 1 Mbps every request
+// waited 16 seconds behind it and failed for as long as the transfers ran.
+func TestRequestsWorkBesideSeveralSlowTransfers(t *testing.T) {
+	t.Parallel()
+	fleet := newRelayFleet(t, nil)
+	targets := []string{"a", "b", "c", "d"}
+	for _, name := range targets {
+		fleet.peer(name, 0, answerOrSend)
+	}
+	client := fleet.peer("client", 1_000_000, nil)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		// The path starts slow, so there is no backlog from a faster time.
+		time.Sleep(12 * time.Second)
+		for range 4 {
+			started := time.Now()
+			if err := request(t, client, "a", 14*time.Second); err != nil {
+				t.Errorf("request after %v: %v", time.Since(started), err)
+			}
+		}
+	}()
+	download(t, client, targets, BulkLane, 45*time.Second)
+	<-done
+	if closes := client.Stats().SessionCloses; len(closes) != 0 {
+		t.Errorf("sessions were lost: %v", closes)
+	}
+}
+
+// The setup of a relay session takes two exchanges. Behind queued data each can
+// take many seconds.
+func TestRelaySetupOutlastsAQueuedPath(t *testing.T) {
+	t.Parallel()
+	fleet := newRelayFleet(t, nil)
+	fleet.peer("worker", 0, answerOrSend)
+	var delay atomic.Int64
+	client := fleet.peerAt("client", pathTo(t, fleet.server.Listener.Addr().String(), func(to, from net.Conn) {
+		defer func() { _ = to.Close() }()
+		b := make([]byte, 64<<10)
+		for {
+			n, err := from.Read(b)
+			if err != nil {
+				return
+			}
+			late := bytes.Clone(b[:n])
+			// Equal delays keep the order.
+			at := time.Duration(delay.Load())
+			if at == 0 {
+				_, _ = to.Write(late)
+				continue
+			}
+			time.AfterFunc(at, func() { _, _ = to.Write(late) })
+			time.Sleep(20 * time.Millisecond)
+		}
+	}, func(to, from net.Conn) { copyAt(to, from, 0) }), nil)
+	delay.Store(int64(8 * time.Second))
+	started := time.Now()
+	if err := request(t, client, "worker", 40*time.Second); err != nil {
+		t.Fatalf("request after %v: %v", time.Since(started), err)
+	}
+	if took := time.Since(started); took < 16*time.Second {
+		t.Fatalf("the setup took only %v, which tests nothing", took)
+	}
+}
+
+func TestStartingWindowsShareTheBudget(t *testing.T) {
+	var shares relayShares
+	now := time.Now()
+	bulk := func() *relayFlow {
+		full, idle := relayWindows(BulkLane)
+		return &relayFlow{full: full, idle: idle}
+	}
+	first, second, third := bulk(), bulk(), bulk()
+	if got := shares.starting(first, now); got != first.idle {
+		t.Fatalf("a link alone starts with %+v, want %+v", got, first.idle)
+	}
+	// A slow path: little arrived recently, and the first link may use it all.
+	shares.claim(first, relayAmount{64 << 10, 1}, now)
+	if got := shares.starting(second, now); got.bytes != relayMinimum.bytes || got.packets < relayMinimum.packets {
+		t.Fatalf("beside a slow transfer a link starts with %+v", got)
+	}
+	// A fast one has room for another transfer.
+	for range 8 {
+		now = now.Add(100 * time.Millisecond)
+		shares.claim(first, relayAmount{1 << 20, 16}, now)
+	}
+	if got := shares.starting(second, now); got != second.idle {
+		t.Fatalf("beside a fast transfer a link starts with %+v, want %+v", got, second.idle)
+	}
+
+	// The second link received nothing for a while. Its data may wait behind
+	// that of the first, until so much arrived that it cannot.
+	shares = relayShares{}
+	shares.claim(first, relayAmount{64 << 10, 1}, now)
+	shares.claim(second, relayAmount{64 << 10, 1}, now)
+	outstanding := shares.active[first].bytes + shares.active[second].bytes
+	if most := first.idle.bytes + relayMinimum.bytes; outstanding > most || most > 640<<10 {
+		t.Fatalf("two slow transfers keep %d bytes in flight", outstanding)
+	}
+	for received := uint64(0); received < outstanding; received += 32 << 10 {
+		if shares.expire(second, now) {
+			t.Fatalf("a link expired after %d of %d bytes", received, outstanding)
+		}
+		// The path is slow, so the windows shrink meanwhile.
+		now = now.Add(relayIdleAfter / 2)
+		shares.claim(first, relayAmount{32 << 10, 1}, now)
+	}
+	if !shares.expire(second, now) || shares.active[second] != (relayAmount{}) {
+		t.Fatal("an idle link kept its claim")
+	}
+	// Nothing arrives at all.
+	shares.claim(third, relayAmount{64 << 10, 1}, now)
+	if shares.expire(first, now.Add(relayIdleAfter-1)) || !shares.expire(first, now.Add(relayIdleAfter)) {
+		t.Fatal("a claim did not end with the period without data")
 	}
 }
 
@@ -572,7 +731,7 @@ func TestRelayRecentForgetsOldBytes(t *testing.T) {
 // Pings and stream opens wait behind queued data. The timeouts must outlast a
 // full queue at the slowest supported rate, or a slow transfer ends itself.
 func TestMultiplexerTimeoutsCoverAFullQueue(t *testing.T) {
-	const slowest = 600_000 / 8 // Bytes per second.
+	const slowest = 450_000 / 8 // Bytes per second.
 	for _, lane := range []Lane{BulkLane, InteractiveLane, IncomingLane} {
 		full, _ := relayWindows(lane)
 		drain := time.Duration(max(full.bytes, channelBufferedMax)) * time.Second / slowest

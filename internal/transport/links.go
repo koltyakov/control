@@ -398,8 +398,18 @@ func muxConfig(lane Lane) *yamux.Config {
 	return cfg
 }
 
-// slowPathTimeout lets queued data drain at 0.6 Mbps.
-const slowPathTimeout = time.Minute
+// slowPathTimeout lets a full window drain at 0.45 Mbps. A sender whose window
+// shrank after a sudden slowdown waits for all of it, on every session.
+const slowPathTimeout = 90 * time.Second
+
+const (
+	directSetupTimeout = 15 * time.Second
+	// relaySetupTimeout is longer because two exchanges, the answer and TLS,
+	// each wait behind the data already on its way to a slow peer.
+	relaySetupTimeout = 30 * time.Second
+	// dialTimeout bounds a setup that tries the direct path before the relay.
+	dialTimeout = relaySetupTimeout + 5*time.Second
+)
 
 // dial opens a session. A WebRTC attempt, when given, is finished here on
 // failure, before the link closes, so its snapshot sees the ICE agent.
@@ -438,7 +448,11 @@ func (p *Peer) dial(ctx context.Context, remote, mode string, lane Lane, attempt
 			return s, err
 		}
 	}
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	timeout := directSetupTimeout
+	if mode == "relay" {
+		timeout = relaySetupTimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	id := identity.NewID()
 	l, err := p.newLink(ctx, id, remote, mode, att)
@@ -575,6 +589,11 @@ func (p *Peer) secureSession(ctx context.Context, l *link, id, remote, mode stri
 	muxCfg := muxConfig(lane)
 	muxCfg.AcceptBacklog = muxLimit
 	muxCfg.LogOutput = muxLog{l.conn}
+	if mode == "relay" {
+		// Requests share the path to and from the gateway with transfers and wait
+		// behind their data on any lane. The gateway notices a dead peer sooner.
+		muxCfg.ConnectionWriteTimeout, muxCfg.StreamOpenTimeout = slowPathTimeout, slowPathTimeout
+	}
 	var mux *yamux.Session
 	var err error
 	if lane == IncomingLane {

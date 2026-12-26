@@ -86,7 +86,7 @@ func (p *freezingProxy) freeze() {
 	p.frozen = make(chan struct{})
 }
 
-func TestReconnectAfterAbandonedGatewayPathProbesStaleRegistration(t *testing.T) {
+func TestReconnectAfterAbandonedGatewayPathReplacesTheRegistration(t *testing.T) {
 	t.Parallel()
 	const token = "stale-path-test-token-123456"
 	g, err := gateway.New(t.TempDir(), token)
@@ -122,13 +122,13 @@ func TestReconnectAfterAbandonedGatewayPathProbesStaleRegistration(t *testing.T)
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	// Without an early probe the stale registration persists for up to one
-	// heartbeat interval plus its timeout, 15 seconds.
-	if elapsed := time.Since(started); elapsed > 8*time.Second {
-		t.Fatalf("reconnect took %v; stale registration was not probed promptly", elapsed)
-	} else {
-		t.Logf("reconnected after %v", elapsed)
+	// The gateway replaces the stale registration without a check. A check took
+	// up to 3 seconds and refused the first login.
+	elapsed, failures := time.Since(started), p.Stats().GatewayConnectFailures
+	if elapsed > 3*time.Second || failures != 0 {
+		t.Fatalf("reconnect took %v and %d refused logins", elapsed, failures)
 	}
+	t.Logf("reconnected after %v", elapsed)
 }
 
 // A path that silently stops delivering, without any local route change, is
