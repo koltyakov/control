@@ -47,12 +47,15 @@ func Bytes(path string, data []byte, mode os.FileMode) error {
 }
 
 // RenameInDirectory publishes a synced temporary file in the same directory.
-// A sync failure is returned even though the rename may already be visible.
+// A sync failure is returned as a *PublishedError: the rename is already visible.
 func RenameInDirectory(tmp, path string) error {
 	if err := replaceFile(tmp, path); err != nil {
 		return err
 	}
-	return syncDirectory(filepath.Dir(path))
+	if err := syncDirectory(filepath.Dir(path)); err != nil {
+		return &PublishedError{Path: path, Err: err}
+	}
+	return nil
 }
 
 func Read(path string, dst any) error {

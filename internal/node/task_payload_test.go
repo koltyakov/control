@@ -42,7 +42,7 @@ func TestColdTaskReadDuringPrune(t *testing.T) {
 	reader := n.payloadLocked(n.tasks[spec.ID])
 	n.mu.Unlock()
 	done := make(chan error, 1)
-	go func() { done <- n.pruneTasks(time.Now().Add(2 * time.Hour)) }()
+	go func() { done <- n.pruneTasks(t.Context(), time.Now().Add(2*time.Hour)) }()
 	eventually(t, ctx, func() bool { n.mu.Lock(); defer n.mu.Unlock(); return n.tombstones[spec.ID].ID != "" })
 	after, err := n.ownedTask("owner", spec.ID)
 	if err != nil || !after.Pruned {

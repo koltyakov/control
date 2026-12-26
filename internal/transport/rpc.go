@@ -145,7 +145,7 @@ func (p *Peer) Select(ctx context.Context, args json.RawMessage) (model.NodeSele
 	if err != nil {
 		return model.NodeSelection{}, err
 	}
-	selected, err := resourcePlacement(candidates, p.placementHealth(ctx), query, time.Now())
+	selected, err := resourcePlacement(candidates, p.selectHealth(ctx), query, time.Now())
 	if err != nil {
 		return model.NodeSelection{}, err
 	}

@@ -308,7 +308,7 @@ func TestTaskLogTailPersistsAndPrunes(t *testing.T) {
 	}
 
 	// Retention removes the tail with the log, leaving a tombstone.
-	if err := n.pruneTasks(time.Now().Add(2 * time.Hour)); err != nil {
+	if err := n.pruneTasks(t.Context(), time.Now().Add(2*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	for _, path := range []string{n.logPath(task.ID), n.logTailPath(task.ID)} {

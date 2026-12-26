@@ -24,6 +24,7 @@ Discovery polls every ten seconds. Compatible gateways return a [compact LAN vie
 control wake workstation
 control wake workstation --from always-on
 control wake workstation --from local
+control wake workstation --wait-online 3m
 control wake workstation --json
 ```
 
@@ -33,7 +34,7 @@ For a cold neighbor cache, Control can send up to three short, non-magic UDP dat
 
 If this host does not qualify, Control selects the first compatible online worker in the fleet's alphabetical directory order. `--from` accepts a name or stable ID; the reserved value `local` requires this host, so use a stable ID for a worker named `local`. No local node or service is required. Source selection and neighbor checks finish before any magic packet is sent. Control never switches sender or retries after an uncertain wake-send result.
 
-MCP `control_wake` accepts `node` and optional `from`. Direct worker calls use:
+MCP `control_wake` accepts `node` and optional `from` and `waitOnlineSeconds`. Direct worker calls use:
 
 ```sh
 control call always-on network.wake '{"target":"workstation"}'
@@ -43,7 +44,31 @@ Account-client routing is required for the shared CLI/MCP operation. A worker se
 
 The sender rechecks its live interfaces against the verified relationship and the target's retained metadata. Both endpoints must still match an exact private IPv4 prefix. It sends one 102-byte magic packet to UDP port 9 on the directed broadcast address per distinct target MAC/subnet, binding the socket to the matching local address. Prefix lengths must be /8 through /30 and the entire subnet must be private. Internet broadcast, IPv6 wake, SecureOn passwords, and repeated packet bursts are unsupported.
 
-Results contain `target`, `source`, and `packets`. Success means UDP accepted the packet for transmission, not that the NIC received it or the machine woke up. Check `control machines` afterward. A failure may follow partial transmission, so do not replay automatically. Normal execution never wakes a machine implicitly.
+Results contain `target`, `source`, and `packets`. Success means UDP accepted the packet for transmission, not that the NIC received it or the machine woke up. Check `control machines` afterward, or [wait](#wait-until-the-machine-is-online). A failure may follow partial transmission, so do not replay automatically. Normal execution never wakes a machine implicitly.
+
+## Wait until the machine is online
+
+`--wait-online DURATION`, or `waitOnlineSeconds` in MCP, waits after sending until the machine is online. The limit is 1 second to 10 minutes, enough for a cold boot. Without it the command returns once the packets are sent, as before.
+
+```sh
+control wake workstation --wait-online 3m && control exec workstation -- hostname
+```
+
+The wait only reads the fleet directory, every two seconds, because the gateway announces machines that leave but not ones that return. It follows the ID that the name had before sending, so a rename during the wait does not matter and another machine that takes the name is not mistaken for the target. It never sends packets again, changes the sender or starts work.
+
+The result keeps these facts apart:
+
+| Field | Meaning |
+| --- | --- |
+| `target`, `source`, `packets` | What was sent, as without a wait |
+| `online` | The machine was seen online |
+| `alreadyOnline` | It was online before anything was sent. The command returns at once and `packets` is 0 |
+| `waitedSeconds` | Time from sending until it was seen online, or until the wait ended |
+| `ready` | It is online and its policy admits new work |
+| `disabled`, `controlPending` | Why it is not ready. A machine that was once disabled confirms its policy just after connecting; the wait allows about ten more seconds for that |
+| `lastError` | The last directory read failed, so the current state is unknown |
+
+A machine that does not appear in time is not an uncertain effect. The packets were sent. MCP returns the result with `online: false`, and the CLI prints the same facts and exits nonzero. The machine may still be booting, so look at `control machines` before you wake it again: another wake sends new packets. A machine that is online but not ready does not fail the command. Cancelling ends the wait and changes nothing on the target. Choose a wait shorter than the tool timeout of your MCP host.
 
 ## Wake from the console
 

@@ -100,7 +100,9 @@ func relayIdentity(from, to, session string) (relayKey, bool) {
 
 // Called only after normal fleet-scoped routing. A carrier is retained until
 // both authenticated endpoints close it, or one connection actually disappears.
-// Data without an open is tracked conservatively for legacy senders too.
+// Every relay session starts with an open, so data without a carrier is left
+// over from one that ended: its endpoint reconnected, or both sides closed.
+// Tracking it would block restarts for good, because nobody closes it again.
 func (g *Gateway) admitRelay(from string, source, dest *connection, p *protocol.Packet) bool {
 	m := &g.maintenance
 	m.mu.Lock()
@@ -120,11 +122,11 @@ func (g *Gateway) admitRelay(from string, source, dest *connection, p *protocol.
 		return false
 	}
 	opening := p.Kind == "open" && len(p.Data) == 0
-	if opening && exists {
+	if opening && exists || p.Kind == "data" && !exists {
 		return false
 	}
 	// Established data, the steady state of a transfer, needs no drain check.
-	if (opening || p.Kind == "data") && !exists {
+	if opening {
 		now := time.Now()
 		if now.Before(m.until) || now.Before(m.peerDrains[from]) || now.Before(m.peerDrains[p.To]) || m.counts[source] >= 256 || m.counts[dest] >= 256 {
 			return false

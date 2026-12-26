@@ -164,7 +164,15 @@ func (c Client) Dashboard(ctx context.Context, gateway Admin, query model.PoolAc
 			live.GatewayProxy = n.GatewayProxy
 			if n.Status == "summary" && n.ObservedAt.After(live.ObservedAt) {
 				// Cached detail must not replace a more recent health aggregate.
-				live.ActiveCount, live.Leased, live.System = n.ActiveCount, n.Leased, n.System
+				live.ActiveCount, live.System = n.ActiveCount, n.System
+				mergeNewerLease(&live, n)
+				// Older nodes report neither of these in their health.
+				if n.ConnectionRoutes != nil {
+					live.ConnectionRoutes, live.DirectSessions, live.RelaySessions = n.ConnectionRoutes, n.DirectSessions, n.RelaySessions
+				}
+				if n.Tunnels != nil {
+					live.Tunnels = n.Tunnels
+				}
 			}
 			if live.Status == "ready" && live.Tunnels == nil {
 				live.Tunnels = model.ActiveTunnelCounts(live.Active)
@@ -181,4 +189,17 @@ func (c Client) Dashboard(ctx context.Context, gateway Admin, query model.PoolAc
 		pool.Notice = ""
 	}
 	return pool, nil
+}
+
+// mergeNewerLease applies the lease state of newer health to older peer detail.
+// Health names no owner, so the known one stays only while its lease can still
+// be the current one.
+func mergeNewerLease(live *model.NodeActivitySnapshot, health model.NodeActivitySnapshot) {
+	if !health.Leased || !health.ObservedAt.Before(live.LeaseExpires) {
+		live.LeaseOwner, live.LeaseExpires = "", time.Time{}
+	}
+	live.Leased = health.Leased
+	if health.Leased && !health.LeaseExpires.IsZero() {
+		live.LeaseExpires = health.LeaseExpires
+	}
 }

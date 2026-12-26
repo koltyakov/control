@@ -2,9 +2,7 @@ package main
 
 import (
 	"context"
-	"crypto/sha256"
 	"crypto/tls"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -21,7 +19,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/gofrs/flock"
 	"github.com/koltyakov/control/internal/buildinfo"
 	"github.com/koltyakov/control/internal/client"
 	"github.com/koltyakov/control/internal/desktop"
@@ -575,7 +572,7 @@ func submit(ctx context.Context, c client.Client, target string, spec model.Task
 
 func artifactCLI(ctx context.Context, c client.Client, args []string) error {
 	if len(args) < 2 {
-		return errors.New("usage: control artifact list|export|deliver|get NODE [PATH|ID] [DESTINATION]")
+		return errors.New("usage: control artifact list|export|deliver|get NODE [PATH|ID] [DESTINATION] [--overwrite]")
 	}
 	method, target := args[0], args[1]
 	if method == "list" {
@@ -614,75 +611,7 @@ func artifactCLI(ctx context.Context, c client.Client, args []string) error {
 	if method != "get" {
 		return errors.New("unknown artifact command")
 	}
-	// Older workers ignore the ID filter and return every artifact; the loop
-	// still selects the requested one.
-	var artifacts []model.Artifact
-	if err := c.Call(ctx, target, "artifacts.list", map[string]any{"id": args[2]}, &artifacts); err != nil {
-		return err
-	}
-	for _, a := range artifacts {
-		if a.ID != args[2] {
-			continue
-		}
-		partial := args[3] + ".partial"
-		// Lock before opening the resumable file, through its close and rename.
-		// Keep the lock path stable: unlinking it can split competing processes
-		// across two different locks, and the partial itself moves on success.
-		lock := flock.New(partial + ".lock")
-		defer func() { _ = lock.Close() }()
-		held, err := lock.TryLock()
-		if err != nil {
-			return fmt.Errorf("lock artifact destination: %w", err)
-		}
-		if !held {
-			return fmt.Errorf("artifact download already in progress for %q", args[3])
-		}
-		f, err := os.OpenFile(partial, os.O_CREATE|os.O_RDWR, 0600)
-		if err != nil {
-			return err
-		}
-		defer func() { _ = f.Close() }()
-		// Hash the retained prefix, then the received bytes as they arrive,
-		// instead of reading the whole file again afterwards.
-		hash := sha256.New()
-		offset, err := io.Copy(hash, f)
-		if err != nil {
-			return err
-		}
-		if offset > a.Size {
-			return errors.New("partial file exceeds artifact size; remove it before retrying")
-		}
-		if err = c.Download(ctx, a, offset, io.MultiWriter(f, hash)); err != nil {
-			return err
-		}
-		if hex.EncodeToString(hash.Sum(nil)) != a.SHA256 && offset > 0 {
-			// The retained prefix may belong to other content downloaded to
-			// the same path. Refetch once from the start instead of failing.
-			if err = f.Truncate(0); err != nil {
-				return err
-			}
-			if _, err = f.Seek(0, io.SeekStart); err != nil {
-				return err
-			}
-			hash.Reset()
-			if err = c.Download(ctx, a, 0, io.MultiWriter(f, hash)); err != nil {
-				return err
-			}
-		}
-		if hex.EncodeToString(hash.Sum(nil)) != a.SHA256 {
-			_ = f.Close()
-			_ = os.Remove(partial)
-			return errors.New("artifact checksum mismatch; partial removed")
-		}
-		if err = f.Sync(); err != nil {
-			return err
-		}
-		if err = f.Close(); err != nil {
-			return err
-		}
-		return os.Rename(partial, args[3])
-	}
-	return errors.New("artifact not found")
+	return artifactGetCLI(ctx, c, target, args[2:])
 }
 
 func callPrint(ctx context.Context, c client.Client, target, method string, params any) error {
@@ -803,7 +732,7 @@ Environment: CONTROL_API, CONTROL_TOKEN
   dashboard [--once] [--json] [--node NAME,...]  Gateway status, fleet activity and resources
   system NODE [--refresh]               Cached or requested system sample
   speedtest NODE [--from WORKER] [--size MiB] [--samples N] [--timeout DURATION] [--json]
-  wake NODE [--from WORKER|local] [--json]
+  wake NODE [--from WORKER|local] [--wait-online DURATION] [--json]
   call NODE METHOD [JSON|@file]         Invoke any operation
   runbooks [--node NAME] [--local]       Discover shared and machine-specific operational instructions
     --source SOURCE --file FILE         Read one complete runbook from its exact origin
@@ -843,7 +772,9 @@ Environment: CONTROL_API, CONTROL_TOKEN
   artifact list NODE [--limit N --cursor C | --all]  Newest-first summaries, or every full reference
   artifact export NODE PATH
   artifact deliver NODE ID DEST_NODE   Peer-to-peer transfer
-  artifact get NODE ID LOCAL_PATH      Resumable, checksum-verified download
+  artifact get NODE ID LOCAL_PATH [--overwrite]
+                                       Resumable, checksum-verified download; keeps an existing file
+                                       unless --overwrite is given
   upload start NODE LOCAL REMOTE [--id ID --timeout DURATION]  Stream a local file, no overwrite
   upload start NODE LOCAL_DIR REMOTE_DIR --recursive [--skip-unsupported]  Upload a tree into a new directory
   upload resume NODE ID LOCAL [--timeout DURATION]  Explicitly resume a verified partial or directory

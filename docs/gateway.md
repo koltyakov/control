@@ -201,7 +201,7 @@ The command opens the database through its own SQLite connection and runs `VACUU
 Safety rules:
 
 - The output is never overwritten. An existing file fails the command and is left unchanged.
-- The snapshot is written to a hidden `.control-backup-*` file in the destination directory with mode `0600` and synced. Before publication, the verifier checks SQLite integrity, foreign keys, and the tables and columns required by the snapshot's declared schema version. Publication never replaces a file: it uses a hard link on Unix, so the destination file system must support hard links, and a non-replacing write-through move on Windows.
+- The snapshot is written to a hidden `.control-backup-*` file in the destination directory with mode `0600` and synced. Before publication, the verifier checks SQLite integrity, foreign keys, and the tables and columns required by the snapshot's declared schema version. Publication never replaces a file: it uses a hard link on Unix, or a rename that refuses an existing file where the file system has no hard links, and a non-replacing write-through move on Windows. A file system with neither, such as FAT or exFAT on macOS, is refused.
 - Interrupting the command or any failure removes the temporary file. Only a crash or power loss can leave a `.control-backup-*` file; delete it.
 - One backup runs at a time per state directory. The command holds `gateway-backup.lock` there, separate from the `gateway.lock` the serving gateway holds.
 - On Unix, the command refuses to run unless its effective user owns `gateway.db`. A SQLite connection from another account, such as root, could create `-wal`/`-shm` files the gateway account cannot open.

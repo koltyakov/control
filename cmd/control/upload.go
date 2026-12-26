@@ -81,11 +81,12 @@ func uploadCLI(ctx context.Context, c client.Client, args []string) error {
 		fmt.Fprintf(os.Stderr, "upload %s: %d/%d bytes durable (%s)\n", s.ID, p.Offset, p.Size, p.State)
 	}
 	result, err := c.Upload(ctx, s)
-	if err != nil {
-		return err
+	// An attempt that reached the worker stays visible with its error: the
+	// bytes it sent and the offset the worker holds durably.
+	if result.ID != "" {
+		printJSON(result)
 	}
-	printJSON(result)
-	return nil
+	return err
 }
 
 // uploadDirectoryCLI prints one line per attempted file and the compact

@@ -3,16 +3,21 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/koltyakov/control/internal/client"
 	"github.com/koltyakov/control/internal/gateway"
 	"github.com/koltyakov/control/internal/installation"
+	"github.com/koltyakov/control/internal/model"
 	"github.com/koltyakov/control/internal/node"
+	"github.com/koltyakov/control/internal/upload"
 )
 
 func TestUploadCLI(t *testing.T) {
@@ -100,4 +105,52 @@ func TestUploadCLI(t *testing.T) {
 	// Go through the real entrypoint too: command routing must initialize an
 	// account client from saved login without requiring a local node profile.
 	exercise("entrypoint", "entrypoint.bin", func(args []string) error { return run(ctx, append([]string{"upload"}, args...)) })
+
+	// A failed attempt still prints what it sent and what is durable.
+	big := filepath.Join(t.TempDir(), "big.bin")
+	if err = os.WriteFile(big, bytes.Repeat([]byte("cli\x00"), 4<<20), 0600); err != nil {
+		t.Fatal(err)
+	}
+	occupied := occupyDuringUpload(ctx, w.Config.WorkDir, "occupied.bin")
+	output, err := captureUpdatePushOutput(t, func() error {
+		return uploadCLI(ctx, c, []string{"start", "worker", big, "occupied.bin", "--id", "occupied"})
+	})
+	if occupyErr := <-occupied; occupyErr != nil {
+		t.Fatal(occupyErr)
+	}
+	var rpc *model.RPCError
+	if !errors.As(err, &rpc) || rpc.Code != "destination_exists" || !strings.Contains(err.Error(), "query status before explicitly resuming") {
+		t.Fatal("failed upload error", err)
+	}
+	var result upload.Result
+	if err = json.Unmarshal([]byte(output), &result); err != nil || result.ID != "occupied" || result.State != "staging" || result.BytesSent != 16<<20 || result.Offset != 16<<20 {
+		t.Fatal("failed upload output", output, err)
+	}
+	// Refused before the worker answered: there is no attempt to print.
+	if output, err = captureUpdatePushOutput(t, func() error {
+		return uploadCLI(ctx, c, []string{"start", "worker", big, "remote.bin", "--id", "refused"})
+	}); err == nil || output != "" {
+		t.Fatal("refused upload", output, err)
+	}
+}
+
+// occupyDuringUpload creates the destination once the worker has admitted the
+// upload, which makes its publication fail after every byte was received.
+func occupyDuringUpload(ctx context.Context, workDir, name string) <-chan error {
+	done := make(chan error, 1)
+	go func() {
+		for {
+			if _, err := os.Stat(filepath.Join(workDir, upload.StagingDir)); err == nil {
+				done <- os.WriteFile(filepath.Join(workDir, name), []byte("theirs"), 0600)
+				return
+			}
+			select {
+			case <-ctx.Done():
+				done <- ctx.Err()
+				return
+			case <-time.After(time.Millisecond):
+			}
+		}
+	}()
+	return done
 }

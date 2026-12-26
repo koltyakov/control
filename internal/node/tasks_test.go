@@ -95,7 +95,7 @@ func TestTaskCompletionPersistenceFailure(t *testing.T) {
 				t.Fatalf("duplicate submission: %+v, %v; provider calls=%d", again, err, calls.Load())
 			}
 			if tc.prune {
-				if err := n.pruneTasks(got.Updated.Add(time.Duration(cfg.TaskRetentionHours+1) * time.Hour)); err != nil {
+				if err := n.pruneTasks(t.Context(), got.Updated.Add(time.Duration(cfg.TaskRetentionHours+1)*time.Hour)); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -226,7 +226,7 @@ func TestRetentionPrunesTerminalTasksAndKeepsTombstones(t *testing.T) {
 	n.mu.Lock()
 	n.cancels["running"] = func() {}
 	n.mu.Unlock()
-	if err := n.pruneTasks(now); err != nil {
+	if err := n.pruneTasks(t.Context(), now); err != nil {
 		t.Fatal(err)
 	}
 	n.mu.Lock()
@@ -380,7 +380,7 @@ func TestTaskRetryAfterProviderRemoval(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := n.pruneTasks(now); err != nil {
+	if err := n.pruneTasks(t.Context(), now); err != nil {
 		t.Fatal(err)
 	}
 	if err := n.Close(); err != nil {

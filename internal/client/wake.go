@@ -13,21 +13,27 @@ import (
 type WakeSpec struct {
 	Node string `json:"node"`
 	From string `json:"from,omitempty"`
+	// WaitOnlineSeconds waits after sending until the target is online.
+	WaitOnlineSeconds int `json:"waitOnlineSeconds,omitempty"`
 }
 
-func (c Client) Wake(ctx context.Context, spec WakeSpec) (model.WakeResult, error) {
+var errWakeOnline = errors.New("wake target is already online")
+
+// sendWake also returns the target's directory record, read before sending.
+func (c Client) sendWake(ctx context.Context, spec WakeSpec) (model.Node, model.WakeResult, error) {
+	var target model.Node
 	var result model.WakeResult
 	if spec.Node == "" {
-		return result, errors.New("wake requires a target machine")
+		return target, result, errors.New("wake requires a target machine")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	peer, err := c.backend(ctx)
 	if err != nil {
-		return result, err
+		return target, result, err
 	}
 	if peer == nil || c.routing == nil || !c.routing.cfg.AccountRouting {
-		return result, errors.New("wake requires account-client routing; omit --api and CONTROL_API")
+		return target, result, errors.New("wake requires account-client routing; omit --api and CONTROL_API")
 	}
 	// Local sends need execution authority too, not just a common discovery key.
 	var auth struct {
@@ -35,16 +41,15 @@ func (c Client) Wake(ctx context.Context, spec WakeSpec) (model.WakeResult, erro
 		FleetVaultCheck bool   `json:"fleetVaultCheck"`
 	}
 	if err := c.routing.cfg.Gateway.JSON(ctx, "GET", "/v1/auth", nil, &auth); err != nil {
-		return result, err
+		return target, result, err
 	}
 	if !ExecutionRole(auth.Role) {
-		return result, errors.New("wake requires an account or orchestrator key")
+		return target, result, errors.New("wake requires an account or orchestrator key")
 	}
 	nodes, err := peer.Nodes(ctx)
 	if err != nil {
-		return result, err
+		return target, result, err
 	}
-	var target model.Node
 	for _, n := range nodes {
 		if n.ID == spec.Node || n.Name == spec.Node {
 			target = n
@@ -52,10 +57,10 @@ func (c Client) Wake(ctx context.Context, spec WakeSpec) (model.WakeResult, erro
 		}
 	}
 	if target.ID == "" {
-		return result, fmt.Errorf("unknown wake target %q", spec.Node)
+		return target, result, fmt.Errorf("unknown wake target %q", spec.Node)
 	}
 	if target.Online {
-		return result, errors.New("wake target is already online")
+		return target, result, errWakeOnline
 	}
 	result.Target = target.ID
 	if spec.From == "local" || spec.From == "" {
@@ -69,32 +74,32 @@ func (c Client) Wake(ctx context.Context, spec WakeSpec) (model.WakeResult, erro
 				if wol.CanSend(source, target) && wol.CanSend(candidate, target) {
 					result.Source = "local"
 					if err := localWakeAllowed(ctx, peer, auth.FleetVaultCheck, target.ID, source.ID); err != nil {
-						return result, err
+						return target, result, err
 					}
 					result.Packets, err = wol.Send(ctx, source.ID, target)
-					return result, err
+					return target, result, err
 				}
 			}
 		}
 		if derived, err := wol.LocalTarget(ctx, target, nodes); err == nil {
 			result.Source = "local"
 			if err := localWakeAllowed(ctx, peer, auth.FleetVaultCheck, target.ID); err != nil {
-				return result, err
+				return target, result, err
 			}
 			result.Packets, err = wol.Send(ctx, "local", derived)
-			return result, err
+			return target, result, err
 		}
 		if spec.From == "local" {
-			return result, errors.New("this host has no verified LAN relationship or matching local IP/MAC neighbor for the target")
+			return target, result, errors.New("this host has no verified LAN relationship or matching local IP/MAC neighbor for the target")
 		}
 	}
 	source, err := wakeSender(nodes, target, spec.From)
 	if err != nil {
-		return result, err
+		return target, result, err
 	}
 	// Select once. Never switch sender after an uncertain RPC result.
 	err = c.Call(ctx, source.ID, "network.wake", map[string]string{"target": target.ID}, &result)
-	return result, err
+	return target, result, err
 }
 
 // fleetVaultChecker is the transport's gateway decision call.

@@ -336,7 +336,7 @@ async function sealEvents(node, query, page) {
 
 // Two machines with event logs, for a page or for all pages of a context.
 async function mockNoticeFleet(target) {
-  const machine = (name, digit, skew = 0) => ({ id: digit.repeat(64), name, skew, online: true, shared: true, epoch: "epoch-1", base: 0, events: [], failure: null, reads: 0 });
+  const machine = (name, digit, skew = 0) => ({ id: digit.repeat(64), name, skew, online: true, shared: true, epoch: "epoch-1", base: 0, events: [], failure: null, gate: null, reads: 0 });
   const alpha = machine("alpha", "a"),
     beta = machine("beta", "b", 3 * 3600 * 1000),
     fleet = [alpha, beta];
@@ -360,6 +360,7 @@ async function mockNoticeFleet(target) {
       candidates = m.events.filter((e) => e.seq > m.base && (epoch !== m.epoch || e.seq < Number(seq))),
       events = candidates.slice(0, Number(query.get("limit")));
     m.reads++;
+    await m.gate;
     if (m.failure?.status) return route.fulfill({ status: m.failure.status, body: m.failure.body });
     const result = { events, epoch: m.epoch, head: m.events[0]?.seq || 0, base: m.base, now: new Date(Date.now() + m.skew).toISOString(),
       ...(candidates.length > events.length ? { older: m.epoch + ":" + events.at(-1).seq } : {}), ...(m.failure?.page || {}) };
@@ -503,6 +504,25 @@ async function assertNotificationFixtures(browser) {
     alpha.failure = null;
     await settled();
     assert.equal(await page.getByText("Behind a failure", { exact: true }).count(), 4);
+
+    // A snapshot that arrives during a read queues the machine again. If that
+    // read then fails, the queued one has to wait as well.
+    let answer;
+    alpha.gate = new Promise((resolve) => { answer = resolve; });
+    alpha.failure = { status: 504, body: "the machine did not answer" };
+    add(alpha, 0, "notice.a", { title: "Behind a slow failure" });
+    const slow = alpha.reads;
+    await page.evaluate(refreshConsole);
+    await until(() => alpha.reads === slow + 1, "The slow read did not start");
+    await waitForModule(page, idle);
+    await page.evaluate(refreshConsole);
+    await waitForModule(page, idle);
+    answer();
+    await waitForModule(page, noticesSettled);
+    assert.equal(alpha.reads, slow + 1, "A queued read must respect the pause after a failure");
+    alpha.gate = alpha.failure = null;
+    await settled();
+    await page.getByText("Behind a slow failure", { exact: true }).waitFor();
 
     // The longest toolbar has a loaded-and-unread count beside a vertical
     // scrollbar. At 768px it used to overflow by 2px. It must fit at the
@@ -2339,6 +2359,10 @@ async function assertCustomMachineOrder(page, snapshot) {
         return el.scrollLeft;
       });
       assert.equal(left > 0, width === 768, "Only the narrower table should need horizontal scrolling");
+      await table.focus();
+      await page.evaluate(refreshConsole);
+      await waitForModule(page, idle);
+      assert.ok(await table.evaluate((el) => el === document.activeElement), "A refresh must not take the focus from the table");
       await refreshPage(page);
       const geometry = await table.evaluate((el) => {
         const viewport = el.closest(".content-scroll").getBoundingClientRect(),

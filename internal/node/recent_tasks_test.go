@@ -90,7 +90,7 @@ func TestRecentTaskIndexLoadsInterruptedTasksAndRefillsAfterPrune(t *testing.T) 
 	if len(before.Recent) != 64 || before.Recent[0].ID != "unfinished" || before.Recent[0].State != "interrupted" {
 		t.Fatalf("startup did not rebuild recent metadata: %+v", before.Recent)
 	}
-	if err := n.pruneTasks(now); err != nil {
+	if err := n.pruneTasks(t.Context(), now); err != nil {
 		t.Fatal(err)
 	}
 	after := n.activitySnapshot(model.ActivityQuery{Recent: 64})

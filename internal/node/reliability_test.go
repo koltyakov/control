@@ -51,7 +51,7 @@ func TestMultibyteTaskErrorSurvivesPruneAndRestart(t *testing.T) {
 	if err := store.Write(n.taskPath(task.ID), task); err != nil {
 		t.Fatal(err)
 	}
-	if err := n.pruneTasks(now); err != nil {
+	if err := n.pruneTasks(t.Context(), now); err != nil {
 		t.Fatal(err)
 	}
 	cfg := n.Config
@@ -157,7 +157,7 @@ func TestTaskCleanupPersistenceFailureStopsNewPruning(t *testing.T) {
 	if err := os.Mkdir(n.tombstonePath(), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := n.pruneTasks(time.Now()); !errors.Is(err, errTaskCleanupPersistence) {
+	if err := n.pruneTasks(t.Context(), time.Now()); !errors.Is(err, errTaskCleanupPersistence) {
 		t.Fatal("cleanup persistence failure was not distinguished", err)
 	}
 	if !n.tombstones[stone.ID].CleanupPending || n.tasks[independent.ID] == nil {
@@ -172,7 +172,7 @@ func TestTaskCleanupPersistenceFailureStopsNewPruning(t *testing.T) {
 	if err := store.Bytes(n.tombstonePath(), journal, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := n.pruneTasks(time.Now()); err != nil {
+	if err := n.pruneTasks(t.Context(), time.Now()); err != nil {
 		t.Fatal("pruning did not recover after journal repair", err)
 	}
 	if n.tasks[independent.ID] != nil || n.tombstones[stone.ID].CleanupPending || n.tombstones[independent.ID].CleanupPending {
@@ -195,7 +195,7 @@ func TestTaskCleanupRetriesAcrossRestart(t *testing.T) {
 	if err := os.WriteFile(blocker, []byte("x"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := n.pruneTasks(time.Now()); err == nil {
+	if err := n.pruneTasks(t.Context(), time.Now()); err == nil {
 		t.Fatal("cleanup failure hidden")
 	}
 	if !n.tombstones[task.ID].CleanupPending {
@@ -214,7 +214,7 @@ func TestTaskCleanupRetriesAcrossRestart(t *testing.T) {
 	if err := store.Write(n.taskPath(independent.ID), independent); err != nil {
 		t.Fatal(err)
 	}
-	if err := n.pruneTasks(time.Now()); err == nil {
+	if err := n.pruneTasks(t.Context(), time.Now()); err == nil {
 		t.Fatal("cleanup failure hidden while pruning an independent task")
 	}
 	if n.tasks[independent.ID] != nil || n.tombstones[independent.ID].ID == "" || n.tombstones[independent.ID].CleanupPending {
@@ -228,7 +228,7 @@ func TestTaskCleanupRetriesAcrossRestart(t *testing.T) {
 	if err := os.Remove(blocker); err != nil {
 		t.Fatal(err)
 	}
-	if err := n.pruneTasks(time.Now()); err != nil {
+	if err := n.pruneTasks(t.Context(), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if n.tombstones[task.ID].CleanupPending {

@@ -152,7 +152,7 @@ func (p *Peer) receive(msg *protocol.Packet) {
 		p.mu.Lock()
 		_, exists := p.links[msg.Session]
 		exists = exists || p.incomingSetups[msg.Session] != nil
-		full := len(p.links) >= maxPeerLinks || p.closed || p.remoteLinksLocked(msg.From) >= maxRemoteLinks
+		full := p.closed || p.remoteLinksLocked(msg.From) >= maxRemoteLinks || len(p.links) >= p.linkLimit && !p.retireIdleLocked()
 		p.mu.Unlock()
 		if exists {
 			return
@@ -227,13 +227,6 @@ func (p *Peer) receive(msg *protocol.Packet) {
 		go l.conn.fail(remoteCloseCause(msg.Data))
 	}
 }
-
-const (
-	// maxPeerLinks bounds all incoming and outgoing links.
-	maxPeerLinks = 256
-	// maxRemoteLinks keeps one remote from taking every incoming link.
-	maxRemoteLinks = 64
-)
 
 // remoteLinksLocked counts established links and pending incoming setups
 // with one remote. Caller holds p.mu.

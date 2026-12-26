@@ -13,6 +13,7 @@ import (
 
 	"github.com/koltyakov/control/internal/identity"
 	"github.com/koltyakov/control/internal/model"
+	"github.com/koltyakov/control/internal/transport"
 )
 
 // maxWorkflowSteps matches the coordinator's plan limit, which applies to the
@@ -268,7 +269,9 @@ func (c Client) resolveWorkflowPlan(ctx context.Context, plan model.WorkflowPlan
 		return plan, nil, err
 	}
 	// Discover every selector before building anything, so the step limit is
-	// checked against the complete expansion.
+	// checked against the complete expansion. The selections share one view of
+	// the fleet instead of reading it again for each step.
+	discovery := transport.WithPlacementView(ctx)
 	matches := make([][]model.NodeSelection, len(plan.Steps))
 	cache := map[string][]model.NodeSelection{}
 	total := 0
@@ -280,7 +283,7 @@ func (c Client) resolveWorkflowPlan(ctx context.Context, plan model.WorkflowPlan
 		q := step.Placement.Selector()
 		if step.Placement.Select != nil {
 			var selected model.NodeSelection
-			if err = c.selectNode(ctx, "", q, &selected); err != nil {
+			if err = c.selectNode(discovery, "", q, &selected); err != nil {
 				return plan, nil, fmt.Errorf("workflow step %s: select: %w", step.Name, err)
 			}
 			if selected.ID == "" {
@@ -296,7 +299,7 @@ func (c Client) resolveWorkflowPlan(ctx context.Context, plan model.WorkflowPlan
 				model.NodeSelector
 				All bool `json:"all"`
 			}{q, true}
-			if found, err = c.selectAll(ctx, "", q, params); err != nil {
+			if found, err = c.selectAll(discovery, "", q, params); err != nil {
 				return plan, nil, fmt.Errorf("workflow step %s: each: %w", step.Name, err)
 			}
 			cache[key] = found

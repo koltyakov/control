@@ -412,6 +412,8 @@ func attemptFailure(err error, explicit string, iceFailed bool, role string) str
 		return failureSetupDeadline
 	case errors.Is(err, context.Canceled):
 		return failureCanceled
+	case errors.Is(err, errLinkLimit):
+		return failureLimit
 	}
 	return failureLocal
 }

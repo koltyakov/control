@@ -2121,3 +2121,39 @@ A GPU probe that times out was the opposite case: it presented old utilization a
 Claude Code cuts MCP server instructions off after 4096 characters by default. Control sent 14 KB, so everything about files, leases, secrets, events and the desktop never reached the model. The order of the text decided which rules it saw.
 
 The instructions now hold the rules that apply to all work and name the `control_guide` topics for the rest. A test keeps the regular and the vault server below the limit. The vault server adds its approval rules there, because `control_guide` does not answer before approval. This supersedes the unconditional summaries of [D167](#d167-on-demand-mcp-desktop-guidance). The cost is one more call per topic, and a model that skips it misses the detail. In Claude Code it never saw most of it before.
+
+## D246: Artifact downloads do not replace local files by default
+
+`control artifact get` replaced an existing local file without a word, while uploads and gateway backups refuse one. MCP had no download at all, and an AI client that saves results on a user's machine needs the safer default. Both now share one implementation. It refuses an existing destination before the transfer and again at publication, which the filesystem decides atomically. `--overwrite` or `overwrite: true` replaces a regular file or a symbolic link itself, never a directory or the target of a link.
+
+Scripts that relied on replacement must add `--overwrite`. After a collision the verified partial stays, so repeating with `--overwrite` transfers nothing. A failure after publication is a warning, because the file is complete.
+
+Publication uses a hard link, or a rename that refuses an existing name where hard links are missing. macOS has neither on FAT and exFAT, so a download there needs `--overwrite`. Gateway backups gain the same fallback. Vault mode has no downloads ([D194](#d194-opt-in-local-vault-for-cli-and-mcp-authority)).
+
+## D247: Damaged upload and artifact records
+
+This continues [D241](#d241-damaged-state-files-do-not-stop-a-node). One damaged upload record, or any foreign file in `uploads`, kept a node from starting. One damaged artifact record made every artifact listing fail.
+
+An upload with a damaged record may have been published. Its ID therefore stays reserved and answers `upload_record_damaged` until somebody has looked at the destination.
+
+An artifact's ID is the hash of its content, so the content can prove that it is intact. Moving the record aside, as for tasks, would have been wrong: retention removes content without a record. Retention now hashes the content and writes a new record if it matches. The name and the owners come from the tasks that produced it. Nothing else knows them, so without such a task only the node's own identity holds the artifact, and other clients no longer see it until they export the same content again.
+
+## D248: Only an open creates a relay carrier
+
+The gateway created a relay record for any packet of a session it did not know. A frame that arrived after both sides had closed left a record that nothing closed, and a gateway update waits until all relay records are gone. Data for an unknown session is now answered with `close`. Its sender drops the session and opens a new one if it still needs it, as it already does when the peer goes offline.
+
+## D249: A client's first connection reuses its account check
+
+A standalone client read `GET /v1/auth` to find its fleet, and its first gateway connection read it again. That cost every command one round trip, and a third connection through an HTTP proxy. With 100 ms round trips, reusing the reply made a one-shot command about 0.1 s faster, and 0.4 s faster through a proxy.
+
+The first connection uses the reply the client already has if it is less than five seconds old. Reconnects and nodes always read a new one, because the gateway may have been upgraded. The reply confers no authority: the gateway checks the key and role at registration, and a changed fleet is still refused.
+
+The read stays on the pooled HTTP client, because the first peer lookup reuses that connection. The WebSocket is not dialed in parallel. It would hold an admission slot while the client may wait for its identity lock. This keeps the single registration dial of [D191](#d191-bounded-gateway-http-pools-for-proxied-nodes).
+
+## D250: Idle outgoing sessions make room at the link limit
+
+Sessions stayed open after their last stream. A process that had used two lanes to 128 machines held all 256 links and could not reach another machine, although nothing was in use.
+
+When a new link would leave fewer than 32 free, the peer now closes the outgoing sessions that were unused the longest. The reserve is for links from other peers and for the gateway, which counts a relay until both sides close it. Only the side that opened a session retires it, because the other side cannot know whether a stream is on its way. Sessions with a stream stay, and so do those to a machine with a setup in progress. A caller that loses the race gets another session. If nothing is idle, the setup fails with its own error.
+
+There is no idle timer, so a process below the threshold keeps its warm sessions. Using a retired machine again costs a new setup.

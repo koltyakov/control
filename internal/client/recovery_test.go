@@ -59,8 +59,7 @@ func TestStandaloneRetriesFailedInitialization(t *testing.T) {
 	if err != nil || peer == nil {
 		t.Fatal("explicit retry did not recover", err)
 	}
-	initializedCalls := calls.Load() // Peer.Start also authenticates its connection.
-	if again, err := c.backend(t.Context()); err != nil || again != peer || calls.Load() != initializedCalls {
+	if again, err := c.backend(t.Context()); err != nil || again != peer || calls.Load() != 2 { // One for each attempt.
 		t.Fatal("successful initialization was not cached", err, calls.Load())
 	}
 }
@@ -103,7 +102,7 @@ func TestStandaloneInitializationWaiters(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if calls.Load() != 2 { // Owner lookup followed by peer connection authentication.
+	if calls.Load() != 1 { // The peer's first connection uses the same reply.
 		t.Fatal("concurrent setup was duplicated", calls.Load())
 	}
 }

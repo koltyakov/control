@@ -72,7 +72,7 @@ func TestCaseFoldedTaskIDsKeepOwnersAndRecoverySeparate(t *testing.T) {
 	cfg := n.Config
 	for _, pruned := range []bool{false, true} {
 		if pruned {
-			if err := n.pruneTasks(time.Now().Add(2 * time.Hour)); err != nil {
+			if err := n.pruneTasks(t.Context(), time.Now().Add(2*time.Hour)); err != nil {
 				t.Fatal(err)
 			}
 		}

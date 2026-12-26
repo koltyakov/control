@@ -286,7 +286,7 @@ func TestTaskTagsPersistAndRetention(t *testing.T) {
 	if task, err := n.ownedTask("owner", "unfinished"); err != nil || task.State != "interrupted" || !slices.Equal(task.Spec.Tags, []string{"batch", "nightly"}) {
 		t.Fatal("interrupted record lost its tags", task, err)
 	}
-	if err := n.pruneTasks(now); err != nil {
+	if err := n.pruneTasks(t.Context(), now); err != nil {
 		t.Fatal(err)
 	}
 	if got := pageIDs(t, n, "owner", "batch"); slices.Contains(got, "old") {

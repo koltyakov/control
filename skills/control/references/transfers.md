@@ -10,7 +10,7 @@ For a regular file on this orchestrator, use `control upload start WORKER LOCAL_
 
 Do not transfer bulk files using repeated base64 `files.write` calls or one CLI process per chunk. Each process creates a new transport identity and handshake; the gateway defaults to 120 new identities per minute per account. Larger chunks only reduce that churn, not reuse the connection. Use the upload tool rather than raising limits or restarting services.
 
-After interruption or an uncertain reply, inspect `control upload status WORKER ID` or `control_upload_status`. If published, do not send again. If inactive and partial, explicitly use `control upload resume WORKER ID LOCAL_PATH` or `control_upload_resume` with the same unchanged source. Resume verifies the durable prefix and pins the original worker identity. Never invent a new ID to replay uncertain publication, switch workers, or fall back to System or a shell. An unknown/expired ID does not prove the file was never published. Keep the client's private recovery state. `control upload abort WORKER ID` or `control_upload_abort` abandons an inactive partial but never deletes a published file. Default attempt timeout is one hour, configurable up to 24 hours. See https://github.com/koltyakov/control/blob/main/docs/uploads.md for quotas and filesystem limitations.
+After interruption or an uncertain reply, inspect `control upload status WORKER ID` or `control_upload_status`. If published, do not send again. If inactive and partial, explicitly use `control upload resume WORKER ID LOCAL_PATH` or `control_upload_resume` with the same unchanged source. Resume verifies the durable prefix and pins the original worker identity. Never invent a new ID to replay uncertain publication, switch workers, or fall back to System or a shell. An unknown/expired ID does not prove the file was never published. Keep the client's private recovery state. `control upload abort WORKER ID` or `control_upload_abort` abandons an inactive partial but never deletes a published file. Default attempt timeout is one hour, configurable up to 24 hours. A failed attempt reports `bytesSent`, what it wrote to the stream, and `offset`, what the worker confirmed as durable; only `offset` counts for a resume. See https://github.com/koltyakov/control/blob/main/docs/uploads.md for quotas and filesystem limitations.
 
 ## Upload a directory tree
 
@@ -20,11 +20,17 @@ Use the CLI: `control upload start WORKER LOCAL_DIR REMOTE_DIR --recursive --id 
 
 List a node's artifacts with `control artifact list NODE` or MCP `control_artifacts`: newest-first compact pages with total count and bytes. Continue with `nextCursor`; `--all` prints every full reference.
 
-Export files from their source with `control artifact export SOURCE PATH`, then request recipient-bound access with `control call SOURCE artifacts.grant '{"id":"ARTIFACT_ID","target":"DESTINATION"}'`. Pass the granted reference, including `grant`, as a task input so the destination can fetch it directly. When `node.describe.artifactExport.directories` is `tar-v1`, exporting a directory produces one deterministic `NAME.tar` artifact; it refuses symlinks and special files and holds at most 10,000 entries. Control never extracts it: extract with a tracked task on the consumer and check the entry names. Older workers reject a directory path. Planned workflow inputs prepare their signed grants automatically. Use `control artifact deliver SOURCE ARTIFACT_ID DESTINATION` for peer-to-peer delivery. Download through the host only when the user needs a local copy:
+Export files from their source with `control artifact export SOURCE PATH`, then request recipient-bound access with `control call SOURCE artifacts.grant '{"id":"ARTIFACT_ID","target":"DESTINATION"}'`. Pass the granted reference, including `grant`, as a task input so the destination can fetch it directly. When `node.describe.artifactExport.directories` is `tar-v1`, exporting a directory produces one deterministic `NAME.tar` artifact; it refuses symlinks and special files and holds at most 10,000 entries. Control never extracts it: extract with a tracked task on the consumer and check the entry names. Older workers reject a directory path. Planned workflow inputs prepare their signed grants automatically. Use `control artifact deliver SOURCE ARTIFACT_ID DESTINATION` for peer-to-peer delivery.
+
+## Bring a result to this host
+
+Download only when the user needs a local copy, for example "send the file back here". Export the file first, or declare it as a task output, then use its artifact ID:
 
 ```sh
 control artifact get worker ARTIFACT_ID ./result.bin
 ```
+
+MCP `control_download` takes `node`, `id` and `localPath`, a path on the machine running the MCP server. Do not read whole files with `files.read` instead. The parent directory must exist. An existing file is refused with `destination_exists`, also one that appears during the transfer. Choose another name; use `--overwrite` or `overwrite: true` only when the user accepts replacing it. An interrupted download keeps `DEST.partial` and the same call continues from it. After a refused publication that partial is complete and verified. Downloading changes nothing on the worker, so repeating it is safe. A `warning` means the file is complete and only a cleanup failed. Vault mode has no downloads; deliver the artifact to a worker instead.
 
 ## Paste a clipboard
 

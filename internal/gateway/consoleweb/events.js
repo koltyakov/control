@@ -68,8 +68,9 @@ const eventPageLimit = 50,
 
 /** @type {Map<string, NoticeSource>} */
 const noticeSources = new Map();
-/** @type {Set<string>} */
-const noticeQueue = new Set();
+// Machines to read, and whether the user asked for it.
+/** @type {Map<string, boolean>} */
+const noticeQueue = new Map();
 /** @type {Set<string>} */
 const openNotices = new Set();
 /** @type {Set<string>} */
@@ -253,7 +254,7 @@ export function syncNotices(manual) {
       source.error = "";
       continue;
     }
-    if (manual || (source.checked !== positionKey(node.consoleEvents) && now >= source.retryAt)) noticeQueue.add(node.id);
+    if (manual || (source.checked !== positionKey(node.consoleEvents) && now >= source.retryAt)) noticeQueue.set(node.id, manual || !!noticeQueue.get(node.id));
   }
   // Once everything shared is read, a machine that shares events later brings
   // history from before now, which is not news.
@@ -267,12 +268,14 @@ export function syncNotices(manual) {
 }
 /** @returns {void} */
 function pumpNotices() {
-  for (const id of noticeQueue) {
+  for (const [id, manual] of noticeQueue) {
     if (noticeReads >= eventReadLimit) return;
     const source = noticeSources.get(id);
     if (source?.busy) continue;
     noticeQueue.delete(id);
-    if (source) void readNewest(id, source);
+    // The read that kept this one waiting may have failed since. A later
+    // snapshot queues the machine again once its pause is over.
+    if (source && (manual || Date.now() >= source.retryAt)) void readNewest(id, source);
   }
 }
 /** @param {string} id @param {NoticeSource} source @returns {Promise<void>} */

@@ -137,4 +137,19 @@ type GatewaySnapshot struct {
 	Software        buildinfo.Info `json:"software"`
 	StartedAt       time.Time      `json:"startedAt"`
 	System          *SystemInfo    `json:"system,omitempty"`
+	AccessLock      *AccessLock    `json:"accessLock,omitempty"` // Signed-in console sessions only.
+}
+
+// Access lock states of one fleet, combining its own lock with the operator's
+// gateway-wide one. A paused lock is configured but does not enforce yet.
+const (
+	AccessLockOff      = "off"
+	AccessLockPaused   = "paused"
+	AccessLockEnforced = "enforced"
+)
+
+// AccessLock summarizes whether new work on a fleet needs an allowance now.
+type AccessLock struct {
+	State     string    `json:"state"`
+	ResumesAt time.Time `json:"resumesAt,omitzero"` // First resumption of a paused lock.
 }

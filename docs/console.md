@@ -192,7 +192,7 @@ Core Go tests cover password provisioning, transactional rollback, migration/res
 
 The browser smoke suite checks notifications with a real worker, gateway and Web Crypto, and with sealed fixture pages for several machines. It checks clearing, retention and desktop notifications with several tabs, the latter with a stand-in that records what would reach the system.
 
-Optional browser smoke verification requires Node.js 22+ and an isolated Chromium instance:
+CI runs the suite against the built binary for every push and pull request. Running it locally requires Node.js 22+ and an isolated Chromium instance:
 
 ```sh
 make build

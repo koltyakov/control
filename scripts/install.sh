@@ -19,6 +19,8 @@ repo="${CONTROL_RELEASE_REPO:-koltyakov/control}"
 case "$repo" in *[!a-zA-Z0-9_./-]*|'') echo 'Invalid release repository' >&2; exit 1;; esac
 case "$(uname -s)" in Linux) os=linux;; Darwin) os=darwin;; *) echo 'Unsupported OS' >&2; exit 1;; esac
 case "$(uname -m)" in x86_64|amd64) arch=amd64;; arm64|aarch64) arch=arm64;; *) echo 'Unsupported architecture' >&2; exit 1;; esac
+# A shell under Rosetta reports x86_64 on Apple Silicon.
+if [ "$os" = darwin ] && [ "$(sysctl -n hw.optional.arm64 2>/dev/null || true)" = 1 ]; then arch=arm64; fi
 releases="https://github.com/$repo/releases"
 tag="${CONTROL_VERSION:-}"
 if [ -z "$tag" ]; then
@@ -47,5 +49,7 @@ actual="$(sha256 < "$tmp/control")"
 [ "$expected" = "${actual%% *}" ] || { echo 'Binary checksum mismatch' >&2; exit 1; }
 chmod 700 "$tmp/control"
 "$tmp/control" install-self
-echo 'Next: control setup --gateway https://YOUR_GATEWAY --name main --client opencode'
+echo 'Next, to work on your machines from here: control login --gateway https://YOUR_GATEWAY'
+echo 'Then connect your AI client: control install-mcp claude (or codex, opencode, agents)'
+echo 'Only if this machine should also run work for others: control setup --gateway https://YOUR_GATEWAY --name NAME'
 echo 'If control is not on PATH, use ~/.local/bin/control or your CONTROL_INSTALL_DIR.'

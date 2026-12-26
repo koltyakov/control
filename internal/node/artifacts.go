@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"os"
 	"path/filepath"
@@ -66,8 +67,98 @@ func (n *Node) storedArtifact(id string) (storedArtifact, error) {
 	if !digestID.MatchString(id) {
 		return a, errors.New("invalid artifact ID")
 	}
-	err := store.Read(n.artifactPath(id)+".json", &a)
+	err := readArtifactRecord(n.artifactPath(id)+".json", id, &a)
 	return a, err
+}
+
+// readArtifactRecord returns a store.DamagedError also for a record that
+// describes something else than the content its file name stands for.
+func readArtifactRecord(path, id string, dst *storedArtifact) error {
+	if err := store.Read(path, dst); err != nil {
+		return err
+	}
+	if dst.ID != id {
+		return &store.DamagedError{Path: path, Err: errors.New("the record is for another artifact")}
+	}
+	return nil
+}
+
+// recordLocked is storedArtifact with a damaged record repaired first. Caller
+// holds id's transfer lock.
+func (n *Node) recordLocked(ctx context.Context, id string) (storedArtifact, error) {
+	a, err := n.storedArtifact(id)
+	if store.Damaged(err) {
+		return n.restoreArtifactLocked(ctx, id, err)
+	}
+	return a, err
+}
+
+// restoreArtifactLocked replaces a damaged record. The ID is the content's
+// digest, so intact content can prove what it is. Its holders are lost: tasks
+// that refer to it name some of them, and otherwise this node keeps it, because
+// nobody asked for its removal. Content that fails the check is left without a
+// record, for retention to remove. The damaged file stays for inspection.
+func (n *Node) restoreArtifactLocked(ctx context.Context, id string, damage error) (storedArtifact, error) {
+	path := n.artifactPath(id) + ".json"
+	info, err := n.verifyArtifactContent(ctx, id)
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, errArtifactContent) {
+		if err := store.MoveAside(path); err != nil {
+			return storedArtifact{}, err
+		}
+		slog.Error("an artifact record is damaged and its content is not intact; moved the record aside", "error", damage)
+		return storedArtifact{}, fmt.Errorf("artifact %s: %w", id, os.ErrNotExist)
+	}
+	if err != nil {
+		return storedArtifact{}, err
+	}
+	// Copy the damaged file before replacing it. Content without a record would
+	// be removed as unpublished if the node stopped in between.
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return storedArtifact{}, err
+	}
+	if err := store.Bytes(path+store.AsideSuffix, b, 0600); err != nil {
+		return storedArtifact{}, err
+	}
+	name, owners := n.artifactReferences(id)
+	if len(owners) == 0 {
+		owners = []string{n.Identity.ID}
+	}
+	a := storedArtifact{
+		Artifact: model.Artifact{Node: n.Identity.ID, ID: id, Name: name, Size: info.Size(), SHA256: id, Created: info.ModTime().UTC()},
+		Owners:   owners,
+		Held:     time.Now().UTC(),
+	}
+	if err := store.Write(path, a); err != nil {
+		return storedArtifact{}, err
+	}
+	slog.Error("an artifact record is damaged; restored it from the artifact's content", "error", damage)
+	return a, nil
+}
+
+var errArtifactContent = errors.New("content does not match its digest")
+
+func (n *Node) verifyArtifactContent(ctx context.Context, id string) (os.FileInfo, error) {
+	info, err := os.Lstat(n.artifactPath(id))
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errArtifactContent
+	}
+	f, err := os.Open(n.artifactPath(id))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	hash := sha256.New()
+	if _, err = io.Copy(hash, contextReader{ctx, f}); err != nil {
+		return nil, err
+	}
+	if hex.EncodeToString(hash.Sum(nil)) != id {
+		return nil, errArtifactContent
+	}
+	return info, nil
 }
 
 // visibleTo reports whether owner may list or remove its hold on the record.
@@ -87,8 +178,8 @@ func (n *Node) artifactOwner(ctx context.Context) string {
 // It first completes an interrupted deletion, whose content is already gone for
 // every caller, and then reports the artifact as absent. While a reader or
 // grant remains, the record stays pending. Caller holds id's transfer lock.
-func (n *Node) reusableArtifactLocked(id string) (storedArtifact, error) {
-	a, err := n.storedArtifact(id)
+func (n *Node) reusableArtifactLocked(ctx context.Context, id string) (storedArtifact, error) {
+	a, err := n.recordLocked(ctx, id)
 	if err != nil || !a.Deleting || n.artifactReading(id) || n.artifactGranted(id) {
 		return a, err
 	}
@@ -237,7 +328,7 @@ func (n *Node) importArtifactPinned(ctx context.Context, reader io.Reader, name 
 		return model.Artifact{}, nil, err
 	}
 	defer unlock()
-	if existing, e := n.reusableArtifactLocked(id); e == nil {
+	if existing, e := n.reusableArtifactLocked(ctx, id); e == nil {
 		if err = n.holdArtifactLocked(existing, owner); err != nil {
 			return model.Artifact{}, nil, err
 		}
@@ -452,7 +543,7 @@ func (n *Node) pullArtifact(ctx context.Context, a model.Artifact) (_ model.Arti
 	defer unlock()
 	owner := n.artifactOwner(ctx)
 	activity.phase("checking local cache")
-	local, err := n.reusableArtifactLocked(a.ID)
+	local, err := n.reusableArtifactLocked(ctx, a.ID)
 	if err == nil {
 		err = n.holdArtifactLocked(local, owner)
 		return local.Artifact, err
@@ -559,6 +650,8 @@ func listArtifacts(entries []os.DirEntry, owner, node string, read func(string, 
 		var a storedArtifact
 		if err := read(entry.Name(), &a); errors.Is(err, os.ErrNotExist) {
 			continue // A concurrent deletion removed this entry.
+		} else if store.Damaged(err) {
+			continue // Retention repairs it and reports the damage.
 		} else if err != nil {
 			return nil, fmt.Errorf("read artifact metadata %s: %w", entry.Name(), err)
 		}
@@ -630,7 +723,7 @@ func (n *Node) artifactMethod(ctx context.Context, caller, method string, args j
 			return nil, err
 		}
 		defer unlock()
-		stored, err := n.storedArtifact(q.ID)
+		stored, err := n.recordLocked(ctx, q.ID)
 		if err != nil {
 			return nil, err
 		}
@@ -773,7 +866,7 @@ func (c *artifactMetadataCache) reader(dir string, entries []os.DirEntry) func(s
 			return nil
 		}
 		var stored storedArtifact
-		if err := store.Read(path, &stored); err != nil {
+		if err := readArtifactRecord(path, strings.TrimSuffix(name, ".json"), &stored); err != nil {
 			return err
 		}
 		c.mu.Lock()

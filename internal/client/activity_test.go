@@ -253,3 +253,61 @@ func TestObservationCacheCoalescesAndScopesRequests(t *testing.T) {
 		t.Fatal("direct activities request used cache", err)
 	}
 }
+
+func TestDashboardNewerHealthReplacesCachedAggregates(t *testing.T) {
+	now := time.Now().UTC()
+	expires := now.Add(time.Minute)
+	for name, test := range map[string]struct {
+		health model.NodeActivitySnapshot
+		owner  string
+		until  time.Time
+		routes model.ConnectionRouteCounts
+		tunnel model.TunnelCounts
+	}{
+		"released": {
+			health: model.NodeActivitySnapshot{ObservedAt: now, DirectSessions: 1, ConnectionRoutes: &model.ConnectionRouteCounts{Direct: 1}, Tunnels: &model.TunnelCounts{}},
+			routes: model.ConnectionRouteCounts{Direct: 1},
+		},
+		"renewed": {
+			health: model.NodeActivitySnapshot{ObservedAt: now, Leased: true, LeaseExpires: expires.Add(time.Hour)},
+			owner:  "previous", until: expires.Add(time.Hour),
+			routes: model.ConnectionRouteCounts{Relay: 2}, tunnel: model.TunnelCounts{Forward: 1},
+		},
+		"expired and taken again": {
+			health: model.NodeActivitySnapshot{ObservedAt: expires.Add(time.Second), Leased: true, LeaseExpires: expires.Add(time.Hour)},
+			until:  expires.Add(time.Hour),
+			routes: model.ConnectionRouteCounts{Relay: 2}, tunnel: model.TunnelCounts{Forward: 1},
+		},
+		"older health": {
+			health: model.NodeActivitySnapshot{ObservedAt: now.Add(-time.Minute), ConnectionRoutes: &model.ConnectionRouteCounts{}, Tunnels: &model.TunnelCounts{}},
+			owner:  "previous", until: expires,
+			routes: model.ConnectionRouteCounts{Relay: 2}, tunnel: model.TunnelCounts{Forward: 1},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			health := test.health
+			health.ID, health.Name, health.Online, health.Status = "worker", "worker", true, "summary"
+			serve := func(value any) *httptest.Server {
+				s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _ = json.NewEncoder(w).Encode(value) }))
+				t.Cleanup(s.Close)
+				return s
+			}
+			remote := serve(model.PoolActivitySnapshot{ObservedAt: now, Gateway: &model.GatewaySnapshot{}, Nodes: []model.NodeActivitySnapshot{health}})
+			peer := serve(map[string]any{"result": model.PoolActivitySnapshot{Nodes: []model.NodeActivitySnapshot{{
+				ID: "worker", Online: true, Status: "ready", ObservedAt: now.Add(-3 * time.Second), LeaseOwner: "previous", LeaseExpires: expires,
+				RelaySessions: 2, ConnectionRoutes: &model.ConnectionRouteCounts{Relay: 2}, Tunnels: &model.TunnelCounts{Forward: 1},
+			}}}})
+			got, err := (Client{URL: peer.URL, Token: "node-key"}).Dashboard(t.Context(), Admin{URL: remote.URL, Key: "account-key"}, model.PoolActivityQuery{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			n := got.Nodes[0]
+			if n.LeaseOwner != test.owner || !n.LeaseExpires.Equal(test.until) || n.Leased != health.Leased {
+				t.Fatalf("lease: owner %q until %s leased %v", n.LeaseOwner, n.LeaseExpires, n.Leased)
+			}
+			if *n.ConnectionRoutes != test.routes || n.DirectSessions != test.routes.Direct || n.RelaySessions != test.routes.Relay || *n.Tunnels != test.tunnel {
+				t.Fatalf("connections: %+v direct %d relay %d tunnels %+v", *n.ConnectionRoutes, n.DirectSessions, n.RelaySessions, *n.Tunnels)
+			}
+		})
+	}
+}

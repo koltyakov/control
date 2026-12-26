@@ -117,7 +117,8 @@ func (p *Peer) receiveChannel(base *link, dc *webrtc.DataChannel) {
 	// messages afterwards and drops any that arrive without a handler, which
 	// lost the dialer's TLS ClientHello and stalled setup until the direct
 	// timeout forced the relay. Only the handshake runs asynchronously.
-	l, err := p.newLink(p.ctx, id, base.carrier.remote, "webrtc", nil, base.carrier)
+	// It must not wait for room here either.
+	l, err := p.newLink(p.ctx, id, base.carrier.remote, "webrtc", false, nil, base.carrier)
 	if err != nil {
 		<-p.setups
 		_ = dc.Close()
@@ -172,7 +173,7 @@ func (p *Peer) acceptChannel(l *link) {
 
 func (p *Peer) dialChannel(ctx context.Context, carrier *rtcCarrier, lane Lane) (_ *peerSession, err error) {
 	id := identity.NewID()
-	l, err := p.newLink(ctx, id, carrier.remote, "webrtc", nil, carrier)
+	l, err := p.newLink(ctx, id, carrier.remote, "webrtc", true, nil, carrier)
 	if err != nil {
 		return nil, err
 	}

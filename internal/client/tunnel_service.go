@@ -40,8 +40,9 @@ type tunnelService struct {
 	wg      sync.WaitGroup
 	// expiryWake re-arms the expiry timer after a tunnel is added.
 	expiryWake chan struct{}
-	// shared is the account client of every tunnel; see client.
-	shared *Client
+	// shared is the account client of every running tunnel; see client.
+	shared  *Client
+	running int
 }
 
 // RunTunnelService owns the retained listeners independently of CLI/MCP processes.
@@ -150,9 +151,11 @@ func newTunnelService(ctx context.Context, dir string, cfg StandaloneConfig) (*t
 		}
 		m.entries[info.ID] = m.entry(info)
 	}
+	m.mu.Lock()
 	for _, entry := range m.entries {
-		m.start(entry)
+		m.startLocked(entry)
 	}
+	m.mu.Unlock()
 	m.wg.Add(1)
 	go m.expire()
 	return m, nil
@@ -168,23 +171,35 @@ func (m *tunnelService) entry(info PersistentTunnelInfo) *retainedTunnel {
 	return &retainedTunnel{info: info, ctx: ctx, cancel: cancel, done: make(chan struct{})}
 }
 
-func (m *tunnelService) start(e *retainedTunnel) {
-	m.wg.Add(1)
-	go func() { defer m.wg.Done(); defer close(e.done); m.run(e) }()
+func (m *tunnelService) startLocked(e *retainedTunnel) {
+	m.running++
+	m.wg.Go(func() {
+		m.run(e)
+		close(e.done)
+		m.release()
+	})
+}
+
+// release closes the account client when no tunnel uses it any more, so an
+// empty service holds no gateway connection. The next tunnel opens a new one.
+func (m *tunnelService) release() {
+	m.mu.Lock()
+	m.running--
+	var idle *Client
+	if m.running == 0 {
+		idle, m.shared = m.shared, nil
+	}
+	m.mu.Unlock()
+	if idle != nil {
+		_ = idle.Close()
+	}
 }
 
 func (m *tunnelService) close() {
 	m.mu.Lock()
 	m.cancel()
 	m.mu.Unlock()
-	m.wg.Wait()
-	m.mu.Lock()
-	shared := m.shared
-	m.shared = nil
-	m.mu.Unlock()
-	if shared != nil {
-		_ = shared.Close()
-	}
+	m.wg.Wait() // The last tunnel to stop closes the shared client.
 }
 
 // client returns the service's one account client. Every retained tunnel
@@ -286,7 +301,7 @@ func (m *tunnelService) create(ctx context.Context, spec PersistentTunnelSpec) (
 		e.cancel()
 		return PersistentTunnelInfo{}, err
 	}
-	m.start(e)
+	m.startLocked(e)
 	return e.info, nil
 }
 

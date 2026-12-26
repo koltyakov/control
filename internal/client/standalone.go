@@ -160,14 +160,14 @@ func (r *routing) start(ctx context.Context) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	var auth struct {
-		UserID     string `json:"userId"`
-		Role       string `json:"role"`
-		Delegation bool   `json:"delegation"`
-	}
+	// This reply also serves the peer's first connection, which saves a round
+	// trip on every command. The request leaves a pooled connection behind that
+	// the first lookup uses, while the WebSocket needs one of its own.
+	var auth transport.GatewayAuth
 	if err := r.cfg.Gateway.JSON(ctx, http.MethodGet, "/v1/auth", nil, &auth); err != nil {
 		return err
 	}
+	auth.ReadAt = time.Now()
 	if auth.UserID == "" {
 		return errors.New("gateway did not authenticate fleet membership")
 	}
@@ -214,6 +214,7 @@ func (r *routing) start(ctx context.Context) error {
 		RequireDelegation: r.cfg.AccountRouting,
 		NameHints:         &nameHints{path: filepath.Join(dir, "names.json")},
 		EventHints:        r.cfg.eventHint != nil,
+		Auth:              &auth,
 	}, nil, r.cfg.PeerOptions...)
 	if r.cfg.eventHint != nil {
 		peer.SetEventHintHandler(r.cfg.eventHint)

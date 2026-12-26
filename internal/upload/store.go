@@ -8,11 +8,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path"
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/koltyakov/control/internal/store"
@@ -82,8 +84,11 @@ type Manager struct {
 	nodeID     string
 	limits     Limits
 	entries    map[string]*entry
-	active     int
-	owners     map[string]int
+	// damaged holds the keys of records that did not decode. Their uploads may
+	// have been published, so their IDs stay reserved.
+	damaged map[string]bool
+	active  int
+	owners  map[string]int
 }
 
 func key(owner, id string) string {
@@ -96,7 +101,7 @@ func New(root *os.Root, workDir, dataDir, nodeID string, limits Limits) (*Manage
 	if err != nil {
 		return nil, err
 	}
-	m := &Manager{root: root, workDir: workDir, dir: filepath.Join(dataDir, "uploads"), nodeID: nodeID, limits: l, entries: map[string]*entry{}, owners: map[string]int{}}
+	m := &Manager{root: root, workDir: workDir, dir: filepath.Join(dataDir, "uploads"), nodeID: nodeID, limits: l, entries: map[string]*entry{}, damaged: map[string]bool{}, owners: map[string]int{}}
 	if err = os.MkdirAll(m.dir, 0700); err != nil {
 		return nil, err
 	}
@@ -106,29 +111,56 @@ func New(root *os.Root, workDir, dataDir, nodeID string, limits Limits) (*Manage
 		return nil, err
 	}
 	for _, e := range entries {
+		if name, aside := strings.CutSuffix(e.Name(), ".json"+store.AsideSuffix); aside {
+			m.damaged[name] = true
+			continue
+		}
 		name := strings.TrimSuffix(e.Name(), ".json")
-		if !digest.MatchString(name) || !strings.HasSuffix(e.Name(), ".json") || !e.Type().IsRegular() {
-			return nil, errors.New("invalid upload metadata entry")
+		r, err := m.readRecord(name)
+		if store.Damaged(err) {
+			slog.Error("an upload record is damaged; moved it aside, and its ID stays reserved", "error", err)
+			if err := store.MoveAside(m.recordPath(name)); err != nil {
+				return nil, err
+			}
+			m.damaged[name] = true
+			continue
 		}
-		f, err := os.Open(filepath.Join(m.dir, e.Name()))
 		if err != nil {
-			return nil, err
-		}
-		b, readErr := io.ReadAll(io.LimitReader(f, MetadataLimit+1))
-		closeErr := f.Close()
-		if readErr != nil || closeErr != nil {
-			return nil, errors.Join(readErr, closeErr)
-		}
-		var r record
-		if len(b) > MetadataLimit || json.Unmarshal(b, &r) != nil || r.Validate() != nil || r.Owner == "" || key(r.Owner, r.ID) != name || r.NodeID != nodeID || r.Temp != path.Join(StagingDir, name+".partial") || r.Checksum != r.checksum() || r.Offset < 0 || r.Offset > r.Size || !digest.MatchString(r.PrefixSHA256) || r.Updated.IsZero() || !validState(r.State) {
-			return nil, fmt.Errorf("corrupt upload metadata %s; preserve it for recovery", e.Name())
+			return nil, fmt.Errorf("load upload record: %w", err)
 		}
 		m.entries[name] = &entry{record: r, durable: true}
-		if len(m.entries) > 4096 {
-			return nil, errors.New("upload record limit exceeded")
-		}
 	}
 	return m, nil
+}
+
+func (m *Manager) recordPath(key string) string { return filepath.Join(m.dir, key+".json") }
+
+// readRecord returns a DamagedError for content that is not a record this
+// manager wrote under the key.
+func (m *Manager) readRecord(name string) (record, error) {
+	file := m.recordPath(name)
+	f, err := os.Open(file)
+	if err != nil {
+		return record{}, err
+	}
+	b, err := io.ReadAll(io.LimitReader(f, MetadataLimit+1))
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return record{}, err
+	}
+	if len(b) > MetadataLimit {
+		return record{}, &store.DamagedError{Path: file, Err: errors.New("record exceeds its size limit")}
+	}
+	var r record
+	if err := json.Unmarshal(b, &r); err != nil {
+		return record{}, &store.DamagedError{Path: file, Err: err}
+	}
+	if r.Validate() != nil || r.Owner == "" || key(r.Owner, r.ID) != name || r.NodeID != m.nodeID || r.Temp != path.Join(StagingDir, name+".partial") || r.Checksum != r.checksum() || r.Offset < 0 || r.Offset > r.Size || !digest.MatchString(r.PrefixSHA256) || r.Updated.IsZero() || !validState(r.State) {
+		return record{}, &store.DamagedError{Path: file, Err: errors.New("fields do not match the checksum or this node")}
+	}
+	return r, nil
 }
 
 func validState(s string) bool {
@@ -143,13 +175,21 @@ func (m *Manager) save(r record) error {
 	m.mu.Lock()
 	m.entries[key(r.Owner, r.ID)].durable = true
 	m.mu.Unlock()
-	if err := store.Write(filepath.Join(m.dir, key(r.Owner, r.ID)+".json"), r); err != nil {
+	if err := store.Write(m.recordPath(key(r.Owner, r.ID)), r); err != nil {
 		return err
 	}
 	m.mu.Lock()
 	m.entries[key(r.Owner, r.ID)].record = r
 	m.mu.Unlock()
 	return nil
+}
+
+// unknownLocked explains why there is no entry for an upload. Caller holds mu.
+func (m *Manager) unknownLocked(owner, id, missing string) error {
+	if k := key(owner, id); m.damaged[k] {
+		return Error("upload_record_damaged", fmt.Sprintf("the record of upload %s is damaged, so its outcome is unknown; inspect the destination before uploading under a new ID (kept as dataDir/uploads/%s.json%s)", id, k, store.AsideSuffix))
+	}
+	return Error("upload_not_found", missing)
 }
 
 func (m *Manager) claim(owner, id string) (record, func(), error) {
@@ -160,7 +200,7 @@ func (m *Manager) claim(owner, id string) (record, func(), error) {
 	defer m.mu.Unlock()
 	e := m.entries[key(owner, id)]
 	if e == nil {
-		return record{}, nil, Error("upload_not_found", "upload is unknown or its history expired; do not infer that publication did not occur")
+		return record{}, nil, m.unknownLocked(owner, id, "upload is unknown or its history expired; do not infer that publication did not occur")
 	}
 	if e.busy {
 		return record{}, nil, Error("upload_busy", "upload is active; inspect status before resuming or aborting")
@@ -190,8 +230,9 @@ func (m *Manager) Status(ctx context.Context, owner, id string) (Result, error) 
 	m.mu.Lock()
 	e := m.entries[key(owner, id)]
 	if e == nil {
+		err := m.unknownLocked(owner, id, "upload is unknown or its history expired")
 		m.mu.Unlock()
-		return Result{}, Error("upload_not_found", "upload is unknown or its history expired")
+		return Result{}, err
 	}
 	r := e.record.Result
 	r.Active = e.busy
@@ -291,6 +332,11 @@ func (m *Manager) cleanup(r *record) error {
 		return nil
 	}
 	parent, err := m.parent(*r)
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+		// Somebody removed the destination directory, and the partial with it.
+		r.Cleaned = true
+		return m.save(*r)
+	}
 	if err != nil {
 		return err
 	}
@@ -391,7 +437,7 @@ func (m *Manager) pruneOne(ctx context.Context, r *record, now time.Time) error 
 	if now.Sub(r.Updated) <= m.limits.Retention {
 		return nil
 	}
-	if err := os.Remove(filepath.Join(m.dir, key(r.Owner, r.ID)+".json")); err != nil {
+	if err := os.Remove(m.recordPath(key(r.Owner, r.ID))); err != nil {
 		return err
 	}
 	m.mu.Lock()
@@ -419,8 +465,8 @@ func (m *Manager) reserve(owner string, s Spec, resume bool) (record, func(), er
 			return record{}, nil, Error("upload_exists", "partial upload exists; resume it explicitly")
 		}
 	} else {
-		if resume {
-			return record{}, nil, Error("upload_not_found", "resume requires an existing upload")
+		if resume || m.damaged[k] {
+			return record{}, nil, m.unknownLocked(owner, s.ID, "resume requires an existing upload")
 		}
 		var total, owned int64
 		var ownerRecords, partials, ownerPartials int
@@ -480,13 +526,16 @@ func (m *Manager) space(r record, bytes int64) error {
 // atomic writes are removed rather than counted, so they cannot push a node
 // past the record bound and prevent it from starting. No writer is active
 // before the manager exists.
+// metadataEntries returns the upload records and those moved aside. It ignores
+// files that something else left in the directory.
 func metadataEntries(dir string) ([]os.DirEntry, error) {
 	f, err := os.Open(dir)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = f.Close() }()
-	var records []os.DirEntry
+	var entries []os.DirEntry
+	records := 0
 	for {
 		batch, err := f.ReadDir(256)
 		for _, e := range batch {
@@ -496,13 +545,22 @@ func metadataEntries(dir string) ([]os.DirEntry, error) {
 				}
 				continue
 			}
-			if len(records) == 4096 {
-				return nil, errors.New("upload metadata directory exceeds 4096 entries; preserve it for recovery")
+			name, aside := strings.CutSuffix(e.Name(), store.AsideSuffix)
+			if name, ok := strings.CutSuffix(name, ".json"); !ok || !digest.MatchString(name) {
+				continue
 			}
-			records = append(records, e)
+			if !aside {
+				if !e.Type().IsRegular() {
+					return nil, fmt.Errorf("upload record %s is not a regular file", e.Name())
+				}
+				if records++; records > 4096 {
+					return nil, errors.New("upload metadata directory exceeds 4096 entries; preserve it for recovery")
+				}
+			}
+			entries = append(entries, e)
 		}
 		if errors.Is(err, io.EOF) {
-			return records, nil
+			return entries, nil
 		}
 		if err != nil {
 			return nil, err

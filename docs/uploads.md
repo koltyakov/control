@@ -40,13 +40,13 @@ Abandon an inactive partial with:
 control upload abort worker build-20261104
 ```
 
-Abort never removes a published destination. Failed cleanup remains recorded and charged until deletion succeeds. Unresolved publication intents are preserved for recovery rather than expired or replayed automatically.
+Abort never removes a published destination. Failed cleanup remains recorded and charged until deletion succeeds. If somebody removed the destination directory, its partial is gone too, so cleanup counts as done. Unresolved publication intents are preserved for recovery rather than expired or replayed automatically.
 
 ## MCP
 
 `control_upload` takes required `node`, `id`, `localPath`, and `path`, plus optional `timeoutSeconds`. `localPath` is on the machine running the MCP server, not necessarily the AI application's host. `control_upload_resume` takes `node`, `id`, `localPath`, and optional `timeoutSeconds`; it uses the saved destination. `control_upload_status` and `control_upload_abort` take `node` and `id`.
 
-Results contain metadata only: ID, immutable worker ID, destination, size, digest, state, durable offset, and timestamps. Transfer results add `resumedFrom` and `bytesSent`, the bytes this attempt wrote, also when it fails before publication. File bytes never enter tool arguments or results. MCP clients supplying a progress token receive durable checkpoint notifications. Request cancellation interrupts the attempt without starting a replacement.
+Results contain metadata only: ID, immutable worker ID, destination, size, digest, state, durable offset, and timestamps. Transfer results add `resumedFrom` and `bytesSent`, the bytes this attempt wrote, and omit them when they are zero. An attempt that fails after the worker admitted it reports the same metadata: MCP returns it in `result` beside the error, and the CLI prints it before the error and exits nonzero. There `bytesSent` is what went into the stream, while `offset` is the last position the worker confirmed as durable. `offset` can be lower, and only it counts for a resume; status can show a later one. The error keeps its code and advises to query status before explicitly resuming. An attempt refused before that has no `result`. File bytes never enter tool arguments or results. MCP clients supplying a progress token receive durable checkpoint notifications. Request cancellation interrupts the attempt without starting a replacement.
 
 MCP uploads single files only. `control_upload` and `control_upload_resume` refuse a directory `localPath` with a pointer to the CLI, because the tools have no explicit recursive opt-in. `control_upload_status` and `control_upload_abort` given a directory transfer ID return its [summary](#status-abort-and-recovery-records). When they fail after identifying the transfer, for example an abort that could not settle every file, the error result also carries that summary in `result`.
 
@@ -175,3 +175,24 @@ Identical names and contents therefore produce an identical artifact ID on any o
 The export refuses the filesystem root, symbolic links, devices, FIFOs, sockets, Windows reparse points, non-UTF-8 names, private upload staging holding a partial anywhere in the tree, more than 10,000 entries, and more than 1 TiB of file data. An empty `.control-uploads` directory, such as one an earlier version left behind, holds no bytes and is skipped, so it does not change the artifact. Other spellings of that name are still refused. The tree is scanned first. A file that changes size or modification time while it is archived fails the export and publishes nothing. The archive is not a filesystem snapshot: unchanged files are checked individually.
 
 Control does not extract archives; extraction is where path traversal bugs live. A consumer stages the artifact as a task input and extracts it with a tracked task, for example `tar -xf` on Linux, macOS, or Windows 10 and later. That task should still reject unexpected entry names.
+
+## Download an artifact
+
+Save one of a worker's artifacts as a local file:
+
+```sh
+control artifact get worker ARTIFACT_ID ./result.bin
+control artifact get worker ARTIFACT_ID ./result.bin --overwrite
+```
+
+MCP `control_download` does the same with required `node`, `id` and `localPath`, plus optional `overwrite` and `timeoutSeconds`. As with uploads, `localPath` is on the machine running the MCP server, not necessarily the AI application's host, and a relative path starts at that server's working directory. An attempt may take one hour by default and at most 24 hours. The CLI has no time limit of its own. [Vault mode](vault.md) offers neither, because downloads stream bytes to a local file.
+
+The file appears under its name only when it is complete and its SHA-256 matches. Until then its bytes are in `DEST.partial`, protected by a lock on `DEST.partial.lock`. The lock file stays afterwards.
+
+**Existing destinations.** Without `overwrite` nothing at the destination is ever replaced. An existing entry is refused before anything is requested from the worker. One that appears during the transfer is refused by the publication itself. Both report `destination_exists`. With `overwrite` a regular file is replaced atomically, and a symbolic link is replaced itself, without touching its target. A directory, device or other special file is always refused. The parent directory must exist; it is not created.
+
+**Interrupted attempts.** The same command continues from the partial, which it hashes again first. If that content belongs to another artifact, the download starts over once. After a checksum mismatch the partial is removed. After a refused publication the verified partial stays, and the error names it: rename it yourself, or repeat with `overwrite`, which downloads nothing again. Downloading changes nothing on the worker, so repeating it is safe.
+
+**Results.** The MCP result contains `id`, `size`, `sha256`, `path` (absolute), `resumedFrom` and `bytesReceived`, never content. `bytesReceived` counts this attempt, including bytes that had to be fetched again. A failed attempt returns the same fields in `result` beside the error, with `partial` naming the kept file. A `warning` means that the file is complete at `path` and only a later step failed, such as removing the partial or syncing the directory. The CLI prints that warning to stderr and still succeeds. MCP clients supplying a progress token get at most one notification a second.
+
+Publication uses a hard link on Linux and macOS, or a rename that refuses an existing name where the filesystem has no hard links. Windows always uses such a rename. macOS supports neither on FAT and exFAT volumes. A download there ends with an error that names the verified partial, and `--overwrite` completes it.

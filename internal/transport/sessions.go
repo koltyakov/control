@@ -7,6 +7,7 @@ import (
 	"net"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/hashicorp/yamux"
@@ -46,7 +47,8 @@ type sessionDial struct {
 	err        error
 }
 type peerSession struct {
-	draining            bool // Protected by the peer mutex; new streams use the replacement.
+	draining            bool          // Protected by the peer mutex; new streams use the replacement.
+	used                atomic.Uint64 // See touch.
 	mux                 *yamux.Session
 	link                *link
 	id, remote, mode    string
@@ -65,6 +67,11 @@ func (s *peerSession) usableLocked() bool {
 func (p *Peer) worker(fn func()) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	return p.workerLocked(fn)
+}
+
+// Called with p.mu held.
+func (p *Peer) workerLocked(fn func()) bool {
 	if p.closed || p.ctx == nil || p.ctx.Err() != nil {
 		return false
 	}
@@ -84,6 +91,7 @@ func (p *Peer) registerSession(s *peerSession) error {
 	case s.link != nil && (s.link.generation != p.networkGeneration || s.link.conn.ctx.Err() != nil):
 		return transientSetup("network changed during peer setup")
 	}
+	p.touch(s)
 	p.allSessions[s.id] = s
 	return nil
 }
@@ -160,11 +168,16 @@ func (p *Peer) OpenLane(ctx context.Context, target string, lane Lane) (net.Conn
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	s, err := p.session(ctx, target, lane)
-	if err != nil {
-		return nil, err
+	for {
+		s, err := p.session(ctx, target, lane)
+		if err != nil {
+			return nil, err
+		}
+		conn, err := p.openStream(ctx, s)
+		if !errors.Is(err, errSessionRetired) {
+			return conn, err
+		}
 	}
-	return p.openStream(ctx, s)
 }
 
 // Prepare establishes or reuses a lane session without opening a stream or
@@ -197,6 +210,7 @@ func (p *Peer) session(ctx context.Context, target string, lane Lane) (*peerSess
 				p.directRetry[s.remote] = time.Now().Add(directRetryInterval)
 			}
 		}
+		p.touch(s)
 		p.mu.Unlock()
 		return s, nil
 	}
@@ -227,6 +241,9 @@ func (p *Peer) session(ctx context.Context, target string, lane Lane) (*peerSess
 		// never sent and a later setup can succeed.
 		if (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)) && ctx.Err() == nil && p.ctx.Err() == nil {
 			err = transientSetupCause(err)
+		}
+		if err == nil {
+			p.touch(d.session)
 		}
 		return d.session, err
 	}
@@ -451,9 +468,10 @@ func (p *Peer) dialDirect(ctx context.Context, remote, name string, lane Lane, a
 	if err != nil {
 		p.stats.relayFallbacks.Add(1)
 		p.log.Debug("WebRTC setup failed; retaining relay fallback", "peer", name, "lane", lane, "elapsed", time.Since(started), "error", err)
-		if p.gatewayWS.Load() == nil || p.gatewaySession.Load() != gatewaySession {
-			// Signaling was lost, which says nothing about the direct path. Do
-			// not keep the peers on the relay for directRetryInterval.
+		if p.gatewayWS.Load() == nil || p.gatewaySession.Load() != gatewaySession || errors.Is(err, errLinkLimit) {
+			// Signaling was lost or no link was free, which says nothing about
+			// the direct path. Do not keep the peers on the relay for
+			// directRetryInterval.
 			p.mu.Lock()
 			delete(p.directRetry, remote)
 			p.mu.Unlock()
@@ -752,7 +770,7 @@ func (p *Peer) openStreamWithWait(ctx, waitCtx context.Context, s *peerSession) 
 	if draining {
 		release()
 		if replacement == nil || replacement == s {
-			return nil, transientSetup("peer session retired")
+			return nil, errSessionRetired
 		}
 		return p.openStreamWithWait(ctx, waitCtx, replacement)
 	}
@@ -765,7 +783,7 @@ func (p *Peer) openStreamWithWait(ctx, waitCtx context.Context, s *peerSession) 
 		stream, err := s.mux.OpenStream()
 		var conn net.Conn
 		if err == nil {
-			conn = &sessionStream{Conn: stream, mode: s.mode, session: s, release: release}
+			conn = &sessionStream{Conn: stream, mode: s.mode, session: s, release: func() { p.touch(s); release() }}
 		} else {
 			release()
 		}
@@ -795,9 +813,9 @@ func (p *Peer) openStreamWithWait(ctx, waitCtx context.Context, s *peerSession) 
 }
 
 func (p *Peer) drainSession(s *peerSession) {
-	ticker := time.NewTicker(time.Second)
-	defer ticker.Stop()
-	for {
+	// A stream that just closed is gone after about one round trip. Others can
+	// stay open for days.
+	for wait := linkRoomPoll; ; wait = min(2*wait, time.Second) {
 		if len(s.outgoing) == 0 && len(s.incoming) == 0 && s.mux.NumStreams() == 0 {
 			_ = s.mux.Close()
 			return
@@ -807,7 +825,7 @@ func (p *Peer) drainSession(s *peerSession) {
 			return
 		case <-p.ctx.Done():
 			return
-		case <-ticker.C:
+		case <-time.After(wait):
 		}
 	}
 }

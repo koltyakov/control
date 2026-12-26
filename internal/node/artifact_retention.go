@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -143,6 +144,29 @@ func (n *Node) artifactReferenced(id string) bool {
 	return false
 }
 
+// artifactReferences returns the name and the owners of an artifact as far as
+// the retained tasks that produced it know them.
+func (n *Node) artifactReferences(id string) (name string, owners []string) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	for _, t := range n.tasks {
+		produced := t.Artifacts
+		if t.ResultArtifact != nil {
+			produced = append(slices.Clone(produced), *t.ResultArtifact)
+		}
+		for _, a := range produced {
+			if a.ID != id {
+				continue
+			}
+			name = a.Name
+			if t.Owner != "" && !slices.Contains(owners, t.Owner) && len(owners) < maxArtifactOwners {
+				owners = append(owners, t.Owner)
+			}
+		}
+	}
+	return name, owners
+}
+
 // referencedArtifacts returns every artifact ID a retained task references.
 func (n *Node) referencedArtifacts() map[string]bool {
 	n.mu.Lock()
@@ -197,7 +221,7 @@ func (n *Node) pruneArtifacts(ctx context.Context, now time.Time) error {
 			if err != nil {
 				return err
 			}
-			a, err := n.storedArtifact(id)
+			a, err := n.recordLocked(ctx, id)
 			// Age-based expiry is opt-in and only adds candidates; the same
 			// reference, reader and grant checks protect content still in use.
 			expired := retention > 0 && !a.Created.IsZero() && now.Sub(a.retainedSince()) >= retention

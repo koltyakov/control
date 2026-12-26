@@ -34,7 +34,7 @@ func (p *Peer) SelectAll(ctx context.Context, args json.RawMessage) ([]model.Nod
 	if err != nil {
 		return nil, err
 	}
-	eligible, err := eligiblePlacements(candidates, p.placementHealth(ctx), query, time.Now())
+	eligible, err := eligiblePlacements(candidates, p.selectHealth(ctx), query, time.Now())
 	if err != nil {
 		return nil, err
 	}
@@ -50,7 +50,7 @@ func (p *Peer) selectCandidates(ctx context.Context, args json.RawMessage) (mode
 	if err != nil {
 		return query, nil, err
 	}
-	nodes, err := p.Nodes(ctx)
+	nodes, err := p.selectNodes(ctx)
 	if err != nil {
 		return query, nil, err
 	}

@@ -504,21 +504,148 @@ func TestUploadPublicationCollisionAndPersistenceFailure(t *testing.T) {
 	}
 }
 
-func TestUploadCorruptMetadataIsPreserved(t *testing.T) {
+func TestUploadDamagedRecordKeepsItsIDReserved(t *testing.T) {
+	broken := map[string]func([]byte) []byte{
+		"truncated": func([]byte) []byte { return []byte(`{"id":"broken"`) },
+		"zeroed":    func(b []byte) []byte { return make([]byte, len(b)) },
+		"altered": func(b []byte) []byte {
+			return bytes.Replace(b, []byte(`"state":"staging"`), []byte(`"state":"published"`), 1)
+		},
+		"oversized": func([]byte) []byte { return bytes.Repeat([]byte(" "), MetadataLimit+1) },
+	}
+	for name, damage := range broken {
+		t.Run(name, func(t *testing.T) {
+			m := fixture(t)
+			lost, kept := request("lost", []byte("data")), request("kept", []byte("data"))
+			for _, q := range []Request{lost, kept} {
+				_, _ = attempt(t, m, "owner", q, []byte("data"), 2, false, nil)
+			}
+			file := m.recordPath(key("owner", lost.ID))
+			before, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			content := damage(before)
+			if bytes.Equal(content, before) {
+				t.Fatal("record was not damaged")
+			}
+			if err := os.WriteFile(file, content, 0600); err != nil {
+				t.Fatal(err)
+			}
+			// The second start finds the file already moved aside.
+			for range 2 {
+				if m, err = New(m.root, m.workDir, filepath.Dir(m.dir), m.nodeID, m.limits); err != nil {
+					t.Fatal("damaged record stopped the start:", err)
+				}
+				if got, err := os.ReadFile(file + store.AsideSuffix); err != nil || !bytes.Equal(got, content) {
+					t.Fatal("damaged record was not kept", err)
+				}
+				_, statusErr := m.Status(t.Context(), "owner", lost.ID)
+				_, abortErr := m.Abort(t.Context(), "owner", lost.ID)
+				_, _, uploadErr := m.reserve("owner", lost.Spec, false)
+				_, _, resumeErr := m.reserve("owner", lost.Spec, true)
+				for _, err := range []error{statusErr, abortErr, uploadErr, resumeErr} {
+					if code := uploadCode(err); code != "upload_record_damaged" {
+						t.Fatal("the ID of a damaged record was usable:", err)
+					}
+				}
+				if _, err := m.Status(t.Context(), "another", lost.ID); uploadCode(err) != "upload_not_found" {
+					t.Fatal("damage reported to another owner:", err)
+				}
+			}
+			if r, err := attempt(t, m, "owner", func() Request { q := kept; q.Resume = true; return q }(), []byte("data"), 4, true, nil); err != nil || r.State != "published" {
+				t.Fatal("damage affected another upload", r, err)
+			}
+		})
+	}
+}
+
+func uploadCode(err error) string {
+	var rpc *model.RPCError
+	if errors.As(err, &rpc) {
+		return rpc.Code
+	}
+	return ""
+}
+
+func TestUploadMetadataDirectoryIgnoresUnrelatedFiles(t *testing.T) {
 	m := fixture(t)
-	q := request("corrupt", []byte("data"))
+	q := request("mine", []byte("data"))
 	_, _ = attempt(t, m, "owner", q, []byte("data"), 2, false, nil)
-	name := filepath.Join(m.dir, key("owner", q.ID)+".json")
-	broken := []byte(`{"id":"broken"`)
-	if err := os.WriteFile(name, broken, 0600); err != nil {
+	reopen := func() error {
+		_, err := New(m.root, m.workDir, filepath.Dir(m.dir), m.nodeID, m.limits)
+		return err
+	}
+	for _, name := range []string{".DS_Store", "notes.json", "desktop.ini", strings.Repeat("a", 64)} {
+		if err := os.WriteFile(filepath.Join(m.dir, name), []byte("unrelated"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Mkdir(filepath.Join(m.dir, "folder"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := New(m.root, m.workDir, filepath.Dir(m.dir), m.nodeID, m.limits); err == nil {
-		t.Fatal("corrupt metadata accepted")
+	if err := reopen(); err != nil {
+		t.Fatal(err)
 	}
-	got, err := os.ReadFile(name)
-	if err != nil || !bytes.Equal(got, broken) {
-		t.Fatal("corrupt journal changed", err)
+	if got, err := os.ReadFile(filepath.Join(m.dir, "notes.json")); err != nil || string(got) != "unrelated" {
+		t.Fatal("unrelated file changed", err)
+	}
+	// Something in a record's place may hide an intact record.
+	if err := os.Mkdir(m.recordPath(strings.Repeat("b", 64)), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := reopen(); err == nil {
+		t.Fatal("a directory passed for a record")
+	}
+}
+
+func TestUploadCleanupAfterDestinationWasRemoved(t *testing.T) {
+	for name, replace := range map[string]func(string) error{
+		"removed":  func(string) error { return nil },
+		"replaced": func(dir string) error { return os.WriteFile(dir, []byte("a file now"), 0600) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := fixture(t)
+			m.limits.OwnerBytes = 6
+			if err := m.root.MkdirAll("project/out", 0700); err != nil {
+				t.Fatal(err)
+			}
+			for _, id := range []string{"aborted", "expired"} {
+				m.limits.OwnerBytes += 4
+				q := request(id, []byte("data"))
+				q.Path = "project/out/" + id
+				if _, err := attempt(t, m, "owner", q, []byte("data"), 2, false, nil); err == nil {
+					t.Fatal("interrupted upload succeeded")
+				}
+			}
+			dir := filepath.Join(m.workDir, "project")
+			if err := os.RemoveAll(dir); err != nil {
+				t.Fatal(err)
+			}
+			if err := replace(dir); err != nil {
+				t.Fatal(err)
+			}
+			if r, err := m.Abort(t.Context(), "owner", "aborted"); err != nil || r.State != "aborted" {
+				t.Fatal(r, err)
+			}
+			later := time.Now().Add(m.limits.Retention + time.Hour)
+			if err := m.Prune(t.Context(), later); err != nil {
+				t.Fatal(err)
+			}
+			if r, err := m.Status(t.Context(), "owner", "expired"); err != nil || r.State != "expired" {
+				t.Fatal(r, err)
+			}
+			// Neither upload is charged any more.
+			m.limits.OwnerBytes = 4
+			_, release, err := m.reserve("owner", request("next", []byte("data")).Spec, false)
+			if err != nil {
+				t.Fatal("removed partials still use the quota:", err)
+			}
+			release()
+			if err := m.Prune(t.Context(), later.Add(m.limits.Retention+time.Hour)); err != nil || len(m.entries) != 0 {
+				t.Fatal("records outlived retention", err, len(m.entries))
+			}
+		})
 	}
 }
 

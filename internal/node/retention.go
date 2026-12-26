@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"time"
 
@@ -25,6 +26,8 @@ const (
 	maxTombstones = 50000
 	journalSlack  = 1024
 	tombstoneTTL  = 180 * 24 * time.Hour
+
+	taskCleanupBatch = 64
 )
 
 // File-removal failures are independent. A journal failure must stop pruning
@@ -284,7 +287,7 @@ func (n *Node) compactTombstones() error {
 // pruneTasks removes terminal task records, logs, and workspaces beyond the
 // configured age or count. Running and reserved tasks, and tasks still named
 // by a live delegation, are kept. Artifacts are separate and never pruned here.
-func (n *Node) pruneTasks(now time.Time) error {
+func (n *Node) pruneTasks(ctx context.Context, now time.Time) error {
 	n.pruneMu.Lock()
 	defer n.pruneMu.Unlock()
 	// Recover a dirty journal before anything else, even when nothing new is
@@ -295,8 +298,8 @@ func (n *Node) pruneTasks(now time.Time) error {
 			return fmt.Errorf("%w: recover tombstone journal: %w", errTaskCleanupPersistence, err)
 		}
 	}
-	cleanupErr := n.retryTaskCleanup()
-	if errors.Is(cleanupErr, errTaskCleanupPersistence) {
+	cleanupErr := n.retryTaskCleanup(ctx)
+	if errors.Is(cleanupErr, errTaskCleanupPersistence) || ctx.Err() != nil {
 		return cleanupErr
 	}
 	retention := time.Duration(n.Config.TaskRetentionHours) * time.Hour
@@ -372,12 +375,13 @@ func (n *Node) pruneTasks(now time.Time) error {
 		c.readers.Wait()
 	}
 	slog.Debug("pruned task records", "count", len(removed))
-	return n.retryTaskCleanup()
+	return n.retryTaskCleanup(ctx)
 }
 
 // A pending tombstone is also the durable cleanup intent. Keep it until every
 // removal succeeds, including across restart and tombstone count compaction.
-func (n *Node) retryTaskCleanup() error {
+// When ctx ends it stops before the next task and leaves the rest pending.
+func (n *Node) retryTaskCleanup(ctx context.Context) error {
 	n.mu.Lock()
 	var pending []taskTombstone
 	for _, t := range n.tombstones {
@@ -387,51 +391,75 @@ func (n *Node) retryTaskCleanup() error {
 	}
 	n.mu.Unlock()
 	var failures []error
-	var completed []taskTombstone
-	var records bytes.Buffer
-	for _, t := range pending {
-		var err error
-		for _, path := range []string{n.taskPath(t.ID), n.logPath(t.ID), n.logTailPath(t.ID)} {
-			if e := os.Remove(path); e != nil && !errors.Is(e, os.ErrNotExist) {
-				err = errors.Join(err, e)
+	// Completions are recorded in batches, so a node that is killed during a
+	// long cleanup does not check every workspace again.
+	for batch := range slices.Chunk(pending, taskCleanupBatch) {
+		var completed []taskTombstone
+		for _, t := range batch {
+			if ctx.Err() != nil {
+				break
 			}
-		}
-		err = errors.Join(err, n.root.RemoveAll(filepath.Join("tasks", t.ID)))
-		if err != nil {
-			failures = append(failures, fmt.Errorf("cleanup task %s: %w", t.ID, err))
-			continue
-		}
-		t.CleanupPending = false
-		t.Checksum = t.checksum()
-		completed = append(completed, t)
-		records.Write(model.JSON(t))
-		records.WriteByte('\n')
-	}
-	if len(completed) > 0 {
-		if err := n.journalAppend(n.tombstonePath(), records.Bytes()); err != nil {
-			n.journalDirty = true
-			return errors.Join(errors.Join(failures...), fmt.Errorf("%w: append cleanup completions: %w", errTaskCleanupPersistence, err))
-		}
-		n.mu.Lock()
-		for _, t := range completed {
-			n.tombstones[t.ID] = t
-		}
-		n.mu.Unlock()
-		n.journalExtra += len(completed)
-		if n.journalNeedsCompaction() {
-			if err := n.compactTombstones(); err != nil {
-				failures = append(failures, fmt.Errorf("%w: %w", errTaskCleanupPersistence, err))
+			if err := n.removeTaskFiles(t.ID); err != nil {
+				failures = append(failures, fmt.Errorf("cleanup task %s: %w", t.ID, err))
+				continue
 			}
+			t.CleanupPending = false
+			t.Checksum = t.checksum()
+			completed = append(completed, t)
+		}
+		if err := n.recordTaskCleanup(completed); err != nil {
+			return errors.Join(append(failures, err)...)
+		}
+		if err := ctx.Err(); err != nil {
+			return errors.Join(append(failures, err)...)
 		}
 	}
 	return errors.Join(failures...)
+}
+
+func (n *Node) removeTaskFiles(id string) error {
+	var err error
+	for _, path := range []string{n.taskPath(id), n.logPath(id), n.logTailPath(id)} {
+		if e := os.Remove(path); e != nil && !errors.Is(e, os.ErrNotExist) {
+			err = errors.Join(err, e)
+		}
+	}
+	return errors.Join(err, n.root.RemoveAll(filepath.Join("tasks", id)))
+}
+
+// recordTaskCleanup journals finished cleanups before adopting them.
+func (n *Node) recordTaskCleanup(completed []taskTombstone) error {
+	if len(completed) == 0 {
+		return nil
+	}
+	var records bytes.Buffer
+	for _, t := range completed {
+		records.Write(model.JSON(t))
+		records.WriteByte('\n')
+	}
+	if err := n.journalAppend(n.tombstonePath(), records.Bytes()); err != nil {
+		n.journalDirty = true
+		return fmt.Errorf("%w: append cleanup completions: %w", errTaskCleanupPersistence, err)
+	}
+	n.mu.Lock()
+	for _, t := range completed {
+		n.tombstones[t.ID] = t
+	}
+	n.mu.Unlock()
+	n.journalExtra += len(completed)
+	if n.journalNeedsCompaction() {
+		if err := n.compactTombstones(); err != nil {
+			return fmt.Errorf("%w: %w", errTaskCleanupPersistence, err)
+		}
+	}
+	return nil
 }
 
 func (n *Node) runRetention(ctx context.Context) {
 	ticker := time.NewTicker(retentionInterval)
 	defer ticker.Stop()
 	for {
-		if err := n.pruneTasks(time.Now()); err != nil {
+		if err := n.pruneTasks(ctx, time.Now()); err != nil && ctx.Err() == nil {
 			slog.Warn("task retention", "error", err)
 		}
 		if err := n.pruneArtifacts(ctx, time.Now()); err != nil && ctx.Err() == nil {

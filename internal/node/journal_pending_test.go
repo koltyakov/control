@@ -30,7 +30,7 @@ func TestCleanupCompletionAppendRecovery(t *testing.T) {
 			}
 			return errInjectedJournal
 		}
-		if err := n.pruneTasks(time.Now()); !errors.Is(err, errTaskCleanupPersistence) || !n.journalDirty || !n.tombstones["expired"].CleanupPending {
+		if err := n.pruneTasks(t.Context(), time.Now()); !errors.Is(err, errTaskCleanupPersistence) || !n.journalDirty || !n.tombstones["expired"].CleanupPending {
 			t.Fatal("uncertain completion forgot intent", err)
 		}
 		cfg := n.Config
@@ -41,7 +41,7 @@ func TestCleanupCompletionAppendRecovery(t *testing.T) {
 		if n.tombstones["expired"].CleanupPending != partial {
 			t.Fatal("restart adopted incorrect completion", partial)
 		}
-		if err := n.pruneTasks(time.Now()); err != nil {
+		if err := n.pruneTasks(t.Context(), time.Now()); err != nil {
 			t.Fatal(err)
 		}
 		assertPrunedDeduplicated(t, n, "expired")
@@ -51,7 +51,7 @@ func TestCleanupCompletionAppendRecovery(t *testing.T) {
 func TestSmallCleanupDoesNotReplaceHistory(t *testing.T) {
 	n := localNode(t, func(c *Config) { c.TaskRetentionHours = 1 })
 	addExpiredTask(t, n, "first")
-	if err := n.pruneTasks(time.Now()); err != nil {
+	if err := n.pruneTasks(t.Context(), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	first, err := os.ReadFile(n.tombstonePath())
@@ -60,7 +60,7 @@ func TestSmallCleanupDoesNotReplaceHistory(t *testing.T) {
 	}
 	n.journalReplace = func(string, []byte, os.FileMode) error { return errInjectedJournal }
 	addExpiredTask(t, n, "second")
-	if err = n.pruneTasks(time.Now()); err != nil {
+	if err = n.pruneTasks(t.Context(), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	all, err := os.ReadFile(n.tombstonePath())
@@ -76,7 +76,7 @@ func TestCompletedCleanupPairWithSurvivingTaskFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = n.pruneTasks(time.Now()); err != nil {
+	if err = n.pruneTasks(t.Context(), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	// Model a directory removal that did not survive restart.
@@ -104,7 +104,7 @@ func TestDirtyJournalPreservesAdoptedCleanupIntent(t *testing.T) {
 	if err := os.WriteFile(blocker, []byte("retain cleanup intent"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := n.pruneTasks(time.Now()); err == nil {
+	if err := n.pruneTasks(t.Context(), time.Now()); err == nil {
 		t.Fatal("nonempty cleanup directory did not block removal")
 	}
 	if _, err := os.Stat(n.taskPath("pending")); !os.IsNotExist(err) {
@@ -117,7 +117,7 @@ func TestDirtyJournalPreservesAdoptedCleanupIntent(t *testing.T) {
 		}
 		return errInjectedJournal
 	}
-	if err := n.pruneTasks(time.Now()); !errors.Is(err, errInjectedJournal) {
+	if err := n.pruneTasks(t.Context(), time.Now()); !errors.Is(err, errInjectedJournal) {
 		t.Fatal("partial append failure was not reported", err)
 	}
 	holdTask(n, "victim", true)
@@ -125,7 +125,7 @@ func TestDirtyJournalPreservesAdoptedCleanupIntent(t *testing.T) {
 		t.Error("recovery appended instead of replacing the dirty journal")
 		return errInjectedJournal
 	}
-	if err := n.pruneTasks(time.Now()); err == nil || errors.Is(err, errTaskCleanupPersistence) || n.journalDirty {
+	if err := n.pruneTasks(t.Context(), time.Now()); err == nil || errors.Is(err, errTaskCleanupPersistence) || n.journalDirty {
 		t.Fatal("journal recovery did not preserve the independent cleanup failure", err, n.journalDirty)
 	}
 	if !n.tombstones["pending"].CleanupPending {
@@ -143,7 +143,7 @@ func TestDirtyJournalPreservesAdoptedCleanupIntent(t *testing.T) {
 	if err := os.Remove(blocker); err != nil {
 		t.Fatal(err)
 	}
-	if err := reopened.pruneTasks(time.Now()); err != nil {
+	if err := reopened.pruneTasks(t.Context(), time.Now()); err != nil {
 		t.Fatal("cleanup did not finish after the blocker was removed", err)
 	}
 	if reopened.tombstones["pending"].CleanupPending {

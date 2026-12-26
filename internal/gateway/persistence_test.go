@@ -240,6 +240,13 @@ func TestRelayOverflowClosesOnlyTheSession(t *testing.T) {
 			}
 		}
 	}()
+	open, err := proto.Marshal(&protocol.Packet{Kind: "open", To: receiver.ID, Session: "flood"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ws.Write(ctx, websocket.MessageBinary, open); err != nil {
+		t.Fatal(err)
+	}
 	chunk := bytes.Repeat([]byte("x"), 64<<10)
 	packet, err := proto.Marshal(&protocol.Packet{Kind: "data", To: receiver.ID, Session: "flood", Data: chunk})
 	if err != nil {

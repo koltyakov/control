@@ -1070,7 +1070,11 @@ func (g *Gateway) servePackets(ctx context.Context, ws *websocket.Conn, c *conne
 			continue
 		}
 		if !g.admitRelay(n.ID, c, dest, &p) {
-			_ = c.enqueue(&protocol.Packet{Kind: "close", From: p.To, Session: p.Session, Data: []byte("gateway relay maintenance or session limit")})
+			reason := "gateway relay maintenance or session limit"
+			if p.Kind == "data" {
+				reason = "peer offline" // The other end of this session is gone.
+			}
+			_ = c.enqueue(&protocol.Packet{Kind: "close", From: p.To, Session: p.Session, Data: []byte(reason)})
 			continue
 		}
 		if dest.enqueue(&p) {

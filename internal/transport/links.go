@@ -15,7 +15,9 @@ import (
 	"github.com/pion/webrtc/v4"
 )
 
-func (p *Peer) newLink(ctx context.Context, id, remote, mode string, attempt *directAttempt, shared ...*rtcCarrier) (*link, error) {
+// newLink registers a link. At the link limit it waits for a retired session to
+// close, unless wait is false.
+func (p *Peer) newLink(ctx context.Context, id, remote, mode string, wait bool, attempt *directAttempt, shared ...*rtcCarrier) (*link, error) {
 	l := &link{id: id, remote: remote, mode: mode, answer: make(chan webrtc.SessionDescription, 1), ready: make(chan struct{})}
 	if mode == "relay" {
 		l.flow = newRelayFlow(p, l)
@@ -97,21 +99,23 @@ func (p *Peer) newLink(ctx context.Context, id, remote, mode string, attempt *di
 		}
 	}
 	p.mu.Lock()
-	if err := ctx.Err(); err != nil {
+	err := ctx.Err()
+	if err == nil {
+		err = p.makeRoomLocked(ctx, wait)
+	}
+	if err == nil && p.links[id] != nil {
+		err = errDuplicateLink
+	}
+	if err == nil && l.carrier != nil && (l.carrier.closed || l.carrier.disconnected) {
+		err = errCarrierGone
+	}
+	if err != nil {
 		p.mu.Unlock()
 		l.conn.cancel()
 		if l.pc != nil && len(shared) == 0 {
 			_ = l.pc.Close()
 		}
 		return nil, err
-	}
-	if _, exists := p.links[id]; exists || len(p.links) >= maxPeerLinks || (l.carrier != nil && (l.carrier.closed || l.carrier.disconnected)) {
-		p.mu.Unlock()
-		l.conn.cancel()
-		if l.pc != nil && len(shared) == 0 {
-			_ = l.pc.Close()
-		}
-		return nil, errors.New("duplicate session or peer link limit reached")
 	}
 	p.links[id] = l
 	p.linkIndex.Store(id, l)
@@ -259,7 +263,7 @@ func (p *Peer) accept(ctx context.Context, msg *protocol.Packet) {
 		p.mu.Unlock()
 		att = p.attempts.begin(msg.From, node.Name, roleAnswerer, triggerIncoming, IncomingLane, stunConfigured)
 	}
-	l, err := p.newLink(ctx, msg.Session, msg.From, mode, att)
+	l, err := p.newLink(ctx, msg.Session, msg.From, mode, true, att)
 	if err != nil {
 		att.fail(failureLimit)
 		p.finishAttempt(att, nil, nil, err)
@@ -455,7 +459,7 @@ func (p *Peer) dial(ctx context.Context, remote, mode string, lane Lane, attempt
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	id := identity.NewID()
-	l, err := p.newLink(ctx, id, remote, mode, att)
+	l, err := p.newLink(ctx, id, remote, mode, true, att)
 	if err != nil {
 		att.fail(failureLimit)
 		p.finishAttempt(att, nil, nil, err)

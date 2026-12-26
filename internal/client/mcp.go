@@ -237,14 +237,14 @@ func (c Client) mcpServer(push *eventPush) *mcp.Server {
 		return info, err
 	})
 	for _, resume := range []bool{false, true} {
-		name, description := "control_upload", "Stream one regular file from the MCP server host into a worker workspace. Requires node, explicit id, localPath, and remote path. Uses bounded binary streaming, SHA-256 verification, and atomic no-overwrite publication. Does not require a desktop or local enrolled node. Never upload using repeated files.write calls. After failure query control_upload_status, then explicitly resume; never retry an uncertain upload with a new ID."
+		name, description := "control_upload", "Stream one regular file from the MCP server host into a worker workspace, verified and never overwriting. After failure query control_upload_status, then explicitly resume; never retry an uncertain upload with a new ID. Upload before acquiring an execution lease."
 		required := []string{"node", "id", "localPath", "path"}
 		if resume {
 			name = "control_upload_resume"
-			description = "Explicitly resume a retained upload after inspecting its status. localPath is on the MCP server host and must match the original content. Reuses the pinned worker identity and verifies its durable prefix. Does not silently start a replacement or overwrite files."
+			description = "Explicitly resume a retained upload after inspecting its status. localPath is on the MCP server host and must match the original content. Never starts a replacement or overwrites files."
 			required = []string{"node", "id", "localPath"}
 		}
-		description += " Requires an unleased destination, including for the lease owner. Upload before acquiring an execution lease; status and abort remain available during it."
+		description += " Requires an unleased destination, including for the lease owner; status and abort remain available during a lease."
 		properties := map[string]any{"node": text, "id": text, "localPath": text, "timeoutSeconds": map[string]any{"type": "integer", "minimum": 1, "maximum": 86400}}
 		if !resume {
 			properties["path"] = text
@@ -266,7 +266,7 @@ func (c Client) mcpServer(push *eventPush) *mcp.Server {
 		})
 	}
 	for _, abort := range []bool{false, true} {
-		name, description := "control_upload_status", "Read this owner's upload checkpoint or published receipt. A missing/expired record does not prove publication never occurred. Does not transfer bytes or replay publication."
+		name, description := "control_upload_status", "Read this owner's upload checkpoint or published receipt. A missing/expired record does not prove publication never occurred."
 		if abort {
 			name = "control_upload_abort"
 			description = "Abandon inactive upload staging. Never deletes or rolls back a published destination. An active upload must first be cancelled and inspected."
@@ -293,7 +293,8 @@ func (c Client) mcpServer(push *eventPush) *mcp.Server {
 		}
 		return c.Runbooks(ctx, q)
 	})
-	local("control_wake", "Send Wake-on-LAN to an offline fleet machine using verified LAN evidence. Prefers this host when a registered NIC matches, or its OS neighbor table matches the target's registered IP/MAC on the same local interface. A matching awake witness with a verified relationship to the target also qualifies this host. Otherwise selects an online verified worker. A standalone orchestrator needs no node enrollment. Optional from chooses a worker or local. No LAN labels or manual MACs are needed. Requires an account key and retained target wakeInterfaces. Success means packet sent, not awake. Never retries or switches sender after a wake-send failure.", map[string]any{"node": text, "from": text}, []string{"node"}, func(ctx context.Context, args json.RawMessage) (any, error) {
+	c.addDownloadTool(local, text)
+	local("control_wake", "Send Wake-on-LAN to an offline fleet machine using verified LAN evidence. Sends from this host if it qualifies, otherwise from an online worker; from chooses a worker or local. Success means packets sent, not awake. waitOnlineSeconds then waits for the machine and reports online and ready separately. Never retries or switches sender; another call sends packets again.", map[string]any{"node": text, "from": text, "waitOnlineSeconds": map[string]any{"type": "integer", "minimum": 1, "maximum": MaxWakeWaitSeconds}}, []string{"node"}, func(ctx context.Context, args json.RawMessage) (any, error) {
 		var spec WakeSpec
 		if err := json.Unmarshal(args, &spec); err != nil {
 			return nil, err
@@ -314,7 +315,7 @@ func (c Client) mcpServer(push *eventPush) *mcp.Server {
 		return c.reconcileWorkflow(ctx, q.Node, q.ID, reconcileProgress(notify))
 	})
 	c.addEventTools(local, text, object)
-	local("control_guide", "Load workflow guidance, once per topic before that work. tasks: files, commands, concurrency, workflows, installs, uploads. network: grants, forwards, tunnels. secrets: command credentials.", map[string]any{"topic": map[string]any{"type": "string", "enum": guideTopics}}, []string{"topic"}, func(_ context.Context, args json.RawMessage) (any, error) {
+	local("control_guide", "Load workflow guidance, once per topic before that work. tasks: files, commands, concurrency, workflows, installs, transfers. network: grants, forwards, tunnels, wake. secrets: command credentials.", map[string]any{"topic": map[string]any{"type": "string", "enum": guideTopics}}, []string{"topic"}, func(_ context.Context, args json.RawMessage) (any, error) {
 		return loadGuide(args)
 	})
 	local("control_session", "Inspect this orchestrator process's role, stable task owner, live transport identity, connections, and port forwards. Does not enroll a fleet machine.", map[string]any{}, nil, func(ctx context.Context, _ json.RawMessage) (any, error) {
@@ -441,13 +442,28 @@ func toolError(err error) *mcp.CallToolResult {
 		}{&e, rule.Report}
 		return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: toolText(model.JSON(payload))}}}
 	}
+	// Keep what a failed transfer achieved beside the error.
+	var result any
 	var directory *DirUploadError
-	if errors.As(err, &directory) {
-		// Keep the partial directory summary beside the error.
+	var file *UploadError
+	var download *DownloadError
+	switch {
+	case errors.As(err, &directory):
+		result = directory.Result
+	case errors.As(err, &file):
+		e.Message = file.Error() // Advises to query status before resuming.
+		if file.Result.ID != "" {
+			result = file.Result
+		}
+	case errors.As(err, &download):
+		e.Message = download.Error() // Names the kept partial.
+		result = download.Result
+	}
+	if result != nil {
 		payload := struct {
 			*model.RPCError
-			Result DirUploadResult `json:"result"`
-		}{&e, directory.Result}
+			Result any `json:"result"`
+		}{&e, result}
 		return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: toolText(model.JSON(payload))}}}
 	}
 	return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: toolText(model.JSON(&e))}}}

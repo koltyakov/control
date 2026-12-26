@@ -95,3 +95,63 @@ func TestArtifactDownloadExclusiveDestination(t *testing.T) {
 		t.Fatalf("published %q: %v", data, err)
 	}
 }
+
+func TestArtifactGetOverwritesOnlyWhenAsked(t *testing.T) {
+	id := fmt.Sprintf("%x", sha256.Sum256([]byte("first")))
+	dest := filepath.Join(t.TempDir(), "result")
+	var appear bool
+	downloads := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/call" {
+			_ = json.NewEncoder(w).Encode(model.Response{Result: model.JSON([]model.Artifact{{Node: "worker", ID: id, SHA256: id, Size: 5}})})
+			return
+		}
+		downloads++
+		if appear {
+			if err := os.WriteFile(dest, []byte("theirs"), 0600); err != nil {
+				t.Error(err)
+			}
+		}
+		_, _ = fmt.Fprint(w, "first")
+	}))
+	defer server.Close()
+	get := func(options ...string) error {
+		return artifactCLI(t.Context(), client.Client{URL: server.URL}, append([]string{"get", "worker", id, dest}, options...))
+	}
+	want := func(content string, transfers int) {
+		t.Helper()
+		if data, err := os.ReadFile(dest); err != nil || string(data) != content || downloads != transfers {
+			t.Fatalf("destination %q after %d downloads: %v", data, downloads, err)
+		}
+	}
+	if err := get("unexpected"); err == nil || downloads != 0 {
+		t.Fatal("extra argument accepted", err)
+	}
+	if err := get(); err != nil {
+		t.Fatal(err)
+	}
+	want("first", 1)
+	if err := os.WriteFile(dest, []byte("mine"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := get(); err == nil || !strings.Contains(err.Error(), "--overwrite") {
+		t.Fatal("existing destination:", err)
+	}
+	want("mine", 1)
+	if err := get("--overwrite"); err != nil {
+		t.Fatal(err)
+	}
+	want("first", 2)
+	if err := os.Remove(dest); err != nil {
+		t.Fatal(err)
+	}
+	appear = true
+	if err := get(); err == nil || !strings.Contains(err.Error(), dest+".partial") {
+		t.Fatal("destination that appeared during the transfer:", err)
+	}
+	want("theirs", 3)
+	if err := get("--overwrite"); err != nil {
+		t.Fatal(err)
+	}
+	want("first", 3)
+}

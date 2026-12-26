@@ -2,6 +2,7 @@ package node
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -208,5 +209,109 @@ func TestDamagedMachineStateWaitsForTheGateway(t *testing.T) {
 		if err := store.Read(path, &saved); err != nil || saved.Disabled {
 			t.Fatal("the restored state was not saved", saved, err)
 		}
+	}
+}
+
+func TestDamagedArtifactRecordIsRestoredFromContent(t *testing.T) {
+	t.Parallel()
+	for name, content := range map[string]string{
+		"empty": "", "zeroed": strings.Repeat("\x00", 200), "cut": `{"node":"`, "another artifact": `{"id":"` + strings.Repeat("a", 64) + `","size":3}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			cfg := Config{Name: "local", Gateway: "http://127.0.0.1:1", Token: testToken, DataDir: t.TempDir(), WorkDir: t.TempDir(), ArtifactRetentionHours: 1}
+			n := openLocalNode(t, cfg)
+			imported := map[string]model.Artifact{}
+			for _, text := range []string{"intact", "output", "unclaimed", "reimported", "altered", "gone"} {
+				a, err := n.importArtifact(t.Context(), strings.NewReader(text), text+".txt")
+				if err != nil {
+					t.Fatal(err)
+				}
+				imported[text] = a
+			}
+			n.mu.Lock()
+			n.tasks["producer"] = &model.Task{ID: "producer", Owner: "alice", State: "succeeded", Updated: time.Now(), Artifacts: []model.Artifact{imported["output"]}}
+			n.mu.Unlock()
+			for text, a := range imported {
+				if text != "intact" {
+					damage(t, n.artifactPath(a.ID)+".json", content)
+				}
+			}
+			damage(t, n.artifactPath(imported["altered"].ID), "other bytes")
+			if err := os.Remove(n.artifactPath(imported["gone"].ID)); err != nil {
+				t.Fatal(err)
+			}
+			list := func(owner string) map[string]bool {
+				t.Helper()
+				ctx := context.WithValue(t.Context(), activityContextKey{}, activityContext{owner: owner})
+				names := map[string]bool{}
+				for _, args := range []map[string]any{{}, {"limit": 50}} {
+					value, err := n.artifactMethod(ctx, owner, "artifacts.list", model.JSON(args))
+					if err != nil {
+						t.Fatal("one damaged record broke the listing:", err)
+					}
+					var found []model.Artifact
+					if page, ok := value.(model.ArtifactPage); ok {
+						for _, a := range page.Artifacts {
+							names[a.ID] = true
+						}
+					} else if found, ok = value.([]model.Artifact); ok {
+						for _, a := range found {
+							names[a.ID] = true
+						}
+					} else {
+						t.Fatalf("unexpected listing %T", value)
+					}
+				}
+				return names
+			}
+			if got := list(n.Identity.ID); len(got) != 1 || !got[imported["intact"].ID] {
+				t.Fatal("listing before the repair", got)
+			}
+			// Storing the same content again repairs the record right away.
+			if a, err := n.importArtifact(t.Context(), strings.NewReader("reimported"), "again.txt"); err != nil || a.ID != imported["reimported"].ID {
+				t.Fatal("damaged record blocked its content", a, err)
+			}
+			if err := n.pruneArtifacts(t.Context(), time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			for _, text := range []string{"output", "unclaimed", "reimported"} {
+				a := imported[text]
+				keptAside(t, n.artifactPath(a.ID)+".json", content)
+				stored, err := n.storedArtifact(a.ID)
+				if err != nil || stored.Size != int64(len(text)) || stored.SHA256 != a.ID || stored.Node != n.Identity.ID {
+					t.Fatal("record was not restored", text, stored, err)
+				}
+				if got, err := os.ReadFile(n.artifactPath(a.ID)); err != nil || string(got) != text {
+					t.Fatal("content changed", text, err)
+				}
+			}
+			if got := list("alice"); len(got) != 1 || !got[imported["output"].ID] {
+				t.Fatal("a restored record must be visible to the task's owner and nobody else", got)
+			}
+			if a, _ := n.storedArtifact(imported["output"].ID); a.Name != "output.txt" {
+				t.Fatal("the task's name for the artifact was lost", a.Name)
+			}
+			if got := list(n.Identity.ID); len(got) != 4 {
+				t.Fatal("listing after the repair", got)
+			}
+			for _, text := range []string{"altered", "gone"} {
+				if _, err := n.storedArtifact(imported[text].ID); !errors.Is(err, os.ErrNotExist) {
+					t.Fatal("content that cannot be verified got a record", text, err)
+				}
+			}
+			// Without a record the altered content is only unpublished data.
+			if err := n.pruneArtifacts(t.Context(), time.Now().Add(200*24*time.Hour)); err != nil {
+				t.Fatal(err)
+			}
+			for _, text := range []string{"altered", "unclaimed"} {
+				if _, err := os.Stat(n.artifactPath(imported[text].ID)); !errors.Is(err, os.ErrNotExist) {
+					t.Fatal("retention kept", text, err)
+				}
+			}
+			if _, err := os.Stat(n.artifactPath(imported["output"].ID)); err != nil {
+				t.Fatal("retention removed a referenced artifact", err)
+			}
+		})
 	}
 }

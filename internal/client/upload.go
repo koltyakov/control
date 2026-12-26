@@ -132,8 +132,22 @@ func (c Client) Upload(ctx context.Context, s UploadSpec) (upload.Result, error)
 		return result, err
 	}
 	pruneUploadRecords(ctx, c.uploadScopeDir(), time.Now())
-	return c.uploadFile(ctx, peer, target, s)
+	if result, err = c.uploadFile(ctx, peer, target, s); err != nil {
+		return result, &UploadError{Result: result, Err: err}
+	}
+	return result, nil
 }
+
+// UploadError carries what a failed single-file attempt sent and the last
+// durable offset the worker acknowledged, which can be lower. Result has no ID
+// when the attempt ended before the worker answered.
+type UploadError struct {
+	Result upload.Result
+	Err    error
+}
+
+func (e *UploadError) Error() string { return e.Err.Error() }
+func (e *UploadError) Unwrap() error { return e.Err }
 
 // treeSizeChanged refuses a directory transfer's file whose size differs from
 // the scanned manifest, before anything is hashed, recorded or sent.

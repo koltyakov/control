@@ -82,6 +82,7 @@ var vaultRemoteTools = map[string]string{
 var vaultUnsupportedTools = map[string]string{
 	"control_upload":          "streams local file bytes to the worker",
 	"control_upload_resume":   "streams local file bytes to the worker",
+	"control_download":        "streams artifact bytes to a local file",
 	"control_clipboard_paste": "reads or writes this machine's clipboard",
 	"control_speedtest":       "streams synthetic bulk traffic",
 	"control_wake":            "inspects local network evidence and may send local packets",

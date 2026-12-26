@@ -276,7 +276,7 @@ func TestTaskCheckDuplicatePrunedID(t *testing.T) {
 	n.tasks[spec.ID] = task
 	n.taskIDs[spec.ID] = spec.ID
 	n.mu.Unlock()
-	if err := n.pruneTasks(time.Now().UTC()); err != nil {
+	if err := n.pruneTasks(t.Context(), time.Now().UTC()); err != nil {
 		t.Fatal(err)
 	}
 	n.mu.Lock()

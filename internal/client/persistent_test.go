@@ -311,6 +311,23 @@ func TestPersistentTunnelsSurviveClientsServiceAndWorkerRestart(t *testing.T) {
 				t.Fatal("dispose not idempotent", err)
 			}
 			waitPersistent(t, ctx, monitor, 0)
+			// The running service keeps no account connection without tunnels and
+			// opens a new one for the next tunnel.
+			released := time.Now().Add(5 * time.Second)
+			for worker.Peer.ConnectionRoutes() != (model.ConnectionRouteCounts{}) {
+				if time.Now().After(released) {
+					t.Fatalf("empty service stayed connected: %+v", worker.Peer.ConnectionRoutes())
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			if _, err := monitor.StartPersistentTunnel(ctx, specs[0]); err != nil {
+				t.Fatal(err)
+			}
+			waitPersistent(t, ctx, monitor, 1)
+			checkTunnelEcho(t, specs[0].Listen)
+			if err := monitor.DisposePersistentTunnel(ctx, specs[0].ID); err != nil {
+				t.Fatal(err)
+			}
 			serviceCancel()
 			if err := <-serviceDone; err != nil {
 				t.Fatal(err)

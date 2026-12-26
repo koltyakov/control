@@ -283,7 +283,7 @@ func TestTaskDiskGuardNeverBlocksAcceptedTasks(t *testing.T) {
 	if done, err := n.waitTask(ctx, "owner", long.ID, 20*time.Second); err != nil || done.State != "cancelled" {
 		t.Fatal("cancellation blocked under the guard", done, err)
 	}
-	if err := n.pruneTasks(time.Now().Add(2 * time.Hour)); err != nil {
+	if err := n.pruneTasks(t.Context(), time.Now().Add(2*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	for _, id := range []string{long.ID, brief.ID} {

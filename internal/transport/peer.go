@@ -41,6 +41,9 @@ type Config struct {
 	// EventHints makes a client receive other nodes' event hints when the
 	// gateway supports them. Nodes always receive them.
 	EventHints bool
+	// Auth optionally hands over a GET /v1/auth reply that a client read right
+	// before Start, for its first connection only. See gatewayAuth.
+	Auth *GatewayAuth
 }
 
 // NameHints suggests the stable identity last seen for a routing name. A hint
@@ -102,6 +105,8 @@ type Peer struct {
 	gatewayConnected chan struct{}
 	eventsConnected  chan struct{}
 	links            map[string]*link
+	linkLimit        int           // maxPeerLinks, except in tests.
+	uses             atomic.Uint64 // Orders sessions by last use; see touch.
 	// linkIndex mirrors links, under mu for writes, so relay data packets
 	// find their link without taking mu.
 	linkIndex sync.Map
@@ -193,7 +198,7 @@ func New(cfg Config, handler func(string, net.Conn), options ...Options) *Peer {
 		lanSlots: make(chan struct{}, 4), lanInbound: map[string]time.Time{},
 		proxySlots: make(chan struct{}, 1), controlSlots: make(chan struct{}, 8), eventHintSlots: make(chan struct{}, 8),
 		consoleSlots: make(chan struct{}, consoleevents.MaxNodeReads),
-		links:        map[string]*link{}, sessions: map[sessionKey]*peerSession{},
+		links:        map[string]*link{}, linkLimit: maxPeerLinks, sessions: map[sessionKey]*peerSession{},
 		allSessions: map[string]*peerSession{}, pending: map[sessionKey]*sessionDial{},
 		incomingSetups: map[string]*incomingSetup{}, resolved: map[string]string{},
 		members: map[string]bool{}, memberSeen: map[string]time.Time{}, owners: map[string]string{}, channels: map[string]bool{},

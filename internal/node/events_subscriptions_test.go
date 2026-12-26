@@ -307,7 +307,7 @@ func TestEventRedeliveryDoesNotRunTwice(t *testing.T) {
 		t.Fatal("event ran again", f.calls.Load())
 	}
 	// Retention replaced the task by a tombstone.
-	if err := f.pruneTasks(time.Now().Add(10000 * time.Hour)); err != nil {
+	if err := f.pruneTasks(t.Context(), time.Now().Add(10000*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	if task := f.wait(t, first.ID); !task.Pruned {

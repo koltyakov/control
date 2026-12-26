@@ -68,7 +68,7 @@ func TestTombstoneAppendFailureRecoversBeforeAppending(t *testing.T) {
 			n := localNode(t, func(c *Config) { c.TaskRetentionHours = 1 })
 			// An adopted tombstone and its pending intent must survive recovery.
 			addExpiredTask(t, n, "adopted")
-			if err := n.pruneTasks(time.Now()); err != nil {
+			if err := n.pruneTasks(t.Context(), time.Now()); err != nil {
 				t.Fatal(err)
 			}
 			addExpiredTask(t, n, "victim")
@@ -80,7 +80,7 @@ func TestTombstoneAppendFailureRecoversBeforeAppending(t *testing.T) {
 				}
 				return errInjectedJournal
 			}
-			if err := n.pruneTasks(time.Now()); !errors.Is(err, errInjectedJournal) || !errors.Is(err, errTaskCleanupPersistence) {
+			if err := n.pruneTasks(t.Context(), time.Now()); !errors.Is(err, errInjectedJournal) || !errors.Is(err, errTaskCleanupPersistence) {
 				t.Fatal("append failure was not reported as a persistence failure", err)
 			}
 			n.mu.Lock()
@@ -97,7 +97,7 @@ func TestTombstoneAppendFailureRecoversBeforeAppending(t *testing.T) {
 			holdTask(n, "victim", true)
 			n.journalAppend = func(string, []byte) error { appends++; return errInjectedJournal }
 			before := appends
-			if err := n.pruneTasks(time.Now()); err != nil {
+			if err := n.pruneTasks(t.Context(), time.Now()); err != nil {
 				t.Fatal("dirty journal was not recovered without new candidates", err)
 			}
 			if appends != before || n.journalDirty {
@@ -109,7 +109,7 @@ func TestTombstoneAppendFailureRecoversBeforeAppending(t *testing.T) {
 			}
 			n.journalAppend = store.Append
 			holdTask(n, "victim", false)
-			if err := n.pruneTasks(time.Now()); err != nil {
+			if err := n.pruneTasks(t.Context(), time.Now()); err != nil {
 				t.Fatal(err)
 			}
 			cfg := n.Config
@@ -139,7 +139,7 @@ func TestTombstoneAppendFailureBeforeRestartRemainsLoadable(t *testing.T) {
 			}
 			return errInjectedJournal
 		}
-		if err := n.pruneTasks(time.Now()); !errors.Is(err, errInjectedJournal) {
+		if err := n.pruneTasks(t.Context(), time.Now()); !errors.Is(err, errInjectedJournal) {
 			t.Fatal(err)
 		}
 		cfg := n.Config
@@ -156,7 +156,7 @@ func TestTombstoneAppendFailureBeforeRestartRemainsLoadable(t *testing.T) {
 		}
 		if pruned {
 			// The loaded tombstone is durable cleanup intent; finish it.
-			if err := reopened.pruneTasks(time.Now()); err != nil {
+			if err := reopened.pruneTasks(t.Context(), time.Now()); err != nil {
 				t.Fatal(err)
 			}
 			assertPrunedDeduplicated(t, reopened, "victim")
@@ -175,7 +175,7 @@ func TestTombstoneCompactionFailureBlocksAppends(t *testing.T) {
 		_ = store.Append(path, data[:len(data)/2])
 		return errInjectedJournal
 	}
-	if err := n.pruneTasks(time.Now()); !errors.Is(err, errInjectedJournal) {
+	if err := n.pruneTasks(t.Context(), time.Now()); !errors.Is(err, errInjectedJournal) {
 		t.Fatal(err)
 	}
 	n.journalAppend = func(path string, data []byte) error { appends++; return store.Append(path, data) }
@@ -186,7 +186,7 @@ func TestTombstoneCompactionFailureBlocksAppends(t *testing.T) {
 		return errInjectedJournal // Renamed, but the directory sync "failed".
 	}
 	for range 2 {
-		if err := n.pruneTasks(time.Now()); !errors.Is(err, errTaskCleanupPersistence) || !errors.Is(err, errInjectedJournal) {
+		if err := n.pruneTasks(t.Context(), time.Now()); !errors.Is(err, errTaskCleanupPersistence) || !errors.Is(err, errInjectedJournal) {
 			t.Fatal("failed recovery was not reported", err)
 		}
 		if appends != 1 || !n.journalDirty {
@@ -197,7 +197,7 @@ func TestTombstoneCompactionFailureBlocksAppends(t *testing.T) {
 		}
 	}
 	n.journalReplace = store.Bytes
-	if err := n.pruneTasks(time.Now()); err != nil || n.journalDirty || appends != 3 {
+	if err := n.pruneTasks(t.Context(), time.Now()); err != nil || n.journalDirty || appends != 3 {
 		t.Fatal("recovery did not resume pruning", err, n.journalDirty, appends)
 	}
 	cfg := n.Config

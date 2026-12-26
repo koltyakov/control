@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -8,9 +9,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/coder/websocket"
 	"github.com/koltyakov/control/internal/buildinfo"
+	"github.com/koltyakov/control/internal/identity"
 	"github.com/koltyakov/control/internal/model"
 	"github.com/koltyakov/control/internal/protocol"
+	"google.golang.org/protobuf/proto"
 )
 
 func TestGatewayRelayLifetimeAndRestartFence(t *testing.T) {
@@ -100,6 +104,101 @@ func TestFailedSetupAndConnectionGenerationCleanup(t *testing.T) {
 	g.forgetRelays(old)
 	if len(g.maintenance.relays) != 1 {
 		t.Fatal("old disconnect erased a new carrier")
+	}
+}
+
+func TestLeftoverRelayDataNeverBlocksRestart(t *testing.T) {
+	a, b := &connection{}, &connection{}
+	g := &Gateway{routes: map[string]*connection{"a": a, "b": b}}
+	send := func(from, to, kind string) bool {
+		return g.admitRelay(from, g.routes[from], g.routes[to], &protocol.Packet{Kind: kind, To: to, Session: "session"})
+	}
+	if !send("a", "b", "open") || !send("b", "a", "answer") || !send("a", "b", "close") || !send("b", "a", "data") || !send("b", "a", "close") {
+		t.Fatal("ordinary session refused")
+	}
+	// Data that was already under way when its sender closed.
+	if send("b", "a", "data") || len(g.maintenance.relays) != 0 || len(g.maintenance.counts) != 0 {
+		t.Fatal("data after both closes revived the carrier")
+	}
+	if !send("a", "b", "open") || !send("b", "a", "answer") {
+		t.Fatal("next session refused")
+	}
+	g.forgetRelays(b)
+	g.routes["b"] = &connection{}
+	if send("a", "b", "data") || !send("a", "b", "close") || len(g.maintenance.relays) != 0 {
+		t.Fatal("data for the previous connection created a carrier")
+	}
+	if !g.reserveRestart(1) {
+		t.Fatal("leftover data blocked the restart")
+	}
+}
+
+func TestReconnectDuringRelayTransferReleasesGateway(t *testing.T) {
+	g, s := installationFixture(t)
+	alice, a := createTestUser(t, s, "alice")
+	var ids [2]*identity.Identity
+	for i := range ids {
+		var err error
+		if ids[i], err = identity.Generate(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	source, dest := rawPeer(t, s.URL, a.Key, "source", alice.ID, ids[0]), rawPeer(t, s.URL, a.Key, "dest", alice.ID, ids[1])
+	if source == nil || dest == nil {
+		t.Fatal("registration failed")
+	}
+	send := func(ws *websocket.Conn, kind, to string) {
+		t.Helper()
+		data, err := proto.Marshal(&protocol.Packet{Kind: kind, To: to, Session: "transfer"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = ws.Write(ctx, websocket.MessageBinary, data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// await skips presence and directory notices.
+	await := func(ws *websocket.Conn, kind string) *protocol.Packet {
+		t.Helper()
+		for {
+			_, data, err := ws.Read(ctx)
+			if err != nil {
+				t.Fatal(kind, err)
+			}
+			var p protocol.Packet
+			if err = proto.Unmarshal(data, &p); err != nil {
+				t.Fatal(err)
+			}
+			if p.Kind == kind {
+				return &p
+			}
+		}
+	}
+	send(source, "open", ids[1].ID)
+	await(dest, "open")
+	send(dest, "answer", ids[0].ID)
+	await(source, "answer")
+	send(source, "data", ids[1].ID)
+	await(dest, "data")
+	_ = dest.CloseNow()
+	for dest = nil; dest == nil; { // The gateway may still hold the old socket.
+		if ctx.Err() != nil {
+			t.Fatal("destination could not reconnect")
+		}
+		dest = rawPeer(t, s.URL, a.Key, "dest", alice.ID, ids[1])
+	}
+	// The source has not read the offline notice yet and sends on.
+	send(source, "data", ids[1].ID)
+	if p := await(source, "close"); p.From != ids[1].ID || string(p.Data) != "peer offline" {
+		t.Fatalf("unexpected close: %+v", p)
+	}
+	send(source, "close", ids[1].ID)
+	// Reaching the destination proves that the gateway handled everything above.
+	await(dest, "close")
+	if n := g.gatewayBlockers()["relayCarriers"]; n != 0 {
+		t.Fatal("carriers left with no session open:", n)
 	}
 }
 

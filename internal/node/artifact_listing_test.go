@@ -69,7 +69,8 @@ func TestArtifactListingHandlesDisappearingMetadata(t *testing.T) {
 	if err := os.WriteFile(deleted, []byte(`{`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := listArtifacts(entries, "owner", "node", read); err == nil {
-		t.Fatal("list hid malformed metadata")
+	// Retention repairs and reports a damaged record. It must not hide the others.
+	if got, err := listArtifacts(entries, "owner", "node", read); err != nil || len(got) != 1 || got[0].ID != "remaining" {
+		t.Fatalf("listed artifacts beside a damaged record = %v, err = %v", got, err)
 	}
 }
