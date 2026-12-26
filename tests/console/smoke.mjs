@@ -2121,12 +2121,15 @@ async function assertProfilePicture(page) {
   await page.getByRole("button", { name: "Shuffle", exact: true }).click();
   assert.notEqual(await page.locator(".avatar-choices").innerHTML(), offered);
   assert.equal(await page.locator(".avatar-choices svg").count(), 7);
+  const names = await page.locator(".avatar-choices button").evaluateAll((buttons) => buttons.map((button) => button.getAttribute("aria-label")));
+  assert.equal(new Set(names).size, 8, `The picker repeats a character: ${names}`);
+  assert.ok(names.every((name) => /^[A-Z][a-z]+$/.test(name)), `Choices need readable names: ${names}`);
   assert.equal(await profile.textContent(), "B", "Shuffling must not change the picture");
 
-  const choice = page.getByRole("button", { name: "Picture 3", exact: true });
+  const choice = page.getByRole("button", { name: names[3], exact: true });
   const picture = await choice.innerHTML();
   await choice.click();
-  await until(async () => (await chosen.getAttribute("aria-label")) === "Picture 3", "The chosen picture was not saved");
+  await until(async () => (await chosen.getAttribute("aria-label")) === names[3], "The chosen picture was not saved");
   assert.equal(await profile.innerHTML(), picture);
   assert.equal(await current.innerHTML(), picture);
   await page.getByRole("button", { name: "Shuffle", exact: true }).click();
@@ -2175,7 +2178,7 @@ async function assertAccountPictures(page, admin) {
   assert.deepEqual(await size(), [32, 32]);
 
   await openAccount();
-  const choice = admin.getByRole("button", { name: "Picture 5", exact: true });
+  const choice = admin.locator(".avatar-choices button").nth(5);
   const picture = await choice.innerHTML();
   await choice.click();
   await until(async () => (await admin.locator("#avatar").innerHTML()) === picture, "The picture was not saved");
