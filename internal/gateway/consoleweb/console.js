@@ -10,6 +10,8 @@ import { machineDrag, cancelMachineDrag } from "./machine-drag.js";
 import { closeDialog, formDialog, closeRowMenu, syncRowMenu, toggleRowMenu } from "./dialogs.js";
 import { lockActionsByName, loadLockView, renderLock } from "./access-lock.js";
 import { activityActions, auditPath, mergeAudit, activityPageActions, renderActivityPage } from "./activity.js";
+import { avatarActions, showAvatar } from "./avatar.js";
+import { applyBackground, chooseBackground, loadBackground } from "./backgrounds.js";
 import { accountActions, keyPageActions, renderAccount, renderKeys, renderUpdates, renderUsers, updatePageActions, userPageActions } from "./accounts.js";
 import { machineActions, refreshMachineDetails, machineDetails } from "./machine-details.js";
 import { secretActions } from "./secrets.js";
@@ -53,6 +55,7 @@ function applyTheme() {
       String(button.dataset.themeChoice === themeChoice),
     );
   });
+  applyBackground();
 }
 applyTheme();
 lightScheme.addEventListener("change", applyTheme);
@@ -139,6 +142,7 @@ export function showLogin() {
 /** @param {ConsoleSession} session @returns {void} */
 function showApp(session) {
   state.session = session;
+  loadBackground(session);
   state.machineOrder = loadMachineOrder();
   state.sort = state.machineOrder.length ? "custom" : "name";
   state.descending = false;
@@ -150,10 +154,7 @@ function showApp(session) {
     session.role === "superuser" ? "Gateway operator" : administers(session) ? "Administrator" : "Fleet owner";
   $("#profile-role").textContent = $("#menu-role").textContent;
   $("#gateway-host").textContent = location.host;
-  $("#avatar").textContent = session.username
-    .replace("@", "")
-    .slice(0, 1)
-    .toUpperCase();
+  showAvatar();
   $("#operator-nav").hidden = !administers(session);
   startNotices();
   history.replaceState(null, "", "/console" + (location.hash || "#overview"));
@@ -421,6 +422,7 @@ function navigate() {
   });
   $(".content-scroll").scrollTop = 0;
   render();
+  applyBackground();
   // A previous page's request cannot prevent the new page fetching its data.
   if (state.busy) pendingRefresh = true;
   else refresh();
@@ -479,8 +481,12 @@ const actions = {
   ...invitationActions,
   ...activityActions,
   ...accountActions,
+  ...avatarActions,
   ...lockActionsByName,
 
+  background({ id }) {
+    chooseBackground(id);
+  },
   theme({ button }) {
     // The sign-in page has a single toggle instead of the menu's choices.
     themeChoice =

@@ -19,6 +19,9 @@ type User struct {
 	// Admin lets this account's browser sessions administer the gateway. Its
 	// CLI keys keep their fleet scope.
 	Admin bool `json:"admin,omitempty"`
+	// Avatar is the seed of a generated console picture; empty shows the
+	// account's initial.
+	Avatar string `json:"avatar,omitempty"`
 }
 
 type principal struct {
@@ -82,7 +85,11 @@ func (g *Gateway) userRoutes(mux *http.ServeMux) {
 		g.mu.Lock()
 		users := []User{}
 		for _, u := range g.users {
-			users = append(users, u)
+			// The operator fleet's record anchors the superuser key and cannot be
+			// managed as an account, so it is listed only while it has machines.
+			if u.ID != legacyUser || g.fleetHasMachinesLocked(u.ID) {
+				users = append(users, u)
+			}
 		}
 		g.mu.Unlock()
 		sort.Slice(users, func(i, j int) bool { return users[i].Name < users[j].Name })
@@ -182,6 +189,17 @@ func (g *Gateway) createUser(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
 	_ = json.NewEncoder(w).Encode(map[string]any{"user": u, "token": token})
+}
+
+// fleetHasMachinesLocked reports whether user has a registered machine. Caller
+// holds g.mu.
+func (g *Gateway) fleetHasMachinesLocked(user string) bool {
+	for _, n := range g.nodes {
+		if n.UserID == user {
+			return true
+		}
+	}
+	return false
 }
 
 // setUserAdmin makes an account a gateway administrator or withdraws that.

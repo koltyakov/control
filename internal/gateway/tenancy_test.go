@@ -29,6 +29,34 @@ func createTestUser(t *testing.T, server *httptest.Server, name string) (User, t
 	return issued.User, testAdmin{URL: server.URL, Key: issued.Token}
 }
 
+// The operator fleet cannot be managed as an account, so an unused one is not
+// listed. Its superuser key keeps working, and machines in it stay discoverable.
+func TestUnusedOperatorFleetIsNotListed(t *testing.T) {
+	g, s := installationFixture(t)
+	alice, _ := createTestUser(t, s, "alice")
+	list := func() string {
+		t.Helper()
+		var users []User
+		if err := (testAdmin{URL: s.URL, Key: superKey}).JSON(t.Context(), "GET", "/v1/admin/users", nil, &users); err != nil {
+			t.Fatal(err)
+		}
+		ids := ""
+		for _, u := range users {
+			ids += u.ID + " "
+		}
+		return ids
+	}
+	if got := list(); got != alice.ID+" " {
+		t.Fatalf("listed accounts %q", got)
+	}
+	g.mu.Lock()
+	g.nodes["machine"] = model.Node{ID: "machine", UserID: legacyUser, Name: "old"}
+	g.mu.Unlock()
+	if got := list(); got != alice.ID+" "+legacyUser+" " {
+		t.Fatalf("listed accounts with an operator machine %q", got)
+	}
+}
+
 func TestFleetAccountsAndInvitationsAreIsolated(t *testing.T) {
 	g, s := installationFixture(t)
 	_, a := createTestUser(t, s, "alice")

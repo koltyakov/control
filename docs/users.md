@@ -131,7 +131,7 @@ To split an old shared pool into new accounts, enroll fresh node identities unde
 | Endpoint | Permission | Result |
 | --- | --- | --- |
 | `POST /v1/admin/users` | Administrator | JSON `name`; returns `user` and one-time `token` |
-| `GET /v1/admin/users` | Administrator | Registered users, without credentials |
+| `GET /v1/admin/users` | Administrator | Registered users, without credentials; the legacy operator fleet only while it has machines |
 | `PATCH /v1/admin/users/{id}` | Administrator | JSON `admin`; grant or withdraw the [administrator role](#make-an-account-an-administrator) |
 | `DELETE /v1/admin/users/{id}` | Administrator | Disable that account and its credentials |
 | `GET /v1/auth` | Authenticated | `role`, `userId`, management capabilities, and features such as `machineLabels` |

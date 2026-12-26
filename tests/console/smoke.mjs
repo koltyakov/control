@@ -2061,6 +2061,135 @@ async function assertAccountRefreshRecovery(page) {
   assert.equal(await input.evaluate((field) => field === document.activeElement), true, "Refresh preserves the original focused input");
 }
 
+async function assertBackgrounds(page) {
+  const image = () => page.locator(".content-scroll").evaluate((el) => getComputedStyle(el).backgroundImage);
+  const choose = (scope, id) => page.locator(`${scope} [data-action=background][data-id=${id}]`).click();
+  const selected = (scope) => page.locator(`${scope} [data-action=background][aria-pressed=true]`).getAttribute("data-id");
+  const input = page.locator("#account-form input[name=confirm]");
+  await input.fill("unfinished");
+  assert.equal(await selected("#content"), "plain");
+  assert.equal(await image(), "none");
+  await choose("#content", "drift");
+  const drift = await image();
+  assert.ok(drift.includes("data:image/svg+xml"));
+  await page.locator("#account-button").click();
+  assert.equal(await selected("#account-menu"), "drift");
+  await page.locator('[data-theme-choice="dark"]').click();
+  assert.notEqual(await image(), drift, "The artwork follows the color theme");
+  await choose("#account-menu", "keycaps");
+  assert.equal(await selected("#content"), "keycaps");
+  await page.locator('[data-theme-choice="light"]').click();
+  await page.keyboard.press("Escape");
+  assert.equal(await input.inputValue(), "unfinished");
+  const keycaps = await image();
+  assert.ok(keycaps.includes("data:image/svg+xml") && keycaps !== drift);
+  await choose("#content", "plain");
+  assert.equal(await image(), "none");
+  await choose("#content", "relay");
+  const relay = await image();
+  assert.ok(relay.includes("data:image/svg+xml") && relay !== keycaps);
+  await page.reload();
+  await page.locator("#account-form").waitFor();
+  assert.equal(await selected("#content"), "relay");
+  assert.equal(await image(), relay, "Reload restores the same composition");
+  await pageLink(page, "machines");
+  const machines = await image();
+  assert.ok(machines.includes("data:image/svg+xml") && machines !== relay);
+  await refreshPage(page);
+  assert.equal(await image(), machines, "Data refresh keeps the artwork in place");
+  await page.locator("#account-button").click();
+  await page.locator('#account-menu a[href="#account"]').click();
+  await page.locator("#account-form").waitFor();
+  assert.equal(await image(), relay);
+}
+
+async function assertProfilePicture(page) {
+  const typed = page.locator("#account-form input[name=confirm]");
+  const profile = page.locator("#avatar");
+  const current = page.locator(".avatar-current");
+  const chosen = page.locator('.avatar-choices [aria-pressed="true"]');
+  const initial = page.getByRole("button", { name: "Initial", exact: true });
+  await typed.fill("typed before choosing");
+  assert.equal(await profile.textContent(), "B");
+  assert.equal(await chosen.getAttribute("aria-label"), "Initial");
+  const offered = await page.locator(".avatar-choices").innerHTML();
+  await page.getByRole("button", { name: "Shuffle", exact: true }).click();
+  assert.notEqual(await page.locator(".avatar-choices").innerHTML(), offered);
+  assert.equal(await page.locator(".avatar-choices svg").count(), 7);
+  assert.equal(await profile.textContent(), "B", "Shuffling must not change the picture");
+
+  const choice = page.getByRole("button", { name: "Picture 3", exact: true });
+  const picture = await choice.innerHTML();
+  await choice.click();
+  await until(async () => (await chosen.getAttribute("aria-label")) === "Picture 3", "The chosen picture was not saved");
+  assert.equal(await profile.innerHTML(), picture);
+  assert.equal(await current.innerHTML(), picture);
+  await page.getByRole("button", { name: "Shuffle", exact: true }).click();
+  assert.equal(await profile.innerHTML(), picture, "Shuffling must keep the saved picture");
+  assert.equal(await typed.inputValue(), "typed before choosing", "Choosing a picture must keep the password form");
+
+  // A refused change keeps the saved picture. Another browser draws the same one.
+  const refuse = (route) => route.fulfill({ status: 500, body: "Picture unavailable" });
+  await page.route("**/console/api/session/avatar", refuse);
+  await initial.click();
+  await page.locator("#toast").filter({ hasText: "Picture unavailable" }).waitFor();
+  assert.equal(await profile.innerHTML(), picture);
+  await page.unroute("**/console/api/session/avatar", refuse);
+  const other = await page.context().browser().newContext();
+  try {
+    const second = await other.newPage();
+    await login(second, "browser-owner");
+    assert.equal(await second.locator("#avatar").innerHTML(), picture);
+  } finally {
+    await other.close();
+  }
+
+  await initial.click();
+  await until(async () => (await profile.textContent()) === "B", "The initial was not restored");
+  await typed.fill("");
+}
+
+// The operator watches the Accounts page while an administrator changes their
+// own picture in another browser.
+async function assertAccountPictures(page, admin) {
+  const avatar = (view) => view.locator("tbody tr").filter({ has: view.getByText("browser-owner", { exact: true }) }).locator(".avatar");
+  const size = async () => {
+    const box = await avatar(page).boundingBox();
+    return [box.width, box.height];
+  };
+  const openAccount = async () => {
+    await admin.locator("#account-button").click();
+    await admin.locator('#account-menu a[href="#account"]').click();
+    await admin.locator("#avatar-settings").waitFor();
+  };
+  // The fallback comes from the listed account, not from who is signed in.
+  assert.equal(await page.locator("#avatar").textContent(), "O");
+  assert.equal(await avatar(page).textContent(), "B");
+  assert.equal(await avatar(page).locator("svg").count(), 0);
+  assert.equal(await avatar(page).getAttribute("aria-hidden"), "true", "The name beside it already identifies the account");
+  assert.deepEqual(await size(), [32, 32]);
+
+  await openAccount();
+  const choice = admin.getByRole("button", { name: "Picture 5", exact: true });
+  const picture = await choice.innerHTML();
+  await choice.click();
+  await until(async () => (await admin.locator("#avatar").innerHTML()) === picture, "The picture was not saved");
+  await refreshPage(page);
+  assert.equal(await avatar(page).innerHTML(), picture, "Accounts must draw the picture the account chose");
+  assert.deepEqual(await size(), [32, 32]);
+  assert.equal(await page.locator("#avatar").textContent(), "O", "Another account's picture must not replace your own");
+  await pageLink(admin, "users");
+  await avatar(admin).waitFor();
+  assert.equal(await avatar(admin).innerHTML(), picture, "Your own row must match the sidebar");
+
+  await openAccount();
+  await admin.getByRole("button", { name: "Initial", exact: true }).click();
+  await until(async () => (await admin.locator("#avatar").textContent()) === "B", "The initial was not restored");
+  await refreshPage(page);
+  assert.equal(await avatar(page).textContent(), "B");
+  assert.equal(await avatar(page).locator("svg").count(), 0);
+}
+
 async function assertOverviewFullFleet(page, snapshot) {
   const online = Array.from({ length: 12 }, (_, i) => ({
     ...snapshot.nodes[0],
@@ -4467,6 +4596,8 @@ try {
 
   await page.locator("#account-button").click();
   await page.locator('#account-menu a[href="#account"]').click();
+  await assertBackgrounds(page);
+  await assertProfilePicture(page);
   await page
     .locator("#account-form input[name=currentPassword]")
     .fill(password);
@@ -4514,6 +4645,9 @@ try {
 
   await login(page, "@operator");
   await pageLink(page, "users");
+  assert.equal(await page.locator(".content-scroll").evaluate((el) => getComputedStyle(el).backgroundImage), "none",
+    "The operator does not inherit the fleet owner's background");
+  assert.equal(await page.getByText("legacy", { exact: true }).count(), 0, "An unused operator fleet is not an account");
   const ownerRow = page.locator("tbody tr").filter({ has: page.getByText("browser-owner", { exact: true }) });
   await ownerRow.getByRole("button", { name: "Make administrator", exact: true }).click();
   await submitModal(page);
@@ -4522,12 +4656,13 @@ try {
   const adminContext = await page.context().browser().newContext();
   try {
     const admin = await adminContext.newPage();
-    await login(admin, "browser-owner");
+    await login(admin, "browser-owner", "new isolated browser password");
     await pageLink(admin, "users");
     assert.equal(await admin.locator("#menu-role").textContent(), "Administrator");
     const own = admin.locator("tbody tr").filter({ has: admin.getByText("browser-owner", { exact: true }) });
     await own.getByText("Your account", { exact: true }).waitFor();
     assert.equal(await own.getByRole("button").count(), 0, "An administrator must not lock themselves out");
+    await assertAccountPictures(page, admin);
     await pageLink(admin, "updates");
     await admin.locator("#deployment-details").waitFor();
     await pageLink(admin, "activity");

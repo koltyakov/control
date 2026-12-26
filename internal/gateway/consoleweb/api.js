@@ -6,7 +6,7 @@ import { state, changes } from "./state.js";
 /**
  * API projections follow internal/model, internal/gateway and internal/update.
  * Optional readings stay unknown rather than becoming zero in the UI.
- * @typedef {{username: string, role: string, admin?: boolean, userId: string, csrf: string}} ConsoleSession
+ * @typedef {{username: string, role: string, admin?: boolean, userId: string, avatar?: string, csrf: string}} ConsoleSession The avatar is a picture seed, empty for the initial.
  * @typedef {{version: string, arch: string, os: string}} Software
  * @typedef {{path: string, totalBytes: number, usedBytes: number, freeBytes: number, error?: string}} DiskUsage
  * @typedef {{name: string, kind?: string, vendor?: string, memoryTotalBytes?: number, memoryUsedBytes?: number, usagePercent?: number}} GPUInfo
@@ -70,7 +70,7 @@ import { state, changes } from "./state.js";
  * @typedef {'discover' | 'enroll' | 'run'} WorkerPermission
  * @typedef {WorkerPermission | 'manage-fleet' | 'manage-gateway'} KeyPermission
  * @typedef {{id: string, name: string, role: string, permissions: KeyPermission[], createdAt?: string, lastUsed?: string, revoked?: boolean, gatewayConfigured?: boolean}} FleetKey
- * @typedef {{id: string, name: string, createdAt: string, disabled?: boolean, admin?: boolean}} FleetUser
+ * @typedef {{id: string, name: string, createdAt: string, disabled?: boolean, admin?: boolean, avatar?: string}} FleetUser
  * @typedef {{id: number, at: string, userId: string, fleet?: string, actor: string, via: string, keyId?: string, action: string, target?: string, targetId?: string, detail?: string, sourceIp?: string}} AuditEvent
  * @typedef {{events: AuditEvent[], next?: number}} AuditPage
  * @typedef {{state?: string, software?: Software, paused?: boolean, error?: string}} UpdateStatus
@@ -119,7 +119,7 @@ import { state, changes } from "./state.js";
  * @typedef {{check: () => void, run: <T>(request: () => Promise<T>) => Promise<T>}} MutationGuard
  * @typedef {{name: string, autoName?: boolean, os: string, serviceMode: string, ttlSeconds: number, gateway: string, force: boolean, extendSystem?: string, proxyWorker?: string, proxyUrl?: string}} InstallationRequest
  * @typedef {{login: {username: string, password: string}, logout: never, 'fleet/installations': InstallationRequest, 'fleet/keys/issue': KeyRequest, 'fleet/account-key': never, 'admin/users': {name: string}, 'admin/updates/check': never, 'fleet/vault/allowances': AllowanceRequest} & Record<`fleet/nodes/${string}/startup`, {mode: string}> & Record<`fleet/nodes/${string}/wake` | `fleet/keys/${string}/reactivate`, never>} PostBody
- * @typedef {{'console/password': {username?: string, currentPassword?: string, password: string}, 'fleet/vault': LockRequest, 'admin/vault': LockRequest} & Record<`fleet/nodes/${string}/secrets/${string}`, SecretEnvelope> & Record<`fleet/nodes/${string}/proxy`, ProxySetupRequest>} PutBody
+ * @typedef {{'console/password': {username?: string, currentPassword?: string, password: string}, 'session/avatar': {avatar: string}, 'fleet/vault': LockRequest, 'admin/vault': LockRequest} & Record<`fleet/nodes/${string}/secrets/${string}`, SecretEnvelope> & Record<`fleet/nodes/${string}/proxy`, ProxySetupRequest>} PutBody
  * @typedef {Record<`fleet/nodes/${string}/proxy`, ProxySetup>} PutAPI
  * @typedef {{set?: Record<string, string>, remove?: string[], reset?: string[]}} LabelPatch
  * @typedef {Record<`fleet/nodes/${string}`, {name?: string, force?: boolean, disabled?: boolean, labels?: LabelPatch}> & Record<`fleet/keys/${string}`, {name: string}> & Record<`admin/users/${string}`, {admin: boolean}>} PatchBody

@@ -576,6 +576,11 @@ td strong {
   display: block;
   margin-top: 2px;
 }
+.account-cell {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
 .audit-footer:not(:empty) {
   display: flex;
   justify-content: center;
@@ -867,6 +872,40 @@ textarea:focus {
 .content-card form .primary {
   margin-top: 20px;
 }
+.avatar-picker {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 16px 24px;
+  margin-block: 20px;
+}
+.avatar-picker .avatar-current {
+  width: 72px;
+  height: 72px;
+  font-size: 28px;
+}
+.avatar-choices {
+  display: grid;
+  grid-template-columns: repeat(8, 44px);
+  gap: 8px;
+}
+.avatar-choices .avatar {
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  font-size: 17px;
+}
+.avatar-choices .avatar:hover {
+  box-shadow: 0 0 0 2px var(--panel), 0 0 0 4px var(--border);
+}
+.avatar-choices .avatar[aria-pressed="true"] {
+  box-shadow: 0 0 0 2px var(--panel), 0 0 0 4px var(--action);
+  outline-offset: 4px;
+}
+/* The usual blue focus ring would look like a second chosen picture. */
+.avatar-choices .avatar:focus-visible {
+  outline-color: var(--text);
+}
 
 #toast {
   position: fixed;
@@ -949,6 +988,12 @@ textarea:focus {
   }
   .content-card {
     padding: 20px;
+  }
+  .avatar-picker {
+    column-gap: 16px;
+  }
+  .avatar-choices {
+    grid-template-columns: repeat(4, 44px);
   }
 }
 

@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -123,6 +124,7 @@ func (g *Gateway) consoleRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /console", page)
 	mux.Handle("POST /console/api/login", g.consoleHeaders(http.HandlerFunc(g.consoleLogin)))
 	mux.Handle("GET /console/api/session", g.consoleHeaders(http.HandlerFunc(g.consoleWhoami)))
+	mux.Handle("PUT /console/api/session/avatar", g.consoleHeaders(g.consoleGuard(http.HandlerFunc(g.setConsoleAvatar))))
 	// Recovery uses the owner's independent browser login, never a bearer key.
 	mux.Handle("POST /console/api/fleet/account-key", g.consoleHeaders(g.consoleGuard(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		g.issueFleetKey(w, r, "account", roleUser)
@@ -287,7 +289,45 @@ func (g *Gateway) consoleWhoami(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "not signed in", http.StatusUnauthorized)
 		return
 	}
-	consoleJSON(w, map[string]any{"username": c.Username, "role": c.Role, "admin": c.administers(), "userId": c.UserID, "csrf": s.CSRF})
+	g.mu.Lock()
+	avatar := g.users[c.UserID].Avatar
+	g.mu.Unlock()
+	consoleJSON(w, map[string]any{"username": c.Username, "role": c.Role, "admin": c.administers(), "userId": c.UserID, "avatar": avatar, "csrf": s.CSRF})
+}
+
+// validAvatar matches the random seed that browsers draw a picture from. The
+// gateway stores no image, and nothing a browser could treat as markup.
+var validAvatar = regexp.MustCompile(`^[0-9a-f]{16}$`)
+
+// setConsoleAvatar changes the signed-in account's generated picture. An empty
+// seed restores its initial. The picture confers nothing, so it stays out of
+// the activity log, where it would displace management changes.
+func (g *Gateway) setConsoleAvatar(w http.ResponseWriter, r *http.Request) {
+	var q struct {
+		Avatar *string `json:"avatar"`
+	}
+	if !decodeStrict(w, r, 1024, &q) || q.Avatar == nil || (*q.Avatar != "" && !validAvatar.MatchString(*q.Avatar)) {
+		http.Error(w, "avatar must be empty or 16 lowercase hexadecimal digits", http.StatusBadRequest)
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if !g.consolePolicySessionLiveLocked(r) {
+		http.Error(w, "session expired; sign in again", http.StatusUnauthorized)
+		return
+	}
+	u := g.users[g.requestPrincipal(r).UserID]
+	if u.Avatar != *q.Avatar {
+		old := u
+		u.Avatar = *q.Avatar
+		g.users[u.ID] = u
+		if err := g.commit(change{users: []string{u.ID}}); err != nil {
+			g.users[u.ID] = old
+			http.Error(w, "could not persist the profile picture", http.StatusInternalServerError)
+			return
+		}
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // Login limits count failed verifications over a 15-minute window.
@@ -463,7 +503,7 @@ func (g *Gateway) consoleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	clear(removed)
 	g.consoleSetCookie(w, r, secret, int(consoleSessionTTL/time.Second))
-	consoleJSON(w, map[string]any{"username": q.Username, "role": p.Role, "admin": p.Role == roleSuperuser || g.accountAdministersLocked(p.UserID), "userId": p.UserID, "csrf": s.CSRF})
+	consoleJSON(w, map[string]any{"username": q.Username, "role": p.Role, "admin": p.Role == roleSuperuser || g.accountAdministersLocked(p.UserID), "userId": p.UserID, "avatar": g.users[p.UserID].Avatar, "csrf": s.CSRF})
 }
 
 func (g *Gateway) consolePasswordHTTP(w http.ResponseWriter, r *http.Request) {

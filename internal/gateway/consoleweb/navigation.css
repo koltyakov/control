@@ -31,6 +31,9 @@
   min-height: 0;
   overflow-y: auto;
   scrollbar-gutter: stable;
+  background-repeat: no-repeat;
+  background-position: center bottom;
+  background-size: 100% auto;
 }
 .topbar {
   height: 100%;
@@ -98,6 +101,7 @@
 #account-menu {
   bottom: 86px;
   left: 12px;
+  width: min(288px, 100vw - 24px);
   max-height: calc(100dvh - 98px);
 }
 .profile [data-icon] {
@@ -217,9 +221,56 @@
   justify-content: space-between;
   gap: 12px;
   padding: 6px 4px 10px 10px;
+  font-size: 13px;
+}
+.menu-background {
+  padding: 2px 10px 10px;
   margin-bottom: 6px;
   border-bottom: 1px solid var(--border);
   font-size: 13px;
+}
+.background-choices {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 16px;
+}
+.menu-background .background-choices {
+  gap: 8px;
+  margin-top: 8px;
+}
+.background-choices button {
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  padding: 0;
+  border-radius: 6px;
+}
+.background-choices span {
+  display: block;
+  aspect-ratio: 1.65;
+  margin-bottom: 6px;
+  border-radius: 6px;
+  background: var(--bg) center bottom / 122% auto no-repeat;
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+.background-choices [data-id="keycaps"] span {
+  background-position: right bottom;
+  background-size: 180% auto;
+}
+.background-choices button:hover span {
+  box-shadow: inset 0 0 0 1px var(--subtle);
+}
+.background-choices button[aria-pressed="true"] {
+  color: var(--action);
+  font-weight: 600;
+}
+.background-choices button[aria-pressed="true"] span {
+  box-shadow: 0 0 0 1px var(--panel), 0 0 0 3px var(--action);
+}
+.background-choices button:focus-visible {
+  outline-offset: 4px;
+  outline-color: var(--text);
 }
 .segmented {
   display: inline-flex;
@@ -256,8 +307,18 @@
   font-weight: 600;
   line-height: 1;
 }
-#avatar {
+.avatar > span {
   text-box: trim-both cap alphabetic;
+}
+/* A generated picture brings its own background. */
+.avatar:has(svg) {
+  overflow: hidden;
+  background: none;
+}
+.avatar > svg {
+  display: block;
+  width: 100%;
+  height: 100%;
 }
 nav {
   flex: 1;
