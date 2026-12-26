@@ -88,6 +88,10 @@
   color: var(--text);
   font-size: 14px;
 }
+.profile-identity {
+  /* Two 20px lines keep the 32px avatar on whole pixels. */
+  line-height: 20px;
+}
 .profile:hover {
   background: var(--hover);
 }
@@ -249,7 +253,6 @@
   border-radius: 50%;
   background: var(--nav-text);
   color: var(--sidebar);
-  font-size: 13px;
   font-weight: 600;
   line-height: 1;
 }
@@ -353,6 +356,7 @@ nav a.active {
   }
   .collapsed .console-header {
     flex-basis: 72px;
+    border-right: 0;
   }
   .collapsed .brand-row {
     flex-basis: 116px;
