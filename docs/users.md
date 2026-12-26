@@ -10,7 +10,7 @@ The gateway operator provisions accounts with the superuser key:
 
 ```sh
 export CONTROL_GATEWAY=https://control.example.com
-export CONTROL_SUPERUSER_KEY=YOUR_OPERATOR_KEY
+export CONTROL_SUPERUSER_KEY=YOUR_SUPERUSER_KEY
 control users create alice
 control users create bob
 ```
@@ -60,7 +60,7 @@ While a fleet or gateway lock is configured, only an administrator's browser ses
 | Common key | Enroll and discover machines in its owning fleet; no account, fleet-management, or update administration |
 | Redeemed installation key | Common permissions, with registration restricted to its bound identity, name, OS, and architecture |
 | Administrator account's browser session | Everything its account can do, plus accounts, release checks, rollout status, the gateway-wide lock and every fleet's activity; no executable uploads and no access to other fleets' machines |
-| Gateway superuser | Provision/disable accounts and publish gateway-wide software updates; fleet management and account-client execution operate only on the operator's legacy fleet |
+| Gateway superuser | Provision/disable accounts and publish gateway-wide software updates; fleet management and account-client execution operate only on its own `legacy` fleet |
 
 Account owners can also set, override and remove machine labels on the gateway with `control machines label` or the console. Labels remain discovery and selection metadata that grant no authority, and common keys cannot change them. See [owner labels](protocol.md#owner-labels).
 
@@ -103,7 +103,7 @@ The gateway initially loads at most 4,096 client owner records and 4,096 transpo
 
 ### Database schema
 
-`gateway.db` uses schema version 10. A new state directory gets the whole schema, created from [`schema.sql`](../internal/gateway/schema.sql), and the `legacy` operator fleet in one transaction. Later schema changes upgrade it transactionally, one version at a time. Executables older than a database's schema refuse to open it, so back up the gateway state before upgrading.
+`gateway.db` uses schema version 10. A new state directory gets the whole schema, created from [`schema.sql`](../internal/gateway/schema.sql), and the superuser key's own fleet, ID `legacy`, in one transaction. Later schema changes upgrade it transactionally, one version at a time. Executables older than a database's schema refuse to open it, so back up the gateway state before upgrading.
 
 Control v0.14.0 is the upgrade boundary. Later gateways open its databases unchanged and refuse older ones, naming that release. They also refuse to start in a directory holding only pre-SQLite `nodes.json`, `keys.json`, or `installations.json` state, rather than starting empty. To upgrade such state, start the gateway once with v0.14.0, then install the newer version. v0.14.0 imports pre-SQLite files into the `legacy` fleet, because old records cannot identify separate users. It also upgrades schema versions 1 through 9. Online backups and `control gateway backup verify` refuse databases older than schema version 10 the same way.
 
@@ -115,8 +115,8 @@ The tables are:
 - `client_identities` and `client_transports`: account-client roles and immutable transport-to-owner bindings. They store no registrations, session metadata, or routing metadata and are not pruned automatically. Client roles survive disconnects and gateway restarts and cannot be reused for machine enrollment. The persistent client key remains the task owner, so previous tasks and leases stay recoverable.
 - `invitations`: installation invitations.
 - `console_passwords` and `console_sessions`: salted Argon2id browser passwords with revocation revisions, and session digests and metadata. Accounts stay browser-disabled until provisioned. Valid browser logins survive updates and restarts; idle and absolute expiry still apply, and restart never renews them. Password resets, sign-out, and account disable commit revocation before acknowledgment. See [console security and limits](console.md#credentials-sessions-and-limits).
-- `audit_events`: a bounded history of sign-ins and management changes, committed with the change it describes. Account owners read their own fleet's events with `control audit list` or the console Activity page; the operator reads every fleet's. See [activity log](console.md#activity-log).
-- `fleet_vault` and `global_vault`: each fleet's lock policy with key-only allowances, and the operator's gateway-wide lock. Pauses and finite allowances use absolute UTC deadlines, so restarting the gateway does not renew them.
+- `audit_events`: a bounded history of sign-ins and management changes, committed with the change it describes. Account owners read their own fleet's events with `control audit list` or the console Activity page; administrators and the superuser key read every fleet's. See [activity log](console.md#activity-log).
+- `fleet_vault` and `global_vault`: each fleet's lock policy with key-only allowances, and the gateway-wide lock. Pauses and finite allowances use absolute UTC deadlines, so restarting the gateway does not renew them.
 
 On startup, the gateway moves the previous standalone implementation's exact capability-free, unmanaged, unbound `cli-<identity-prefix>` entries out of `nodes`, preserving their account ownership and task-owner identity. Capability-bearing machines, invitation-bound identities, lifecycle-managed machines, and retired identities are not converted.
 
@@ -148,6 +148,6 @@ To split an old shared pool into new accounts, enroll fresh node identities unde
 | `PATCH /v1/fleet/nodes/{id}` | Fleet owner | Enable/disable with JSON `disabled`, rename with JSON `name`, or change owner labels with JSON `labels` |
 | `DELETE /v1/fleet/nodes/{id}?stop=true` | Fleet owner | Unregister own machine regardless of online state or lifecycle support |
 
-Administrator means the superuser key, the `admin` login, or an administrator account's browser session.
+Administrator means the superuser key, the `admin` login ([formerly `@operator`](console.md#provision-browser-access)), or an administrator account's browser session.
 
-The older `/v1/admin/keys`, `/v1/admin/installations`, and `/v1/admin/nodes/{id}` aliases remain superuser-only and operate on the legacy fleet. They do not provide a cross-user route. Account IDs cannot be reassigned or deleted; `users revoke` disables the account. The legacy operator fleet cannot be disabled through this endpoint.
+The older `/v1/admin/keys`, `/v1/admin/installations`, and `/v1/admin/nodes/{id}` aliases remain superuser-only and operate on the legacy fleet. They do not provide a cross-user route. Account IDs cannot be reassigned or deleted; `users revoke` disables the account. The superuser key's own fleet cannot be disabled through this endpoint.

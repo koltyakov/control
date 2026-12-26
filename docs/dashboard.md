@@ -4,7 +4,7 @@
 
 ## Open the dashboard
 
-For a browser interface at the gateway URL, see the [web console](console.md). It uses separate password logins and cached gateway health, with fleet management and operator-only account/update pages. The terminal dashboard below retains authorized peer activity detail that the web console does not collect.
+For a browser interface at the gateway URL, see the [web console](console.md). It uses separate password logins and cached gateway health, with fleet management and administrator-only account/update pages. The terminal dashboard below retains authorized peer activity detail that the web console does not collect.
 
 With a saved gateway login, run:
 
@@ -110,7 +110,7 @@ The header distinguishes registered, online, and successfully observed machines.
 
 Managed-update restarts show `update` instead of `offline` for a one-minute disconnect grace. Grace for a managed gateway restart ends when the node reconnects. Grace for a node's own restart or parking for a proxy update survives reconnection, but ends early when the node confirms the selected version or checksum and reports that it has left maintenance. Normal `idle` or `busy` observation then returns immediately. Machines that have not returned show `offline` after grace expires. Progress from an older deployment cannot keep a machine in `update`. The actual online flag, last-seen time, routing, and online count still reflect connection presence. Peer observations cannot replace an active gateway `update` status.
 
-Fleet JSON includes the machine's own `updateState`, such as `waiting-idle`, `waiting-gateway`, `waiting-proxy`, or `restarting`. The web console shows that detail under Updating. Busy nodes remain pending while compatible idle nodes update independently; gateway relay blockers are separate, operator-only update status. The terminal's existing `update` label and actual online counts retain their meaning.
+Fleet JSON includes the machine's own `updateState`, such as `waiting-idle`, `waiting-gateway`, `waiting-proxy`, or `restarting`. The web console shows that detail under Updating. Busy nodes remain pending while compatible idle nodes update independently; gateway relay blockers are separate, administrator-only update status. The terminal's existing `update` label and actual online counts retain their meaning.
 
 Owner reports expire after 20 seconds without receipt and disappear on disconnect or gateway restart. Current gateways also confirm a report through each heartbeat echo on its connection for up to 45 seconds after receipt, because current nodes resend unchanged reports only every 30 seconds. An older node or gateway may provide only registration-time metrics. Update both to enable health reports. Fresh reports use JSON status `summary`; authorized peer observations use `ready`. Both display `idle` or `busy`. The first CPU sample is a baseline, so CPU becomes available after the next collection, normally within 15 seconds of startup.
 

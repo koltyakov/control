@@ -32,11 +32,11 @@ sudo install -d -m 0700 /etc/control-gateway
 sudo sh -c 'umask 077; printf "CONTROL_SUPERUSER_KEY=%s\nCONTROL_PUBLIC_URL=https://control.example.com\n" "$(openssl rand -hex 32)" > /etc/control-gateway/environment'
 ```
 
-For an existing installation, reuse its account and files; do not regenerate the operator key. Use `sudoedit /etc/control-gateway/environment` to set the correct public URL. The environment file is root-readable only; systemd reads it before dropping privileges.
+For an existing installation, reuse its account and files; do not regenerate the superuser key. Use `sudoedit /etc/control-gateway/environment` to set the correct public URL. The environment file is root-readable only; systemd reads it before dropping privileges.
 
 Keep the generated superuser key private. It authorizes account provisioning and executable updates across every fleet. Do not put it in worker profiles, project files, or shared shell history. Leave `CONTROL_TOKEN` unset for a new private-fleet deployment. Each user gets a separate account key later.
 
-By default, the gateway retrieves published stable releases on startup and every 15 minutes. To disable this, add `CONTROL_RELEASE_REPO=` to the environment file and publish development bundles with operator-authorized `make update`. Invitations for other platforms require a selected bundle containing those platforms' binaries. See [release settings](updates.md#set-up-the-gateway).
+By default, the gateway retrieves published stable releases on startup and every 15 minutes. To disable this, add `CONTROL_RELEASE_REPO=` to the environment file and publish development bundles with superuser-authorized `make update`. Invitations for other platforms require a selected bundle containing those platforms' binaries. See [release settings](updates.md#set-up-the-gateway).
 
 ## 4. Run it under systemd
 
@@ -112,13 +112,13 @@ control login --gateway https://control.example.com
 control users create alice
 ```
 
-At login's hidden prompt, enter the generated `CONTROL_SUPERUSER_KEY` from the private VPS environment file. Account creation prints Alice's account key once. Give Alice only that key, not the superuser key. Alice then follows the [orchestrator and worker setup](installation.md#install-the-orchestrator-cli-and-ai-integrations). To use Alice's fleet yourself, log in again with her key through `--key-stdin` or `--api-key`; repeating a plain login to the same URL otherwise revalidates the saved operator key. Prefer `--key-stdin` to avoid recording a key in shell history.
+At login's hidden prompt, enter the generated `CONTROL_SUPERUSER_KEY` from the private VPS environment file. Account creation prints Alice's account key once. Give Alice only that key, not the superuser key. Alice then follows the [orchestrator and worker setup](installation.md#install-the-orchestrator-cli-and-ai-integrations). To use Alice's fleet yourself, log in again with her key through `--key-stdin` or `--api-key`; repeating a plain login to the same URL otherwise revalidates the saved superuser key. Prefer `--key-stdin` to avoid recording a key in shell history.
 
 Use `control update status` to inspect the selected bundle and rollout. If automatic release retrieval is enabled but no selected bundle is available yet, an operator can run `control update check` before creating worker invitations.
 
 ## 7. Enable browser access
 
-With the saved operator login, run `control console password` and enter a separate browser password at the hidden prompts. Open the gateway's HTTPS URL and sign in as `admin`. To give Alice browser access, run `control console password alice`; she signs in as `alice`. Existing CLI keys are not browser passwords. The console also lets the operator provision fleet accounts and their browser passwords.
+With the saved superuser login, run `control console password` and enter a separate browser password at the hidden prompts. Open the gateway's HTTPS URL and sign in as `admin`. The earlier name, `@operator`, [still works](console.md#provision-browser-access). To give Alice browser access, run `control console password alice`; she signs in as `alice`. Existing CLI keys are not browser passwords. The console also lets this login provision fleet accounts and their browser passwords.
 
 Keep `CONTROL_PUBLIC_URL` set to the exact HTTPS origin and preserve the Host header at the loopback proxy. No extra port, frontend build, or web service is needed. See [web console](console.md) for security, sessions, and supported actions.
 
@@ -209,7 +209,7 @@ Safety rules:
 
 Authority comes from filesystem access to the state directory, the same access an offline copy needs. There is no network route, the superuser key is not involved, and credential hashes never leave the host through Control. `control gateway backup` appears only in superuser help.
 
-Each published backup is recorded in the operator's activity history as `gateway.backup` ("Backed up gateway database") with the backup's SHA-256, schema version, size, and the host account, plus the `sudo` caller when present. The destination path and database contents are not recorded. The event is written before publication, so a published backup always has one, and a failed publication can leave an event without a file. Anyone who can read the state directory can still copy it without an event, so treat the record as accountability for this command, not as access control.
+Each published backup is recorded in the gateway's activity history by `admin` as `gateway.backup` ("Backed up gateway database") with the backup's SHA-256, schema version, size, and the host account, plus the `sudo` caller when present. The destination path and database contents are not recorded. The event is written before publication, so a published backup always has one, and a failed publication can leave an event without a file. Anyone who can read the state directory can still copy it without an event, so treat the record as accountability for this command, not as access control.
 
 Protect backups like the state directory. They contain credential digests, Argon2id browser password hashes, console session digests, invitations, identity ownership, and the activity log. Encrypt copies stored off the host.
 
