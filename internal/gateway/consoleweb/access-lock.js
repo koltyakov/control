@@ -3,7 +3,7 @@
 /** @import { ConsoleActions } from "./state.js" */
 import { api } from "./api.js";
 import { state, requestRefresh } from "./state.js";
-import { $, find, errorMessage, esc, icon, known, date, plural, empty, panel, toast } from "./ui.js";
+import { $, find, errorMessage, esc, icon, known, date, when, timeLeft, plural, toneBadge, empty, panel, toast } from "./ui.js";
 import { formDialog, accessKeyName } from "./dialogs.js";
 
 // Access lock. Enforcement is evaluated against the browser clock between
@@ -34,15 +34,6 @@ function currentLockView() {
 function inFuture(value) {
   return known(value) && Date.parse(value) > Date.now();
 }
-/** @param {string} value @returns {string} */
-function timeLeft(value) {
-  const seconds = (Date.parse(value) - Date.now()) / 1000;
-  if (!Number.isFinite(seconds) || seconds <= 0) return "";
-  if (seconds < 60) return "in under a minute";
-  if (seconds < 3600) return "in " + Math.floor(seconds / 60) + "m";
-  if (seconds < 86400) return "in " + Math.floor(seconds / 3600) + "h " + Math.floor((seconds % 3600) / 60) + "m";
-  return "in " + Math.floor(seconds / 86400) + "d " + Math.floor((seconds % 86400) / 3600) + "h";
-}
 /** @param {LockSetting | null} setting @returns {LockStatus} */
 function lockStatus(setting) {
   if (!setting || typeof setting.enabled !== "boolean")
@@ -61,21 +52,17 @@ function globalSetting(view) {
     : null;
 }
 /** @param {LockAllowance} allowance @returns {boolean} */
-function allowanceExpired(allowance) {
+export function allowanceExpired(allowance) {
   return !!allowance.expiresAt && !inFuture(allowance.expiresAt);
-}
-/** @param {string} label @param {string} tone @returns {string} */
-function toneBadge(label, tone) {
-  return `<span class="badge ${esc(tone)}"><span class="status-dot"></span>${esc(label)}</span>`;
 }
 /** @param {LockIdentity[]} items @param {string} id @returns {string} */
 function identityName(items, id) {
   return items.find((item) => item.id === id)?.name || "";
 }
-/** @param {LockAllowance} a @param {FleetLock} fleet @returns {string} */
-function allowanceCaller(a, fleet) {
-  const key = fleet.keys.find((k) => k.id === a.keyId);
-  return `<span class="lock-identity">${key ? `<strong>${esc(accessKeyName(key))}</strong>` : '<strong class="warn-text">Key no longer available</strong>'}<small class="mono muted id-line">${esc(a.keyId)}</small></span>`;
+/** @param {string} id @param {FleetLock} fleet @returns {string} */
+function allowanceCaller(id, fleet) {
+  const key = fleet.keys.find((k) => k.id === id);
+  return `<span class="lock-identity">${key ? `<strong>${esc(accessKeyName(key))}</strong>` : '<strong class="warn-text">Key no longer available</strong>'}<small class="mono muted id-line">${esc(id)}</small></span>`;
 }
 /** @param {LockAllowance} a @param {FleetLock} fleet @returns {string} */
 function allowanceWorkers(a, fleet) {
@@ -89,31 +76,30 @@ function allowanceWorkers(a, fleet) {
 /** @param {LockAllowance} a @returns {string} */
 function allowanceExpiry(a) {
   if (!a.expiresAt) return '<span>No expiration</span><small class="muted cell-detail">Until revoked</small>';
-  if (allowanceExpired(a)) return `${toneBadge("Expired", "bad")}<small class="muted cell-detail">${esc(date(a.expiresAt))}</small>`;
-  return `<span>${esc(date(a.expiresAt))}</span><small class="muted cell-detail">${esc(timeLeft(a.expiresAt))}</small>`;
+  if (allowanceExpired(a)) return `${toneBadge("Expired", "muted", "minus")}<small class="muted cell-detail">${esc(date(a.expiresAt))}</small>`;
+  return when(a.expiresAt, timeLeft(a.expiresAt));
 }
 /** @param {string} value @returns {string} */
 function pausedUntil(value) {
   return `paused until ${date(value)} (${timeLeft(value)})`;
 }
 /**
- * Buttons for one lock switch. `enableLabel` names the scope when the actions
- * stand alone in the panel heading, where enabling is a secondary action like
- * other heading actions; `describedBy` names the scope for each button of a
- * labelled switch row, where enabling stays primary.
+ * Buttons for one lock switch. Every label names what it affects, because the
+ * operator sees two switches and one of them reaches every fleet.
  * @param {'fleet' | 'global'} scope @param {LockStatus} status
- * @param {string} enableLabel @param {string} [describedBy]
  * @returns {string}
  */
-function lockActions(scope, status, enableLabel, describedBy = "") {
-  const described = describedBy ? ` aria-describedby="${esc(describedBy)}"` : "";
+function lockActions(scope, status) {
+  const global = scope === "global";
   /** @param {string} action @param {string} label @param {string} [kind] @returns {string} */
   const button = (action, label, kind = "secondary") =>
-    `<button class="${kind} compact" data-action="${action}" data-id="${scope}"${described}>${action === "lock-enable" && !describedBy ? icon("lock") : ""}${esc(label)}</button>`;
+    `<button class="${kind} compact" data-action="${action}" data-id="${scope}">${esc(label)}</button>`;
   const actions = [];
-  if (!status.active) actions.push(button("lock-enable", status.paused ? "Lock now" : enableLabel, describedBy ? "primary" : "secondary"));
-  if (status.active) actions.push(button("lock-pause", "Pause"));
-  if (status.known && (status.active || status.paused)) actions.push(button("lock-disable", "Disable", "danger"));
+  if (!status.active)
+    actions.push(button("lock-enable", global ? "Lock all fleets" : "Lock this fleet"));
+  if (status.active) actions.push(button("lock-pause", global ? "Pause for all fleets" : "Pause fleet lock"));
+  if (status.known && (status.active || status.paused))
+    actions.push(button("lock-disable", global ? "Turn off for all fleets" : "Turn off fleet lock", "danger"));
   return `<div class="row-actions lock-actions">${actions.join("")}</div>`;
 }
 // Workers on versions without lock checks never block a lock. The gateway
@@ -171,29 +157,33 @@ export function renderLock(view) {
   if (view.globalError)
     notes.push(`Operator settings could not be read: ${view.globalError.replace(/\.?$/, ".")}${globalStatus.known ? " Showing the operator minimum as reported for this fleet." : ""}`);
   else if (!globalStatus.known) notes.push("The gateway did not report the operator minimum.");
-  // Two switches get labelled rows; a single switch puts its actions in the
-  // panel heading, like other panel actions. Controls stay outside the live
-  // status region.
+  // Two switches get labelled rows; a single switch puts its actions beside
+  // the status. Controls stay outside the live status region.
   const rows = operator && view.global;
   const status = `<div class="lock-status" role="status"><strong id="lock-enforcement">${headline}</strong><p class="lock-effect">${esc(effect)}</p>${notes.map((note) => `<p>${esc(note)}</p>`).join("")}</div>`;
   const tone = enforced ? "locked" : unknown ? "unknown" : "";
-  const summary = `<div class="lock-summary padded"><span class="lock-icon ${tone}">${icon(enforced ? "lock" : "unlock")}</span><div class="lock-summary-body">${status}${lockUpdates(fleet.updateRequired || [], fleetStatus.active || fleetStatus.paused || globalStatus.active || globalStatus.paused)}</div></div>`;
+  const summary = `<div class="lock-summary"><span class="lock-icon ${tone}">${icon(enforced ? "lock" : "unlock")}</span><div class="lock-summary-body">${status}${lockUpdates(fleet.updateRequired || [], fleetStatus.active || fleetStatus.paused || globalStatus.active || globalStatus.paused)}</div>${rows ? "" : lockActions("fleet", fleetStatus)}</div>`;
   /** @param {'fleet' | 'global'} scope @param {string} name @param {string} reach @param {LockStatus} status @returns {string} */
   const scopeRow = (scope, name, reach, status) =>
-    `<li class="lock-scope" data-lock-scope="${scope}"><div class="lock-scope-name"><strong id="lock-scope-${scope}">${name}</strong><small class="muted">${reach}</small></div><div class="lock-scope-state">${toneBadge(status.label, status.tone)}${status.detail ? `<small class="muted">${esc(status.detail)}</small>` : ""}</div>${lockActions(scope, status, "Enable", "lock-scope-" + scope)}</li>`;
+    `<li class="lock-scope" data-lock-scope="${scope}"><div class="lock-scope-name"><strong id="lock-scope-${scope}">${name}</strong><small class="muted">${reach}</small></div><div class="lock-scope-state">${toneBadge(status.label, status.tone)}${status.detail ? `<small class="muted">${esc(status.detail)}</small>` : ""}</div>${lockActions(scope, status)}</li>`;
   const switches = rows
-    ? `<ul class="lock-scopes" aria-label="Lock switches">${scopeRow("global", "Operator minimum", "Every fleet on this gateway", globalStatus)}${scopeRow("fleet", "Fleet lock", "This fleet only", fleetStatus)}</ul>`
+    ? `<ul class="lock-scopes" aria-label="Lock switches">${scopeRow("fleet", "This fleet", plural(fleet.machines.length, "worker"), fleetStatus)}${scopeRow("global", "Every fleet on this gateway", "Operator minimum, on top of each fleet's own lock", globalStatus)}</ul>`
     : "";
   const allowanceRows = fleet.allowances.map((a) =>
-    `<tr${allowanceExpired(a) ? ' class="expired"' : ""} data-allowance="${esc(a.id)}"><td>${allowanceCaller(a, fleet)}</td><td>${allowanceWorkers(a, fleet)}</td><td>${allowanceExpiry(a)}</td><td class="action-column"><button class="secondary compact" data-action="allowance-revoke" data-id="${esc(a.id)}">Revoke</button></td></tr>`);
+    `<tr${allowanceExpired(a) ? ' class="expired"' : ""} data-allowance="${esc(a.id)}"><td>${allowanceCaller(a.keyId, fleet)}</td><td>${allowanceWorkers(a, fleet)}</td><td>${allowanceExpiry(a)}</td><td class="action-column"><button class="secondary compact" data-action="allowance-revoke" data-id="${esc(a.id)}">Revoke allowance</button></td></tr>`);
+  // Keys that would be refused belong here too: that is the question people
+  // bring to this page.
+  const allowed = new Set(current.map((a) => a.keyId)),
+    refused = fleet.keys.filter((key) => !allowed.has(key.id)).map((key) =>
+      `<tr data-refused="${esc(key.id)}"><td>${allowanceCaller(key.id, fleet)}</td><td>${enforced ? "Nothing while locked" : unknown ? "Not confirmed" : "Any worker until a lock is on"}<small class="muted cell-detail">No allowance</small></td><td class="muted">—</td><td class="action-column"><button class="secondary compact" data-action="allowance-add" data-id="${esc(key.id)}">Add allowance</button></td></tr>`);
   return (
-    panel("Enforcement", summary + switches, rows ? "" : lockActions("fleet", fleetStatus, "Lock this fleet")) +
+    `<section class="panel">${summary}${switches}</section>` +
     panel(
-      "Allowances",
-      allowanceRows.length
-        ? `<div class="table-wrap lock-allowances" role="region" aria-label="Allowances" tabindex="0"><table><thead><tr><th scope="col">Access key</th><th scope="col">Workers</th><th scope="col">Expires</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead><tbody>${allowanceRows.join("")}</tbody></table></div>`
-        : empty("No allowances", "Add an allowance to let an access key run work while the lock is on."),
-      `<button class="secondary compact" data-action="allowance-add">${icon("plus")}Add allowance</button>`,
+      "Who can run work",
+      allowanceRows.length || refused.length
+        ? `<div class="table-wrap lock-allowances" role="region" aria-label="Who can run work" tabindex="0"><table><thead><tr><th scope="col">Access key</th><th scope="col">Can start work on</th><th scope="col">Expires</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead><tbody>${allowanceRows.join("")}${refused.join("")}</tbody></table></div>`
+        : empty("No keys can run work", "Create an access key with permission to run work first."),
+      fleet.keys.length ? `<button class="secondary compact" data-action="allowance-add">${icon("plus")}Add allowance</button>` : "",
     )
   );
 }
@@ -287,7 +277,7 @@ function changeLock(scope, mode) {
   const copy = {
     enable: [
       operatorScope ? "Lock every fleet now?" : "Lock this fleet now?",
-      `Account clients can start work on ${scopeText} only within an unexpired allowance. The lock stays on until someone pauses or disables it.`,
+      `Account clients can start work on ${scopeText} only within an unexpired allowance. The lock stays on until someone pauses it or turns it off.`,
       "Lock now",
     ],
     pause: [
@@ -296,9 +286,9 @@ function changeLock(scope, mode) {
       "Pause lock",
     ],
     disable: [
-      operatorScope ? "Disable the operator minimum?" : "Disable this fleet's lock?",
-      `${subject[0].toUpperCase() + subject.slice(1)} stays off until someone enables it again. ${otherNote}`,
-      "Disable lock",
+      operatorScope ? "Turn off the operator minimum?" : "Turn off this fleet's lock?",
+      `${subject[0].toUpperCase() + subject.slice(1)} stays off until someone turns it on again. ${otherNote}`,
+      "Turn off lock",
     ],
   };
   const [title, message, label] = copy[mode];
@@ -316,15 +306,15 @@ function changeLock(scope, mode) {
       }
       await guard.run(() => api(path, "PUT", request));
       if (current())
-        toast(mode === "enable" ? "Lock enforced" : mode === "pause" ? "Lock paused" : "Lock disabled");
+        toast(mode === "enable" ? "Lock enforced" : mode === "pause" ? "Lock paused" : "Lock turned off");
     },
     label,
     mode === "disable",
   );
   if (mode === "pause") bindDurations($("#modal-form"));
 }
-/** @returns {void} */
-function addAllowance() {
+/** @param {string} [selected] Access key to start with. @returns {void} */
+function addAllowance(selected = "") {
   const view = currentLockView();
   if (!view) throw new Error("The access lock is still loading.");
   const fleet = view.fleet,
@@ -334,7 +324,7 @@ function addAllowance() {
     guard = mutationGuard();
   formDialog(
     "Add allowance",
-    `<label>Access key<select name="keyId"><option value="">Choose an access key</option>${fleet.keys.map((k) => `<option value="${esc(k.id)}">${esc(accessKeyName(k))} · ${esc(k.id.slice(0, 12))}</option>`).join("")}</select></label>
+    `<label>Access key<select name="keyId"><option value="">Choose an access key</option>${fleet.keys.map((k) => `<option value="${esc(k.id)}"${k.id === selected ? " selected" : ""}>${esc(accessKeyName(k))} · ${esc(k.id.slice(0, 12))}</option>`).join("")}</select></label>
     <p class="field-help">Choose an active key with permission to run work.</p>
     <label>Workers<select name="scope"><option value="all">All workers in this fleet</option><option value="selected">Selected workers</option></select></label><fieldset id="allowance-machines" class="choice-list" hidden><legend>Selected workers</legend>${fleet.machines.map((m) => `<label class="choice"><input type="checkbox" value="${esc(m.id)}" data-machine disabled><span>${esc(m.name)}</span><small class="mono muted">${esc(m.id.slice(0, 16))}</small></label>`).join("") || '<p class="field-help">No registered workers were reported.</p>'}</fieldset><p class="field-help">Workers are matched by immutable ID, so renaming a machine keeps its allowance.</p>${durationField("expiry", "Expires after", [["3600", "1 hour"], ["28800", "8 hours"], ["86400", "24 hours"], ["604800", "7 days"], ["never", "No expiration"]], "86400")}<p id="allowance-indefinite" class="notice" hidden>This allowance stays in effect until someone revokes it.</p>`,
     async (fields, current) => {
@@ -408,8 +398,8 @@ export const lockActionsByName = {
   "lock-disable"({ id }) {
     changeLock(id === "global" ? "global" : "fleet", "disable");
   },
-  "allowance-add"() {
-    addAllowance();
+  "allowance-add"({ id }) {
+    addAllowance(id);
   },
   "allowance-revoke"({ id }) {
     revokeAllowance(id);

@@ -1,13 +1,32 @@
 package client
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 
 	"github.com/koltyakov/control/internal/identity"
 	"github.com/koltyakov/control/internal/model"
 )
+
+// DecodeTaskSpec reads a task specification from a caller. A worker ignores
+// fields it does not know, so a misspelled timeout or output is refused here,
+// before submission. The capability's args are passed on as they are.
+func DecodeTaskSpec(raw json.RawMessage) (model.TaskSpec, error) {
+	var spec model.TaskSpec
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&spec); err != nil {
+		return model.TaskSpec{}, fmt.Errorf("invalid task: %w", err)
+	}
+	if _, err := decoder.Token(); err != io.EOF {
+		return model.TaskSpec{}, errors.New("invalid task: data follows the JSON value")
+	}
+	return spec, nil
+}
 
 // StartTask submits a tracked task under a client-chosen ID. The ID is
 // assigned and validated before sending, so a lost reply can always be

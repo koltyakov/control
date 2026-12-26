@@ -58,7 +58,8 @@ func (n *Node) workflowRun(ctx context.Context, args json.RawMessage, e Executio
 	// their own rather than being cancelled mid-effect. Always (cleanup) steps
 	// start once their dependencies settle, whatever the outcome, unless the
 	// workflow's own context ended. Every step, target, task ID and grant is
-	// fixed by the validated plan; nothing is retried or resubmitted.
+	// fixed by the validated plan. Only a submission that certainly was not
+	// accepted is repeated; see stepStart.
 	type outcome struct {
 		name string
 		task model.Task
@@ -74,6 +75,10 @@ func (n *Node) workflowRun(ctx context.Context, args json.RawMessage, e Executio
 	outcomes := make(chan outcome, workflow.MaxParallel)
 	active := map[string]WorkflowStep{}
 	running := 0
+	// starting ends when no further success step may start. That includes one
+	// that waits to repeat its submission, which has not started either.
+	starting, halt := context.WithCancelCause(ctx)
+	defer halt(nil)
 	// failure is any step failure or the workflow's own stop; it ends normal
 	// scheduling. primary is the first success-step failure (or stop) and is
 	// reported before cleanup failures so they never mask it.
@@ -82,6 +87,7 @@ func (n *Node) workflowRun(ctx context.Context, args json.RawMessage, e Executio
 	fail := func(step WorkflowStep, err error) {
 		if failure == nil {
 			failure = err
+			halt(errors.New("another step failed"))
 		}
 		if step.Always() {
 			cleanup = append(cleanup, err)
@@ -245,8 +251,12 @@ func (n *Node) workflowRun(ctx context.Context, args json.RawMessage, e Executio
 			for _, input := range step.Inputs {
 				upstream[input.Step] = results[input.Step]
 			}
+			start := &stepStart{step: step.Name, log: e.Log, limit: n.stepSubmitTime, open: starting}
+			if step.Always() {
+				start.open = ctx
+			}
 			go func() {
-				task, err := n.runWorkflowStep(ctx, step, upstream, e.Log)
+				task, err := n.runWorkflowStep(ctx, step, upstream, start)
 				outcomes <- outcome{step.Name, task, err}
 			}()
 		}
@@ -306,7 +316,81 @@ func workflowUnresolvedUpstream(step WorkflowStep, byName map[string]WorkflowSte
 	return ""
 }
 
-func (n *Node) runWorkflowStep(ctx context.Context, step WorkflowStep, upstream map[string]model.Task, log io.Writer) (model.Task, error) {
+// workflowSubmitTime bounds how long a step repeats its submission, counted from
+// the first refusal. Like the client's taskReconnectTime it covers a gateway
+// restart during a managed update. It is far below delegationIdleTimeout, and the
+// workflow's own deadline still applies.
+const workflowSubmitTime = time.Minute
+
+// stepStart makes the requests that start one step: the grants for its inputs,
+// then tasks.start. A gateway outage refuses them within milliseconds, so each is
+// repeated unchanged while that is certain to be safe; see repeatableStart.
+type stepStart struct {
+	step  string
+	log   io.Writer
+	limit time.Duration
+	open  context.Context // Ends when the step may no longer start.
+	lost  time.Time       // When a request was first refused.
+	delay time.Duration
+}
+
+// request sends until the worker answers, the outcome is uncertain or permanent,
+// or the wait ends. An error it returns keeps the last request's outcome. The
+// limit does not cut off a request in flight, whose outcome would be lost.
+func (s *stepStart) request(ctx context.Context, what string, send func() error) error {
+	for {
+		err := send()
+		if err == nil || ctx.Err() != nil || !repeatableStart(err) {
+			return err
+		}
+		now := time.Now()
+		if s.lost.IsZero() {
+			s.lost, s.delay = now, 125*time.Millisecond
+		}
+		s.delay = min(2*s.delay, 5*time.Second)
+		if now.Add(s.delay).Sub(s.lost) > s.limit {
+			return fmt.Errorf("gave up after %v: %w", now.Sub(s.lost).Round(100*time.Millisecond), err)
+		}
+		if s.open.Err() == nil {
+			_, _ = fmt.Fprintf(s.log, "step %s: %s was not accepted; retrying: %v\n", s.step, what, err)
+		}
+		timer := time.NewTimer(s.delay)
+		select {
+		case <-s.open.Done():
+		case <-timer.C:
+		}
+		timer.Stop()
+		if s.open.Err() != nil {
+			return fmt.Errorf("stopped retrying (%w): %w", context.Cause(s.open), err)
+		}
+	}
+}
+
+// notAccepted reports whether err proves that the worker did not act on a
+// request: it was never sent, or refused before acceptance.
+func notAccepted(err error) bool {
+	var rpc *model.RPCError
+	return errors.As(err, &rpc) && (rpc.Outcome == "not_sent" || rpc.Outcome == model.OutcomeNotAccepted)
+}
+
+// repeatableStart reports whether a request that starts a step was certainly not
+// accepted because of an outage that may clear: the connection could not be set
+// up, or the worker could not reach the gateway to admit it. The local cause
+// alone is not enough, since a connection can also break after the request left.
+// Every other refusal is final, and an uncertain outcome is never repeated.
+func repeatableStart(err error) bool {
+	var rpc *model.RPCError
+	if !errors.As(err, &rpc) {
+		return false
+	}
+	if rpc.Outcome == model.OutcomeNotAccepted {
+		return rpc.Code == model.FleetVaultUnavailable
+	}
+	return rpc.Outcome == "not_sent" && errors.Is(rpc.Cause, transport.ErrTransientSetup)
+}
+
+func (n *Node) runWorkflowStep(ctx context.Context, step WorkflowStep, upstream map[string]model.Task, start *stepStart) (model.Task, error) {
+	log := start.log
 	for _, input := range step.Inputs {
 		prior := upstream[input.Step]
 		if input.Artifact >= len(prior.Artifacts) {
@@ -314,7 +398,13 @@ func (n *Node) runWorkflowStep(ctx context.Context, step WorkflowStep, upstream 
 		}
 		a := prior.Artifacts[input.Artifact]
 		var granted model.Artifact
-		if err := n.Call(ctx, a.Node, "artifacts.grant", map[string]any{"id": a.ID, "target": step.Target, "outputIndex": input.Artifact}, &granted); err != nil {
+		// An uncertain grant is not repeated either. It may exist, bound to this
+		// recipient and artifact, until it expires.
+		if err := start.request(ctx, "the grant for its input from step "+input.Step, func() error {
+			return n.Call(ctx, a.Node, "artifacts.grant", map[string]any{"id": a.ID, "target": step.Target, "outputIndex": input.Artifact}, &granted)
+		}); err != nil {
+			err = fmt.Errorf("submit %s (task %s on %s): nothing was submitted: grant for its input from step %s: %w", step.Name, step.Task.ID, step.Target, input.Step, err)
+			_, _ = fmt.Fprintf(log, "%v\n", err)
 			return model.Task{}, err
 		}
 		step.Task.Inputs = append(step.Task.Inputs, model.Input{Artifact: granted, Path: input.Path})
@@ -324,23 +414,25 @@ func (n *Node) runWorkflowStep(ctx context.Context, step WorkflowStep, upstream 
 	}
 	_, _ = fmt.Fprintf(log, "step %s: target=%s task=%s\n", step.Name, step.Target, step.Task.ID)
 	var task model.Task
-	if err := n.Call(ctx, step.Target, "tasks.start", step.Task, &task); err != nil {
+	if err := start.request(ctx, fmt.Sprintf("the submission of task %s to %s", step.Task.ID, step.Target), func() error {
+		return n.Call(ctx, step.Target, "tasks.start", step.Task, &task)
+	}); err != nil {
+		if notAccepted(err) {
+			// A known outcome, so there is no child to cancel or to reconcile,
+			// and cleanup steps may follow.
+			err = fmt.Errorf("submit %s (task %s on %s): nothing was submitted: %w", step.Name, step.Task.ID, step.Target, err)
+			_, _ = fmt.Fprintf(log, "%v\n", err)
+			return model.Task{}, err
+		}
 		if ctx.Err() != nil {
 			// The worker may have accepted the child before cancellation
 			// interrupted its reply. Cancel by the stable ID; an unknown ID
 			// is harmless and nothing is resubmitted.
 			n.cancelWorkflowChild(ctx, step.Target, step.Task.ID)
 		}
-		// Never resubmit: the outcome may be uncertain. The stable ID lets the
-		// orchestrator reconcile it. Only a request that was never sent is a
-		// known outcome, as is an explicit refusal before acceptance; cleanup
-		// steps never start behind an uncertain one.
-		err = fmt.Errorf("submit %s (task %s on %s): %w", step.Name, step.Task.ID, step.Target, err)
-		var rpc *model.RPCError
-		if !errors.As(err, &rpc) || (rpc.Outcome != "not_sent" && rpc.Outcome != model.OutcomeNotAccepted) {
-			err = unresolvedStepError{err}
-		}
-		return model.Task{}, err
+		// Never resubmit here: the worker may have the task. The stable ID lets
+		// the orchestrator reconcile it, and cleanup steps never start behind it.
+		return model.Task{}, unresolvedStepError{fmt.Errorf("submit %s (task %s on %s): %w", step.Name, step.Task.ID, step.Target, err)}
 	}
 	if task.ID == "" {
 		task.ID = step.Task.ID
@@ -375,7 +467,7 @@ func (n *Node) cancelWorkflowChild(ctx context.Context, target, id string) {
 
 // observeWorkflowChild waits for an accepted child to become terminal. Only
 // tasks.get is repeated, and only after a locally detected stream or network
-// failure; tasks.start and grants are never replayed. The workflow's own
+// failure; an accepted child is never submitted again. The workflow's own
 // context and deadlines bound the wait. On error it returns the last
 // successful observation, which keeps the child's identity.
 func (n *Node) observeWorkflowChild(ctx context.Context, step WorkflowStep, last model.Task, log io.Writer) (model.Task, error) {

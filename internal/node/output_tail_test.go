@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"io"
@@ -358,6 +359,74 @@ func TestTaskLogTailWhileRunning(t *testing.T) {
 	}
 	if _, err := n.taskMethod(t.Context(), "other", "tasks.logs", model.JSON(map[string]any{"id": task.ID, "tail": true})); err == nil {
 		t.Fatal("another owner read the tail")
+	}
+}
+
+// Chunks of any allowed size join to the complete log, head and tail alike, and
+// every read of a finished task advances.
+func TestTaskLogReadLimit(t *testing.T) {
+	t.Parallel()
+	n := localNode(t, nil)
+	read := func(id string, offset int64, limit int, tail bool) (tailLogResponse, error) {
+		value, err := n.taskMethod(t.Context(), "owner", "tasks.logs", model.JSON(map[string]any{"id": id, "offset": offset, "limit": limit, "tail": tail}))
+		var response tailLogResponse
+		if err == nil {
+			err = json.Unmarshal(model.JSON(value), &response)
+		}
+		return response, err
+	}
+	const text = "aé€😀b\n"
+	n.mu.Lock()
+	n.tasks["text"] = &model.Task{ID: "text", Owner: "owner", State: "succeeded", Updated: time.Now()}
+	n.mu.Unlock()
+	if err := os.MkdirAll(filepath.Dir(n.logPath("text")), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(n.logPath("text"), []byte(strings.Repeat(text, 40)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	state := logTailState{head: taskLogHead, start: taskLogHead + 100, size: taskLogHead + 100 + int64(40*len(text))}
+	header := make([]byte, logTailHeader)
+	copy(header, logTailMagic)
+	binary.BigEndian.PutUint64(header[len(logTailMagic):], uint64(state.head))
+	binary.BigEndian.PutUint64(header[len(logTailMagic)+8:], uint64(state.start))
+	if err := os.WriteFile(n.logTailPath("text"), append(header, strings.Repeat(text, 40)...), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tail := range []bool{false, true} {
+		for _, limit := range []int{4, 5, 6, 7, 64, len(text) * 40, 1 << 20} {
+			var all strings.Builder
+			offset, end := int64(0), int64(40*len(text))
+			if tail {
+				offset, end = state.start, state.size
+			}
+			for offset < end {
+				chunk, err := read("text", offset, limit, tail)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if chunk.Offset != offset+int64(len(chunk.Text)) || chunk.Offset == offset || len(chunk.Text) > limit || !utf8.ValidString(chunk.Text) || chunk.Tail != tail {
+					t.Fatalf("limit %d, tail %v: read %+v at %d", limit, tail, chunk, offset)
+				}
+				// Only a read that reaches the end of the head looks beyond it.
+				if !tail && (chunk.Omitted != nil) != (chunk.Offset == end) {
+					t.Fatalf("limit %d: %+v at %d", limit, chunk, offset)
+				}
+				all.WriteString(chunk.Text)
+				offset = chunk.Offset
+			}
+			if all.String() != strings.Repeat(text, 40) {
+				t.Fatalf("limit %d, tail %v: chunks do not join", limit, tail)
+			}
+		}
+	}
+	if chunk, err := read("text", 0, 0, false); err != nil || len(chunk.Text) != 40*len(text) {
+		t.Fatalf("default limit: %+v, %v", chunk, err)
+	}
+	for _, limit := range []int{-1, 1, 3} {
+		if _, err := read("text", 0, limit, false); err == nil {
+			t.Errorf("accepted limit %d", limit)
+		}
 	}
 }
 

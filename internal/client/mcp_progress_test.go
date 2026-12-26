@@ -17,6 +17,9 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+// testWorkerID is the machine ID of "worker" in tests with a fake local API.
+var testWorkerID = strings.Repeat("ab", machineIDLength/2)
+
 // progressUnit shortens a worker's waitSeconds in these tests.
 const progressUnit = 10 * time.Millisecond
 
@@ -28,8 +31,9 @@ type fakeWaitWorker struct {
 	observations []model.Task
 	ignoreWait   bool
 
-	mu    sync.Mutex
-	waits []int
+	mu     sync.Mutex
+	waits  []int
+	pinned bool
 	// recorder, if set, holds each reply until the client has received the
 	// progress of every earlier observation. The notifier keeps only the newest
 	// unsent message and discards it when the call ends.
@@ -38,9 +42,24 @@ type fakeWaitWorker struct {
 
 func (f *fakeWaitWorker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var call model.APICall
-	if err := json.NewDecoder(r.Body).Decode(&call); err != nil || call.Method != "tasks.get" {
+	if err := json.NewDecoder(r.Body).Decode(&call); err != nil || call.Method != "tasks.get" && call.Method != "node.describe" {
 		f.t.Error("unexpected request", call.Method, err)
 		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	// A wait of several polls first asks which machine the name means.
+	f.mu.Lock()
+	want := "worker"
+	if f.pinned {
+		want = testWorkerID
+	}
+	f.pinned = f.pinned || call.Method == "node.describe"
+	f.mu.Unlock()
+	if call.Target != want {
+		f.t.Errorf("%s was sent to %q, want %q", call.Method, call.Target, want)
+	}
+	if call.Method == "node.describe" {
+		_ = json.NewEncoder(w).Encode(model.Response{Result: model.JSON(map[string]string{"id": testWorkerID})})
 		return
 	}
 	var q struct {

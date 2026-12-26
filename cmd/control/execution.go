@@ -44,8 +44,8 @@ func taskStartCLI(ctx context.Context, c client.Client, args []string) error {
 	if err != nil {
 		return err
 	}
-	var spec model.TaskSpec
-	if err = json.Unmarshal(b, &spec); err != nil {
+	spec, err := client.DecodeTaskSpec(b)
+	if err != nil {
 		return err
 	}
 	if *check {
@@ -55,6 +55,24 @@ func taskStartCLI(ctx context.Context, c client.Client, args []string) error {
 		return checkTaskCLI(ctx, c, args[0], spec)
 	}
 	return submit(ctx, c, args[0], spec, *wait, *includeSpec)
+}
+
+// startTaskCall sends a generic tasks.start call as task start does: its ID is
+// chosen and printed before sending, so a lost reply can be reconciled.
+func startTaskCall(ctx context.Context, start func(context.Context, string, model.TaskSpec, any) (string, error), target string, params json.RawMessage, stderr io.Writer) (json.RawMessage, error) {
+	spec, err := client.DecodeTaskSpec(params)
+	if err != nil {
+		return nil, err
+	}
+	if spec.ID == "" {
+		spec.ID = identity.NewID()
+	}
+	if model.TaskIDPattern.MatchString(spec.ID) {
+		_, _ = fmt.Fprintln(stderr, "task", spec.ID)
+	}
+	var result json.RawMessage
+	_, err = start(ctx, target, spec, &result)
+	return result, err
 }
 
 // checkTaskCLI prints the advisory preflight report. A failing check exits
@@ -108,12 +126,15 @@ func execOutput(ctx context.Context, c client.Client, target string, spec model.
 		return execFailure{fmt.Errorf("invalid task ID %q: use 1-128 letters, digits, '_' or '-'; nothing was submitted", spec.ID)}
 	}
 	_, _ = fmt.Fprintln(stderr, "task", spec.ID)
+	ctx, err := c.PinSubmission(ctx, target)
+	if err != nil {
+		return execFailure{err}
+	}
 	prepare, stopPrepare := context.WithCancel(ctx)
 	defer stopPrepare()
 	go c.PrepareTaskWait(prepare, target)
 	var task model.Task
-	_, err := c.StartTask(ctx, target, spec, &task)
-	if err != nil {
+	if _, err = c.StartTask(ctx, target, spec, &task); err != nil {
 		return execFailure{err}
 	}
 	var omitted int64
@@ -238,6 +259,7 @@ func logsCLI(ctx context.Context, c client.Client, target string, args []string)
 
 // logReader is what reading task logs needs from a client or a vault.
 type logReader interface {
+	PinTarget(ctx context.Context, target string) (context.Context, error)
 	Call(ctx context.Context, target, method string, params, result any) error
 	FollowLogs(ctx context.Context, target, id string, offset int64, dest io.Writer) error
 }
@@ -245,6 +267,10 @@ type logReader interface {
 // followLogs streams a task's log. When nothing arrives it asks whether the
 // worker has already removed the output, which the stream does not say.
 func followLogs(ctx context.Context, c logReader, target, id string, offset int64, stdout, stderr io.Writer) error {
+	ctx, err := c.PinTarget(ctx, target)
+	if err != nil {
+		return err
+	}
 	out := &countingWriter{w: stdout}
 	if err := c.FollowLogs(ctx, target, id, offset, out); err != nil || out.n != 0 {
 		return err

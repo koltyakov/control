@@ -922,7 +922,14 @@ function renderNotices() {
     : all.length
       ? empty("No matching notifications", older ? "Change the filters, or load older notifications." : "Change the filters.", '<button class="secondary" data-action="events-unfilter">Clear filters</button>')
       : emptyNotices();
-  return `<section class="panel notices"><div class="panel-heading"><h2>Notifications</h2><div class="notice-read">${count || [...noticeSources.values()].some((source) => source.dropped) ? '<button class="secondary compact" data-action="events-read">Mark all read</button>' : ""}${list.length ? `<button class="secondary compact" data-action="notices-clear">${filtered ? "Clear shown" : "Clear all"}</button>` : ""}</div></div><div class="table-tools notice-tools"${all.length || filtered ? "" : " hidden"}><div class="state-filter" role="group" aria-label="Filter by level">${level("", "All")}${level("error", "Errors")}${level("warning", "Warnings")}${level("info", "Info")}</div><select id="events-machine" class="filter" aria-label="Filter by machine">${option("", "All machines", noticeFilter.node)}${[...machines].sort((a, b) => a[1].localeCompare(b[1])).map(([id, name]) => option(id, name, noticeFilter.node)).join("")}</select><select id="events-type" class="filter" aria-label="Filter by type">${option("", "All types", noticeFilter.type)}${types.map((type) => option(type, type, noticeFilter.type)).join("")}</select><span class="result-count">${all.length} loaded${count ? ` · ${count > 99 ? "99+" : count + (more ? "+" : "")} unread` : ""}</span></div><div class="notice-remarks">${noticeRemarks()}</div><div class="notice-body">${body}</div><div class="audit-footer">${older ? `<button class="secondary compact" data-action="events-older"${loadingOlder ? " disabled" : ""}>Load older</button>` : ""}</div><div class="notice-settings"${readable.size || noticeSources.size ? "" : " hidden"}><span id="events-retention-label">Remove read notifications after</span><select id="events-retention" class="filter" aria-label="Remove read notifications after">${retentionChoices.map((days) => option(String(days), plural(days, "day"), String(retentionDays))).join("")}</select></div></section>`;
+  return `<section class="panel notices"><div class="table-tools notice-tools"${all.length || filtered ? "" : " hidden"}><div class="state-filter" role="group" aria-label="Filter by level">${level("", "All")}${level("error", "Errors")}${level("warning", "Warnings")}${level("info", "Info")}</div><select id="events-machine" class="filter" aria-label="Filter by machine">${option("", "All machines", noticeFilter.node)}${[...machines].sort((a, b) => a[1].localeCompare(b[1])).map(([id, name]) => option(id, name, noticeFilter.node)).join("")}</select><select id="events-type" class="filter" aria-label="Filter by type">${option("", "All types", noticeFilter.type)}${types.map((type) => option(type, type, noticeFilter.type)).join("")}</select><span class="result-count">${all.length} loaded${count ? ` · ${count > 99 ? "99+" : count + (more ? "+" : "")} unread` : ""}</span></div><div class="notice-remarks">${noticeRemarks()}</div><div class="notice-body">${body}</div><div class="audit-footer">${older ? `<button class="secondary compact" data-action="events-older"${loadingOlder ? " disabled" : ""}>Load older</button>` : ""}</div><div class="notice-settings"${readable.size || noticeSources.size ? "" : " hidden"}><span id="events-retention-label">Remove read notifications after</span><select id="events-retention" class="filter" aria-label="Remove read notifications after">${retentionChoices.map((days) => option(String(days), plural(days, "day"), String(retentionDays))).join("")}</select></div></section>`;
+}
+/** @returns {string} */
+export function noticePageActions() {
+  const list = notices().filter(matchesNoticeFilter),
+    unread = unreadNotices().count || [...noticeSources.values()].some((source) => source.dropped);
+  return (unread ? '<button class="secondary" data-action="events-read">Mark all read</button>' : "") +
+    (list.length ? `<button class="secondary" data-action="notices-clear">${noticeFilter.level || noticeFilter.node || noticeFilter.type ? "Clear shown" : "Clear all"}</button>` : "");
 }
 // Polling keeps the filters alive, as on Activity. They are rebuilt only for
 // new choices, and not while one of them is open.
@@ -943,7 +950,7 @@ export function renderEventsPage(content) {
       /** @type {HTMLSelectElement} */ ($("#events-retention", content)).value = String(retentionDays);
     }
     $(".notice-settings", content).hidden = $(".notice-settings", template.content).hidden;
-    for (const selector of [".notice-read", ".state-filter", ".result-count", ".notice-remarks", ".notice-body", ".audit-footer"])
+    for (const selector of [".state-filter", ".result-count", ".notice-remarks", ".notice-body", ".audit-footer"])
       $(selector, content).replaceWith($(selector, template.content));
   }
   if (!scrollToNotice) return;

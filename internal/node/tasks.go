@@ -691,10 +691,14 @@ func (n *Node) taskMethod(ctx context.Context, owner, method string, args json.R
 		if query.Offset < 0 {
 			return nil, errors.New("invalid log offset")
 		}
+		limit, err := logChunkLimit(query.Limit)
+		if err != nil {
+			return nil, err
+		}
 		if live != nil {
 			logError = live.logError()
 		}
-		response, err := n.taskLogSnapshot(query.ID, query.Offset, query.Tail, terminal, live)
+		response, err := n.taskLogSnapshot(query.ID, query.Offset, limit, query.Tail, terminal, live)
 		if err == nil && logError != "" {
 			response["logError"] = logError
 		}

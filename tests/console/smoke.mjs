@@ -648,7 +648,7 @@ async function assertClearedNotifications(browser) {
     add(beta, 0, "notice.b", { title: "Broken", level: "error" });
     await settled();
     assert.equal(await unreadCount(page), "2");
-    assert.equal(await page.locator('.notices [data-action="notices-clear"]').textContent(), "Clear all");
+    assert.equal(await page.locator('#page-actions [data-action="notices-clear"]').textContent(), "Clear all");
     await page.getByRole("button", { name: /^Errors/ }).click();
     await page.getByRole("button", { name: "Clear shown", exact: true }).click();
     await page.locator("#toast").filter({ hasText: "2 notifications cleared" }).waitFor();
@@ -1473,7 +1473,7 @@ async function assertAccessLockFixtures(browser) {
     assert.match(await page.locator('tr[data-allowance="allow-key"]').innerText(), /All workers[\s\S]*in 1h 5\dm|All workers[\s\S]*in 2h 0m/);
     assert.equal(await page.locator('[data-id="global"]').count(), 0, "Fleet owners must not get operator controls");
     assert.equal(await page.locator(".lock-scopes").count(), 0, "A single switch needs no scope rows");
-    assert.deepEqual(await page.locator(".panel-heading .lock-actions button").allTextContents(), ["Pause", "Disable"]);
+    assert.deepEqual(await page.locator(".lock-summary .lock-actions button").allTextContents(), ["Pause fleet lock", "Turn off fleet lock"]);
     assert.equal(await page.locator('.lock-status button, [role="status"] button').count(), 0, "Controls stay outside the live status");
     assert.equal(await page.getByText(/Orchestrators that share an access key/).count(), 0);
     assert.equal((await page.locator(".lock-updates").innerText()).replace(/\s+/g, " "),
@@ -1501,7 +1501,7 @@ async function assertAccessLockFixtures(browser) {
     await refreshPage(page);
     summary = await lockSummary(page);
     assert.match(summary, /^Locked New work .* Enforced by the operator minimum, which only the gateway operator can change\. This fleet's own lock is paused until .*\(in 1h 2\dm\)\.$/);
-    await page.locator('[data-action="lock-enable"][data-id="fleet"]').filter({ hasText: "Lock now" }).click();
+    await page.locator('[data-action="lock-enable"][data-id="fleet"]').filter({ hasText: "Lock this fleet" }).click();
     await submitModal(page);
     await page.locator("#dialog").waitFor({ state: "hidden" });
     assert.deepEqual(server.writes.at(-1).body, { revision: 8, enabled: true }, "Lock now must clear the pause without a duration");
@@ -1527,7 +1527,7 @@ async function assertAccessLockFixtures(browser) {
     await page.locator("#lock-enforcement").filter({ hasText: /^Locked$/ }).waitFor();
 
     // Allowances need a server-reported caller and at least one worker.
-    await page.locator('[data-action="allowance-add"]').click();
+    await page.locator('.panel-heading [data-action="allowance-add"]').click();
     const credentialSelect = page.locator("#modal-form select[name=keyId]");
     assert.match(await credentialSelect.locator(`option[value="${lockIds.accountKey}"]`).textContent(), /Fleet account key/);
     assert.equal(await page.locator("#modal-form [name=ownerId]").count(), 0);
@@ -1551,7 +1551,7 @@ async function assertAccessLockFixtures(browser) {
       body: { revision: 10, keyId: lockIds.key, allMachines: false, machineIds: [lockIds.worker], ttlSeconds: 172800 },
     });
     await page.locator('tr[data-allowance="allow-11"]').waitFor();
-    await page.locator('[data-action="allowance-add"]').click();
+    await page.locator('.panel-heading [data-action="allowance-add"]').click();
     await credentialSelect.selectOption(lockIds.accountKey);
     await page.locator("#modal-form select[name=expiry]").selectOption("never");
     await page.locator("#allowance-indefinite").waitFor();
@@ -1561,6 +1561,7 @@ async function assertAccessLockFixtures(browser) {
       "Indefinite allowances must omit ttlSeconds");
 
     await page.locator('tr[data-allowance="allow-12"]').waitFor();
+    assert.equal(await page.locator("tr[data-refused]").count(), 0, "Keys with an allowance are not listed as refused");
     await page.locator('[data-action="allowance-revoke"][data-id="allow-key"]').click();
     await page.getByText("Revoke the allowance for key " + lockKeyName + " on all workers.", { exact: false }).waitFor();
     await submitModal(page);
@@ -1592,7 +1593,7 @@ async function assertAccessLockFixtures(browser) {
 
     // A lost reply may have applied the change; the dialog asks for a reload.
     await refreshPage(page);
-    await page.locator('[data-action="allowance-add"]').click();
+    await page.locator('.panel-heading [data-action="allowance-add"]').click();
     await page.locator("#modal-form select[name=keyId]").selectOption(lockIds.accountKey);
     server.next = "abort";
     attempts = server.attempts.length;
@@ -1718,7 +1719,7 @@ async function assertOperatorLockFixtures(browser) {
     await pageLink(page, "lock");
     await page.locator("#lock-enforcement").filter({ hasText: /^Locked$/ }).waitFor();
     assert.match(await lockSummary(page), /Enforced by the operator minimum and this fleet's lock/);
-    assert.equal(await page.locator(".panel-heading .lock-actions").count(), 0, "Two switches keep their actions in labelled rows");
+    assert.equal(await page.locator(".lock-summary .lock-actions").count(), 0, "Two switches keep their actions in labelled rows");
     for (const width of [1440, 390]) {
       await page.setViewportSize({ width, height: 900 });
       assert.ok(await page.locator("#app").evaluate((element) => element.scrollWidth <= element.clientWidth), `Lock switches overflow at ${width}px`);
@@ -1736,14 +1737,14 @@ async function assertOperatorLockFixtures(browser) {
     assert.match(await lockSummary(page), /^Locked New work /);
     const globalRow = page.locator('[data-lock-scope="global"]');
     await globalRow.getByText("Paused", { exact: true }).waitFor();
-    await globalRow.locator('[data-action="lock-enable"]').filter({ hasText: "Lock now" }).waitFor();
+    await globalRow.locator('[data-action="lock-enable"]').filter({ hasText: "Lock all fleets" }).waitFor();
     await globalRow.locator('[data-action="lock-disable"]').click();
     await submitModal(page);
     await page.locator("#dialog").waitFor({ state: "hidden" });
     assert.deepEqual(server.writes.at(-1).body, { revision: 4, enabled: false });
     await globalRow.getByText("Off", { exact: true }).waitFor();
-    assert.equal(await globalRow.locator('[data-action="lock-enable"]').getAttribute("aria-describedby"), "lock-scope-global");
-    await globalRow.locator('[data-action="lock-enable"]').filter({ hasText: "Enable" }).click();
+    assert.deepEqual(await page.locator('[data-lock-scope="fleet"] button').allTextContents(), ["Pause fleet lock", "Turn off fleet lock"], "Each button must say which lock it changes");
+    await globalRow.locator('[data-action="lock-enable"]').filter({ hasText: "Lock all fleets" }).click();
     await submitModal(page);
     await page.locator("#dialog").waitFor({ state: "hidden" });
     assert.deepEqual(server.writes.at(-1).body, { revision: 5, enabled: true });
@@ -1754,7 +1755,7 @@ async function assertOperatorLockFixtures(browser) {
     await until(async () => /Operator settings could not be read: Operator lock unavailable\. Showing the operator minimum as reported for this fleet\./.test(await lockSummary(page)), "Operator read failure was not shown");
     assert.equal(await page.locator('[data-id="global"]').count(), 0);
     assert.equal(await page.locator(".lock-scopes").count(), 0, "A failed operator read leaves no read-only operator row");
-    await page.locator('.panel-heading [data-action="lock-pause"][data-id="fleet"]').waitFor();
+    await page.locator('.lock-summary [data-action="lock-pause"][data-id="fleet"]').waitFor();
     assert.equal(await page.locator("#stale-banner").isHidden(), true, "An operator read failure must not mark the fleet view stale");
   } finally {
     await unroute();
@@ -1815,7 +1816,6 @@ async function assertPageBoundsAndLastUsed() {
     const box = (element) => { const r = element.getBoundingClientRect(); return [r.x, r.y, r.width, r.height].map(Math.round); };
     const table = document.querySelector(".keys-table");
     return {
-      panelHeading: box(table.closest(".panel").querySelector(".panel-heading")),
       headers: [...table.querySelectorAll("th")].map(box),
       cells: [...table.querySelectorAll("tbody tr")].map((row) => [box(row), ...[...row.cells].map(box)]),
       overflow: [table.parentElement.scrollWidth - table.parentElement.clientWidth, document.documentElement.scrollWidth - innerWidth],
@@ -1867,7 +1867,7 @@ async function assertPageBoundsAndLastUsed() {
     await visit("keys", "Access keys");
     const table = page.locator(".keys-table");
     await table.locator("tbody tr").first().waitFor();
-    assert.deepEqual((await table.locator("th").allInnerTexts()).slice(0, 6), ["Name", "Permissions", "Status", "Created", "Last used", "Key ID"]);
+    assert.deepEqual((await table.locator("th").allInnerTexts()).slice(0, 6), ["Name", "Permissions", "Status", "Last used", "Created", "Key ID"]);
     const firstUse = table.locator("tr").filter({ hasText: "First use fixture" });
     const lastUsed = firstUse.locator('td[data-label="Last used"]');
     assert.equal(await lastUsed.innerText(), "No record");
@@ -1926,7 +1926,7 @@ async function assertAccessLockGateway(page) {
     await page.locator("#dialog").waitFor({ state: "hidden" });
     await page.locator("#lock-enforcement").filter({ hasText: /^Locked$/ }).waitFor();
     assert.equal(await lockSummary(page), "Locked New work on this fleet's workers is refused: no allowance is active. Enforced by this fleet's lock.");
-    await page.locator('[data-action="allowance-add"]').click();
+    await page.locator('.panel-heading [data-action="allowance-add"]').click();
     const select = page.locator("#modal-form select[name=keyId]");
     const options = select.locator('option:not([value=""])');
     assert.deepEqual((await options.evaluateAll((opts) => opts.map((o) => o.value))).sort(), eligibleIds.sort());
@@ -1937,13 +1937,13 @@ async function assertAccessLockGateway(page) {
     await page.locator("#modal-form select[name=expiry]").selectOption("3600");
     await submitModal(page);
     await page.locator("#dialog").waitFor({ state: "hidden" });
-    const row = page.locator(".lock-allowances tbody tr").filter({ hasText: "Lock orchestrator" });
+    const row = page.locator(".lock-allowances tr[data-allowance]").filter({ hasText: "Lock orchestrator" });
     await row.getByText("renamed-worker", { exact: true }).waitFor();
     assert.match(await row.innerText(), /in (59m|1h 0m)/);
     await row.locator('[data-action="allowance-revoke"]').click();
     await submitModal(page);
     await page.locator("#dialog").waitFor({ state: "hidden" });
-    await page.getByText("No allowances", { exact: true }).waitFor();
+    await page.locator(`tr[data-refused="${orchestratorId}"]`).filter({ hasText: "Nothing while locked" }).waitFor();
   } finally {
     if (await page.locator('[data-action="lock-disable"][data-id="fleet"]').count()) {
       await page.locator('[data-action="lock-disable"][data-id="fleet"]').click();
@@ -2118,6 +2118,74 @@ async function assertOverviewFullFleet(page, snapshot) {
   }
 }
 
+// Details always open over the page, which keeps its layout behind them.
+async function assertDetailsDrawer(page, worker) {
+  const drawer = page.locator("dialog.machine-drawer"),
+    table = () => page.locator(".machine-table").evaluate((element) => JSON.stringify(element.getBoundingClientRect()));
+  try {
+    for (const width of [1920, 1440, 1024]) {
+      await page.setViewportSize({ width, height: 1000 });
+      const before = await table();
+      await worker.click();
+      await drawer.waitFor();
+      assert.ok(await drawer.evaluate((element) => element.matches(":modal") && element.getBoundingClientRect().right === innerWidth), "Details must open over the right edge of the page");
+      assert.equal(await table(), before, `Opening details must not resize the table at ${width}px`);
+      await page.mouse.click(10, 100);
+      assert.equal(await page.locator("#dialog").isVisible(), false, "A backdrop click closes the details drawer");
+    }
+  } finally {
+    await page.setViewportSize({ width: 1440, height: 1000 });
+  }
+}
+
+async function assertOverviewSummary(page, snapshot) {
+  const base = { ...snapshot.nodes[0], online: true, disabled: false, status: "summary", activeCount: 0, leased: false, lastSeen: new Date().toISOString() },
+    nodes = [
+      { ...base, id: "summary-busy", name: "summary-busy", activeCount: 3, work: { tasks: 3 } },
+      { ...base, id: "summary-reserved", name: "summary-reserved", leased: true, leaseExpires: new Date(Date.now() + 3600000).toISOString() },
+      { ...base, id: "summary-silent", name: "summary-silent", status: "stale", activeCount: 7 },
+      { ...base, id: "summary-offline", name: "summary-offline", online: false, status: "offline" },
+    ];
+  const statusRoute = (route) => route.fulfill({ json: { ...snapshot, nodes } });
+  await page.route("**/console/api/status", statusRoute);
+  try {
+    await refreshPage(page);
+    const text = async (selector) => (await page.locator(selector).innerText()).replace(/\s+/g, " ").trim();
+    assert.deepEqual(await page.locator("#page-content > *").evaluateAll((elements) => elements.map((element) => element.className)), ["overview-summary", "panel"], "Overview has its summary and the machine table");
+    assert.equal(await text(".availability"), "Availability 3 online 1 offline");
+    assert.equal(await text(".workload"), "Active operations 3 Across 1 machine", "Only machines with a health report count");
+    assert.match(await text(".gateway-card"), /^Gateway .*CPU .*Memory .*State disk /);
+    const [fleet, gateway] = await page.locator(".overview-summary > section").evaluateAll((elements) => elements.map((element) => {
+      const { top, right, left, bottom } = element.getBoundingClientRect();
+      return { top, right, left, bottom };
+    }));
+    assert.ok(fleet.right < gateway.left && fleet.top === gateway.top && fleet.bottom === gateway.bottom, "Fleet and gateway are two equal cards side by side");
+
+    // The card and its filter count the same machines.
+    await page.locator('.workload[data-filter="work"]').click();
+    await page.locator('[data-action="filter-state"][data-filter="work"][aria-pressed="true"]').waitFor();
+    const names = page.locator(".machine-table .machine-name");
+    assert.deepEqual(await names.allTextContents(), ["summary-busy"]);
+    await page.locator('[data-action="filter-state"][data-filter="reserved"]').click();
+    assert.deepEqual(await names.allTextContents(), ["summary-reserved"]);
+    nodes[1].leased = false;
+    await page.locator('[data-action="filter-state"][data-filter="all"]').click();
+    await refreshPage(page);
+    assert.equal(await page.locator('.state-filter [data-filter="reserved"]').count(), 0, "Reserved appears only while a machine is reserved");
+    for (const width of [390, 320]) {
+      await page.setViewportSize({ width, height: 844 });
+      await page.locator('.brand[href="#overview"]').click();
+      await page.locator(".gateway-card").waitFor();
+      assert.ok(await page.evaluate(() => document.querySelector(".content-scroll").scrollWidth <= document.querySelector(".content-scroll").clientWidth), `Overview overflows at ${width}px`);
+    }
+  } finally {
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    await page.unroute("**/console/api/status", statusRoute);
+    await page.locator('.brand[href="#overview"]').click();
+    await refreshPage(page);
+  }
+}
+
 async function assertCustomMachineOrder(page, snapshot) {
   const machineOrder = async () => (await import("/console/static/state.js")).state.machineOrder;
   await page.evaluate(async () => {
@@ -2221,8 +2289,8 @@ async function assertCustomMachineOrder(page, snapshot) {
     assert.equal(await page.locator(".machine-drop-placeholder").count(), 0, "Resizing must cancel cached row geometry and clear the slot");
     assert.deepEqual(await page.evaluate(machineOrder), savedBeforeOutside);
     await page.setViewportSize({ width: 1440, height: 1000 });
-    await page.locator('.context-choice[data-id="order-system"]').click();
-    assert.equal(await page.locator(".machine-table tbody tr").first().getAttribute("data-id"), "order-system", "Chip changes must not move Hybrid hosts");
+    await selectContext(page, page.locator('.machine-table tr[data-id="order-user"]'), "System");
+    assert.equal(await page.locator(".machine-table tbody tr").first().getAttribute("data-id"), "order-system", "Choosing a context must not move Hybrid hosts");
     await page.locator('.brand[href="#overview"]').click();
     await page.locator(".gateway-card").waitFor();
     assert.deepEqual(await names.allTextContents(), ["beta-pair", "alpha"], "Overview must use the same order without showing offline or disabled hosts");
@@ -2415,31 +2483,23 @@ async function assertCustomMachineOrder(page, snapshot) {
   }
 }
 
-async function assertContextChips(page) {
-  assert.equal(await page.locator(".context-presence").count(), 0, "Context chips must not contain status dots");
-  const chips = await page.locator(".machine-table .context-tag").evaluateAll(
-    (elements) => elements.map((element) => {
-      const computed = getComputedStyle(element);
-      const properties = [
-        "backgroundColor", "color", "borderTopColor", "borderTopWidth",
-        "borderTopStyle", "borderRadius", "height", "paddingLeft",
-        "paddingRight", "fontSize", "fontWeight", "lineHeight", "whiteSpace",
-      ];
-      return {
-        label: element.textContent,
-        style: Object.fromEntries(properties.map((key) => [key, computed[key]])),
-      };
-    }),
-  );
-  const system = chips.find((chip) => chip.label === "System");
-  const user = chips.find((chip) => chip.label === "User");
-  assert.ok(system && user, "Both execution contexts should have chips");
-  assert.deepEqual(system.style, user.style, "System and User chips should share the same outlined treatment");
-  assert.equal(system.style.backgroundColor, "rgba(0, 0, 0, 0)");
-  assert.equal(system.style.borderTopWidth, "1px");
-  assert.equal(system.style.borderTopStyle, "solid");
-  assert.equal(system.style.height, "19px");
-  assert.equal(system.style.whiteSpace, "nowrap");
+// Rows show how Control is installed with small icons. They are not controls:
+// a context is chosen in the details, next to the actions it affects.
+async function assertInstallIcons(row, expected) {
+  const icons = await row.locator(".install-icon").evaluateAll((elements) => elements.map((element) => ({
+    label: element.getAttribute("aria-label"), title: element.title, control: !!element.closest("button, a, [tabindex='0']:not(.machine-table)"),
+    size: Math.round(element.querySelector("svg").getBoundingClientRect().width), text: element.textContent,
+    dimmed: getComputedStyle(element).opacity !== "1", struck: getComputedStyle(element, "::after").content !== "none",
+  })));
+  const offline = (label) => label.endsWith(" · Offline"), mixed = !expected.every(offline);
+  assert.deepEqual(icons, expected.map((label) => ({ label, title: label, control: false, size: 14, text: "", dimmed: mixed && offline(label), struck: false })));
+  assert.equal(await row.locator(".context-choice").count(), 0, "Rows must not switch contexts");
+}
+async function selectContext(page, row, label) {
+  await row.locator(".machine-name").click();
+  await page.locator("#dialog").getByRole("button", { name: label, exact: true }).click();
+  assert.equal(await page.locator("#dialog .context-choice:focus > span").textContent(), label, "Choosing a context must keep keyboard focus");
+  await page.getByRole("button", { name: "Close dialog", exact: true }).click();
 }
 
 async function assertBrandAssets(page) {
@@ -3001,7 +3061,7 @@ async function assertProxyChips(page, snapshot) {
     await row(user.id).locator(".machine-name").click();
     assert.deepEqual(await page.locator(".proxy-tags .proxy-tag").allTextContents(), ["Via proxy"], "A drawer must describe only its explicitly selected context");
     await close();
-    await row(user.id).getByRole("button", { name: "System", exact: true }).click();
+    await selectContext(page, row(user.id), "System");
     await row(system.id).waitFor();
     assert.deepEqual(await chips(system.id).allTextContents(), ["Proxy", "Via proxy"]);
     await row(system.id).locator(".machine-name").click();
@@ -3119,11 +3179,12 @@ async function assertHybridRename(page, snapshot) {
     await refreshPage(page);
     for (const context of ["System", "User"]) {
       const row = page.locator(".machine-table tbody tr").filter({ has: page.getByRole("button", { name: user.name, exact: true }) });
-      await row.getByRole("button", { name: context, exact: true }).click();
+      await selectContext(page, row, context);
       await row.getByRole("button", { name: "Actions for " + user.name, exact: true }).click();
+      assert.match(await page.locator("#machine-menu .menu-target").textContent(), new RegExp(context + " context$"), "The menu must name the context it acts on");
       await page.locator("#machine-menu").getByRole("menuitem", { name: "Rename", exact: true }).click();
       const input = page.getByLabel("New name");
-      assert.equal(await input.inputValue(), user.name, "Host rename must start with User's base alias regardless of selected chip");
+      assert.equal(await input.inputValue(), user.name, "Host rename must start with User's base alias regardless of the selected context");
       assert.equal(await input.getAttribute("maxlength"), "56");
       await page.locator("#modal-form").getByText(/renames both Hybrid contexts together/).waitFor();
       const name = context === "System" ? "vm.renamed" : "vm.again";
@@ -3139,7 +3200,7 @@ async function assertHybridRename(page, snapshot) {
       }
       await page.locator("#modal-form").waitFor({ state: "detached" });
       await page.getByRole("button", { name, exact: true }).waitFor();
-      assert.equal(writes.at(-1).id, user.id, "Either chip must rename the host through User");
+      assert.equal(writes.at(-1).id, user.id, "Either context must rename the host through User");
       assert.equal(system.name, name + "-system");
     }
     assert.equal(writes.length, 3, "Each submission must send one atomic rename, not two sequential mutations");
@@ -3352,7 +3413,6 @@ async function assertHybridGrouping(page, snapshot) {
   assert.equal(await page.getByRole("button", { name: "paired-host-system", exact: true }).count(), 0);
   const row = page.locator(".machine-table tbody tr").filter({ has: page.getByRole("button", { name: "paired-host", exact: true }) });
   assert.equal(await row.getAttribute("data-id"), user.id, "User remains the default even when System is the only online context");
-  assert.equal(await row.getByRole("button", { name: "User", exact: true }).getAttribute("aria-pressed"), "true");
   assert.equal(await row.locator(".status-column .badge").textContent(), "Idle", "Host status must include the online System context while User is selected");
   await assertResourceIcons(page);
   const assertSystemMetrics = async () => {
@@ -3368,7 +3428,8 @@ async function assertHybridGrouping(page, snapshot) {
     assert.equal(await row.locator(".gpu-compute").textContent(), "Compute 67%");
     assert.equal(await row.locator(".gpu-usage small").first().textContent(), "2.0 GiB of 8.0 GiB");
     assert.equal(await row.locator(".gpu-column img").count(), 0, "GPU names must be escaped");
-    assert.deepEqual(await row.locator(".counter").allTextContents(), ["Direct peers 4", "Relayed peers 3", "Tunnels 5"]);
+    assert.deepEqual(await row.locator(".counter").allTextContents(), ["Direct peers 3", "Relayed peers 3", "Tunnels 5"]);
+    assert.equal(await row.locator(".connection-column small").textContent(), "1 unknown route", "An unknown route must not count as direct");
   };
   await assertSystemMetrics();
   delete gpu.usagePercent;
@@ -3401,24 +3462,12 @@ async function assertHybridGrouping(page, snapshot) {
     assert.deepEqual(sorted.ascending, [ordinary.id, user.id], "Sorting must use the displayed System telemetry");
     assert.deepEqual(sorted.descending, [user.id, ordinary.id]);
   }
-  const assertOfflineChip = async (label, offline) => {
-    await page.waitForFunction(({ id, offline }) => {
-      const chip = document.querySelector(`.machine-table .context-choice[data-id="${id}"]`);
-      if (chip?.getAttribute("aria-description") !== (offline ? "Offline" : "Online")) return false;
-      const label = chip.querySelector("span"),
-        strike = getComputedStyle(label, "::after");
-      if (getComputedStyle(chip).textDecorationLine !== "none") return false;
-      if (!offline) return strike.content === "none";
-      return strike.content === '\"\"' && strike.pointerEvents === "none" &&
-        Math.abs(parseFloat(strike.top) - label.getBoundingClientRect().height / 2) < 0.1 &&
-        strike.transform === "matrix(1, 0, 0, 1, 0, -0.5)";
-    }, { id: label === "User" ? user.id : system.id, offline });
-  };
-  await assertOfflineChip("User", true);
-  await assertOfflineChip("System", false);
-  await assertContextChips(page);
-  await row.getByRole("button", { name: "System", exact: true }).click();
-  await assertContextChips(page);
+  const userType = "User session, runs while signed in", systemType = "System service, starts at boot",
+    assertOnline = (userOnline, systemOnline) => assertInstallIcons(row, [userType + (userOnline ? "" : " · Offline"), systemType + (systemOnline ? "" : " · Offline")]);
+  await assertOnline(false, true);
+  await assertInstallIcons(page.locator(`.machine-table tr[data-id="${ordinary.id}"]`), [systemType]);
+  await selectContext(page, row, "System");
+  await assertOnline(false, true);
   assert.equal(await row.getAttribute("data-id"), system.id);
   assert.equal(await row.locator(".status-column .badge").textContent(), "Idle");
   await assertSystemMetrics();
@@ -3428,7 +3477,7 @@ async function assertHybridGrouping(page, snapshot) {
   await page.getByRole("dialog", { name: system.name, exact: true }).waitFor();
   await page.getByRole("heading", { name: "Resources", exact: true }).waitFor();
   assert.equal(await page.getByRole("heading", { name: "GPU/NPU resources", exact: true }).count(), 0, "GPU readings belong in the shared Resources section");
-  const resourceGrid = page.locator("dialog .metadata").first();
+  const resourceGrid = page.locator("#dialog .metadata").first();
   assert.deepEqual(await resourceGrid.locator("dt").allTextContents(), ["CPU utilization", "GPU memory usage", "NPU memory usage", "Memory usage", "Disk usage", "Processor", "Sampled"]);
   const assertGPUAlignment = async () => {
     const cpu = await resourceGrid.locator('meter[aria-label="CPU utilization"]').boundingBox(),
@@ -3445,12 +3494,12 @@ async function assertHybridGrouping(page, snapshot) {
   await page.setViewportSize({ width: 390, height: 844 });
   await assertGPUAlignment();
   await page.setViewportSize({ width: 1440, height: 1000 });
-  assert.equal(await page.locator("dialog .gpu-usage meter").getAttribute("value"), "25");
-  assert.equal(await page.locator("dialog .gpu-usage small").first().textContent(), "2.0 GiB of 8.0 GiB");
-  assert.deepEqual(await page.locator("dialog .gpu-usage").evaluateAll((elements) => elements.map((element) => element.title)), [gpu.name, "Intel AI Boost"], "Drawer tooltips must also exclude integrated and virtual adapters");
-  assert.ok(!(await page.locator("dialog").textContent()).includes(gpu.name), "Drawer GPU names must appear only in hover tooltips");
+  assert.equal(await page.locator("#dialog .gpu-usage meter").getAttribute("value"), "25");
+  assert.equal(await page.locator("#dialog .gpu-usage small").first().textContent(), "2.0 GiB of 8.0 GiB");
+  assert.deepEqual(await page.locator("#dialog .gpu-usage").evaluateAll((elements) => elements.map((element) => element.title)), [gpu.name, "Intel AI Boost"], "Drawer tooltips must also exclude integrated and virtual adapters");
+  assert.ok(!(await page.locator("#dialog").textContent()).includes(gpu.name), "Drawer GPU names must appear only in hover tooltips");
   await page.getByRole("button", { name: "Close dialog", exact: true }).click();
-  await row.getByRole("button", { name: "User", exact: true }).click();
+  await selectContext(page, row, "User");
   assert.equal(await row.getAttribute("data-id"), user.id);
   assert.equal(await page.locator('.stat[data-filter="online"] .stat-value').textContent(), "2", "Online counts hosts, not execution profiles");
   const refresh = () => refreshPage(page);
@@ -3485,9 +3534,9 @@ async function assertHybridGrouping(page, snapshot) {
       assert.equal(await row.locator(".status-column small").textContent(), "Restarting");
       assert.equal(await row.getAttribute("data-id"), user.id, "Update status must not change the selected action target");
       assert.equal(await page.locator('.stat[data-filter="online"] .stat-value').textContent(), "2", "Restart grace must not alter host online counts");
-      const chip = row.locator(`.context-choice[data-id="${updating.id}"]`);
-      assert.equal(await chip.getAttribute("aria-description"), "Updating · Restarting");
-      assert.equal(await chip.evaluate((el) => el.classList.contains("offline")), false);
+      const types = [userType, systemType];
+      types[updating === user ? 0 : 1] += " · Updating · Restarting";
+      await assertInstallIcons(row, types);
     }
     updating.updateState = "startup-refresh-required";
     await refresh();
@@ -3518,10 +3567,10 @@ async function assertHybridGrouping(page, snapshot) {
   await page.locator('[data-action="filter-state"][data-filter="all"]').click();
   await row.getByRole("button", { name: "paired-host", exact: true }).click();
   await page.getByRole("dialog", { name: user.name, exact: true }).waitFor();
-  assert.equal(await page.locator("dialog .badge").first().textContent(), "Offline", "The drawer must retain the selected context's own status");
-  assert.equal(await page.locator("dialog .gpu-usage meter").count(), 0, "Offline drawer must hide GPU usage");
-  assert.equal(await page.locator("dialog .gpu-usage").getAttribute("title"), gpu.name, "Offline drawers must retain GPU model tooltips");
-  assert.equal(await page.locator("dialog .gpu-usage small").textContent(), "8.0 GiB total");
+  assert.equal(await page.locator("#dialog .badge").first().textContent(), "Offline", "The drawer must retain the selected context's own status");
+  assert.equal(await page.locator("#dialog .gpu-usage meter").count(), 0, "Offline drawer must hide GPU usage");
+  assert.equal(await page.locator("#dialog .gpu-usage").getAttribute("title"), gpu.name, "Offline drawers must retain GPU model tooltips");
+  assert.equal(await page.locator("#dialog .gpu-usage small").textContent(), "8.0 GiB total");
   await page.getByRole("button", { name: "Close dialog", exact: true }).click();
   system.online = false;
   system.lastSeen = "2026-01-02T00:00:00Z";
@@ -3536,21 +3585,19 @@ async function assertHybridGrouping(page, snapshot) {
     return "Seen " + age(lastSeen).split(" ")[0] + " ago";
   }, system.lastSeen);
   assert.equal(await row.locator(".status-column small").textContent(), seen, "Offline host age uses the most recently seen context");
-  await assertOfflineChip("User", true);
-  await assertOfflineChip("System", true);
+  await assertOnline(false, false);
   await page.locator('[data-action="filter-state"][data-filter="offline"]').click();
   assert.equal(await row.count(), 1);
   await page.locator('[data-action="filter-state"][data-filter="all"]').click();
   user.online = true;
-  await row.getByRole("button", { name: "System", exact: true }).click();
+  await selectContext(page, row, "System");
   await refresh();
   assert.equal(await row.getAttribute("data-id"), system.id, "An offline System selection must not switch to User automatically");
   assert.equal(await row.locator(".status-column .badge").textContent(), "Idle");
   assert.equal(await row.locator("meter").count(), 0, "An explicit offline System selection must not borrow User metrics");
-  await assertOfflineChip("User", false);
-  await assertOfflineChip("System", true);
+  await assertOnline(true, false);
   system.online = true;
-  await row.getByRole("button", { name: "User", exact: true }).click();
+  await selectContext(page, row, "User");
   await refresh();
   assert.equal(await row.locator(".status-column .badge").textContent(), "Busy", "An idle User context must not hide System work");
   assert.equal(await row.locator(".cpu-column meter").getAttribute("value"), "23", "An online User must show its own metrics");
@@ -3567,8 +3614,7 @@ async function assertHybridGrouping(page, snapshot) {
   assert.equal(await row.getAttribute("data-id"), user.id);
   assert.equal(await row.locator(".cpu-column meter").getAttribute("value"), "23", "User reconnection must restore its telemetry automatically");
   assert.equal(await row.locator(".gpu-column meter").getAttribute("value"), "0");
-  await assertOfflineChip("User", false);
-  await assertOfflineChip("System", false);
+  await assertOnline(true, true);
   await page.locator('.brand[href="#overview"]').click();
   await page.setViewportSize({ width: 390, height: 844 });
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
@@ -3619,7 +3665,7 @@ async function assertHybridLastWork(page, snapshot) {
   try {
     await refreshPage(page);
     await assertStatus("Idle", ["Active 2h ago"], "A newer connection must not hide the other context's last work");
-    await row.getByRole("button", { name: "System", exact: true }).click();
+    await selectContext(page, row, "System");
     await assertStatus("Idle", ["Active 2h ago"], "Chip selection must not change host-wide last work");
     await row.getByRole("button", { name: user.name, exact: true }).click();
     const drawer = page.getByRole("dialog", { name: system.name, exact: true });
@@ -3680,7 +3726,7 @@ async function assertAcceleratorPresence(page, snapshot) {
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   await page.setViewportSize({ width: 1440, height: 1000 });
   await row.getByRole("button", { name: "surface", exact: true }).click();
-  await assertPresence(page.locator("dialog .gpu-usage"));
+  await assertPresence(page.locator("#dialog .gpu-usage"));
   await page.getByRole("button", { name: "Close dialog", exact: true }).click();
   npu.usagePercent = 54;
   await refreshPage(page);
@@ -3691,7 +3737,7 @@ async function assertAcceleratorPresence(page, snapshot) {
   await assertPresence(device);
   assert.equal(await device.locator(".gpu-compute").count(), 0, "Offline inventory must not expose cached compute activity");
   await row.getByRole("button", { name: "surface", exact: true }).click();
-  await assertPresence(page.locator("dialog .gpu-usage"));
+  await assertPresence(page.locator("#dialog .gpu-usage"));
   assert.equal(await page.locator("dialog .gpu-compute").count(), 0);
   await page.getByRole("button", { name: "Close dialog", exact: true }).click();
   surface.online = true;
@@ -3813,10 +3859,7 @@ try {
       name: "Actions for browser-worker",
       exact: true,
     });
-  await worker.click();
-  await page.locator("dialog.machine-drawer").waitFor();
-  await page.mouse.click(10, 100);
-  assert.equal(await page.locator("#dialog").isVisible(), false, "A backdrop click closes the details drawer");
+  await assertDetailsDrawer(page, worker);
   await page.locator(".heading-actions [data-action=add]").click();
   const draft = page.locator("#modal-form input[name=name]");
   await draft.fill("draft-machine");
@@ -4019,9 +4062,8 @@ try {
 
   await pageLink(page, "invitations");
   await page.getByText("No invitations yet", { exact: true }).waitFor();
-  assert.ok(await page.locator(".heading-actions [data-action=add]").isHidden(),
-    "Invitations must offer Add machine in its panel heading, not the page heading");
-  await page.locator(".panel-heading [data-action=add]").click();
+  assert.equal(await page.locator("[data-action=add]:visible").count(), 1, "Invitations must offer Add machine once");
+  await page.locator(".heading-actions [data-action=add]").click();
   await page.locator("#modal-form button[type=submit]").click();
   await page
     .locator("#modal-form .form-error")
@@ -4030,7 +4072,7 @@ try {
   await page.locator("#modal-form [data-action=close]").click();
 
   // Direct is the only available connection, so there is no choice to present.
-  await page.locator(".panel-heading [data-action=add]").click();
+  await page.locator(".heading-actions [data-action=add]").click();
   assert.equal(await page.locator('#modal-form select[name="connection"]').count(), 0);
   assert.equal(await page.locator("#proxy-worker-field").count(), 0);
   await page.locator("#modal-form [data-action=close]").click();
@@ -4073,7 +4115,7 @@ try {
     { id: "plain-system", name: "unrelated-system", redeemedId: "", startup: "" },
     { id: "complete-user", name: "complete", redeemedId: "complete-user-node", startup: "hybrid" },
   ], "Grouping must use pair metadata, prefer User regardless of ordering, and wait for both redemptions");
-  await page.locator(".panel-heading [data-action=add]").click();
+  await page.locator(".heading-actions [data-action=add]").click();
   await page
     .locator("#modal-form input[name=name]")
     .fill("pending-browser-worker");
@@ -4094,7 +4136,7 @@ try {
   );
   await page.getByRole("button", { name: "Done", exact: true }).click();
   await page.getByText("pending-browser-worker", { exact: true }).waitFor();
-  await page.locator(".panel-heading [data-action=add]").click();
+  await page.locator(".heading-actions [data-action=add]").click();
   await page
     .locator("#modal-form input[name=name]")
     .fill("pending-browser-worker");
@@ -4221,6 +4263,7 @@ try {
   const snapshot = await api("/v1/status", "GET", undefined, account.token);
   await assertAuxiliaryRefreshTimestamp(page, snapshot);
   await assertOverviewFullFleet(page, snapshot);
+  await assertOverviewSummary(page, snapshot);
   await assertCustomMachineOrder(page, snapshot);
   await assertMachineRefreshLayout(page, snapshot);
   await assertMachineVersionLayout(page, snapshot);
@@ -4271,7 +4314,10 @@ try {
   await page.locator('.panel-heading [data-action="filter-machines"][data-filter="all"]').click();
   await page.locator("#machine-search").waitFor();
   assert.equal(await page.locator(".machine-table tbody tr").count(), 6, "All machines must include offline and disabled machines");
-  await assertContextChips(page);
+  const visualRow = (name) => page.locator(".machine-table tbody tr").filter({ hasText: name });
+  await assertInstallIcons(visualRow("build-linux-01"), ["System service, starts at boot"]);
+  await assertInstallIcons(visualRow("design-mac"), ["User session, runs while signed in"]);
+  await assertInstallIcons(visualRow("workstation"), []);
   await page.locator('[data-action="sort"][data-sort="cpu"]').click();
   assert.equal(
     await page.locator(".machine-name").first().textContent(),
@@ -4331,7 +4377,6 @@ try {
   await page.locator("#account-button").click();
   await page.locator('#account-menu [data-theme-choice="light"]').click();
   assert.equal(await page.locator("html").getAttribute("data-theme"), "light");
-  await assertContextChips(page);
   await assertResourceIcons(page, true);
   await assertResourceIcons(page);
   await page.keyboard.press("Escape");
@@ -4468,7 +4513,9 @@ try {
   await pageLink(page, "users");
   await page.getByText("browser-owner", { exact: true }).waitFor();
   await pageLink(page, "updates");
-  await page.getByText("Selected version", { exact: true }).waitFor();
+  await page.locator("#deployment-details summary").click();
+  await refreshPage(page);
+  assert.equal(await page.locator("#deployment-details").evaluate((element) => element.open), true, "Polling must not close open deployment details");
   // Global update status includes workers outside the operator's snapshot.
   // Identical progress can mean either a live reservation or a parked peer.
   const admissions = await page.evaluate(async () => {
@@ -4479,7 +4526,7 @@ try {
       nodeProgress: { connected: "waiting-proxy", parked: "waiting-proxy", restarting: "restarting", resumed: "applied" },
       nodeAdmission: { connected: "paused", parked: "unknown", restarting: "paused", resumed: "open" },
     });
-    return [...host.querySelectorAll("tbody tr")].map((row) => row.cells[3].textContent);
+    return [...host.querySelectorAll("tbody tr[data-node]")].map((row) => row.cells[3].textContent);
   });
   assert.deepEqual(admissions, ["Paused", "Unknown", "Paused", "Open"]);
   const updates = await page.evaluate(async () => {
@@ -4504,7 +4551,7 @@ try {
     return { blocked, recovery, cleared, error: host.querySelector(".update-alert")?.textContent, unsafe: !!host.querySelector("img") };
   });
   assert.match(updates.blocked, /New releases are blocked.*vm\.fedora-system.*stays offline/);
-  assert.match(updates.recovery, /Recovery pending for v1/);
+  assert.match(updates.recovery, /^Recovery pending 1vm.*Recovery pending for v1/);
   assert.ok(updates.cleared);
   assert.match(updates.error, /Invalid <img> signature/);
   assert.equal(updates.unsafe, false);

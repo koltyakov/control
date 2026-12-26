@@ -94,16 +94,16 @@ export const icons = {
   trash: '<path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/>',
   undo: '<path d="m9 4-6 6 6 6M3 10h12a6 6 0 0 1 0 12h-2"/>',
   close: '<path d="m6 6 12 12M6 18 18 6"/>',
+  gear: '<path d="M10.6 4.5L10.8 1.6L13.2 1.6L13.4 4.5L16.3 5.7L18.6 3.8L20.2 5.4L18.3 7.7L19.5 10.6L22.4 10.8L22.4 13.2L19.5 13.4L18.3 16.3L20.2 18.6L18.6 20.2L16.3 18.3L13.4 19.5L13.2 22.4L10.8 22.4L10.6 19.5L7.7 18.3L5.4 20.2L3.8 18.6L5.7 16.3L4.5 13.4L1.6 13.2L1.6 10.8L4.5 10.6L5.7 7.7L3.8 5.4L5.4 3.8L7.7 5.7Z"/><circle cx="12" cy="12" r="3"/>',
+  user: '<circle cx="12" cy="8" r="4"/><path d="M4 21v-1a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v1"/>',
+  minus: '<path d="M5 12h14"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
   arrow: '<path d="M4 12h16m-6-6 6 6-6 6"/>',
   copy: '<rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/>',
   more: '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
   search: '<circle cx="10" cy="10" r="6"/><path d="m15 15 6 6"/>',
   chevron: '<path d="m7 10 5 5 5-5"/>',
   check: '<path d="m5 12 5 5 9-10"/>',
-  direct: '<path d="M4 8h15m-3-3 3 3-3 3M20 16H5m3-3-3 3 3 3"/>',
-  relay:
-    '<circle cx="12" cy="12" r="3"/><path d="M3 12h6m6 0h6M12 3v6m0 6v6"/>',
-  tunnel: '<path d="M4 20V11a8 8 0 0 1 16 0v9M9 20v-5a3 3 0 0 1 6 0v5"/>',
   activity: '<path d="M3 12h4l3-8 4 16 3-8h4"/>',
   events: '<path d="M13 3 5 14h6l-1 7 8-11h-6z"/>',
   bell: '<path d="M6 9a6 6 0 0 1 12 0c0 6 2 7 2 8H4c0-1 2-2 2-8m4 12h4"/>',
@@ -169,6 +169,27 @@ export function date(value) {
     ? "Unknown"
     : new Date(value).toLocaleString();
 }
+/** @param {string} value @returns {string} */
+function shortDate(value) {
+  return new Date(value).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+}
+// How long ago or how soon, then the time itself. The title has the full date.
+/** @param {string | null | undefined} value @param {string} [relative] @returns {string} */
+export function when(value, relative) {
+  if (!known(value)) return "Unknown";
+  // Whole minutes, so an unchanged page is not redrawn on every refresh.
+  const elapsed = age(value);
+  return `<span class="when" title="${esc(date(value))}">${esc(relative || (elapsed.endsWith("s") ? "Just now" : elapsed + " ago"))}<small class="muted">${esc(shortDate(value))}</small></span>`;
+}
+/** @param {string} value @returns {string} Empty once the time has passed. */
+export function timeLeft(value) {
+  const seconds = (Date.parse(value) - Date.now()) / 1000;
+  if (!Number.isFinite(seconds) || seconds <= 0) return "";
+  if (seconds < 60) return "in under a minute";
+  if (seconds < 3600) return "in " + Math.floor(seconds / 60) + "m";
+  if (seconds < 86400) return "in " + Math.floor(seconds / 3600) + "h " + Math.floor((seconds % 3600) / 60) + "m";
+  return "in " + Math.floor(seconds / 86400) + "d " + Math.floor((seconds % 86400) / 3600) + "h";
+}
 /** @param {string | undefined} os @returns {string} */
 export function osName(os) {
   return (
@@ -196,36 +217,37 @@ export function clock(value) {
 export function plural(count, noun) {
   return count + " " + noun + (count === 1 ? "" : "s");
 }
+// Blue is normal work, amber asks for a look and red is a failure. Each state
+// also has its own shape, so color is never the only difference.
+/** @type {Record<string, [string, string?]>} */
+const badgeStyles = {
+  Busy: ["work"],
+  Reserved: ["held", "lock"],
+  Updating: ["held", "refresh"],
+  Pending: ["held", "clock"],
+  Enabling: ["wait", "clock"],
+  Disabling: ["wait", "clock"],
+  Offline: ["away"],
+  Disabled: ["muted", "minus"],
+  Revoked: ["muted", "minus"],
+  Expired: ["muted", "minus"],
+  Failed: ["bad", "warning"],
+};
 /** @param {string} label @returns {string} */
 export function badge(label) {
-  const kind = [
-    "Idle",
-    "Online",
-    "Redeemed",
-    "Active",
-    "Enabled",
-    "Complete",
-  ].includes(label)
-    ? "good"
-    : [
-          "Busy",
-          "Reserved",
-          "Updating",
-          "Pending",
-          "Disabling",
-          "Enabling",
-        ].includes(label)
-      ? "warn"
-      : ["Offline", "Revoked", "Disabled", "Failed"].includes(label)
-        ? "bad"
-        : "";
-  return `<span class="badge ${kind}"><span class="status-dot"></span>${esc(label)}</span>`;
+  const [tone, iconName] = badgeStyles[label] || [""];
+  return toneBadge(label, tone, iconName);
 }
-/** @param {number | null | undefined} value @param {string} label @returns {string} */
-export function meter(value, label) {
+/** @param {string} label @param {string} [tone] @param {string} [iconName] @returns {string} */
+export function toneBadge(label, tone = "", iconName = "") {
+  return `<span class="badge ${esc(tone)}">${iconName ? icon(iconName) : '<span class="status-dot"></span>'}${esc(label)}</span>`;
+}
+// Only a disk can run out for good, so only its meter warns.
+/** @param {number | null | undefined} value @param {string} label @param {boolean} [limited] @returns {string} */
+export function meter(value, label, limited = false) {
   if (value == null || !Number.isFinite(value))
     return '<span class="unknown">—<span class="sr-only">Unknown</span></span>';
-  return `<div class="resource"><meter min="0" max="100" low="85" high="95" optimum="0" value="${Math.min(100, Math.max(0, value))}" aria-label="${esc(label)}"></meter><span>${Math.round(value)}%</span></div>`;
+  return `<div class="resource${limited && value >= 95 ? " full" : ""}"><meter min="0" max="100"${limited ? ' low="85" high="95" optimum="0"' : ""} value="${Math.min(100, Math.max(0, value))}" aria-label="${esc(label)}"></meter><span>${Math.round(value)}%</span></div>`;
 }
 /** @param {string} title @param {string} description @param {string} [action] @returns {string} */
 export function empty(title, description, action = "") {

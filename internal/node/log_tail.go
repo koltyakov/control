@@ -3,9 +3,11 @@ package node
 import (
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"unicode/utf8"
 
 	"github.com/koltyakov/control/internal/store"
 	"github.com/koltyakov/control/internal/transport"
@@ -23,7 +25,22 @@ const (
 	// offset, followed by the tail bytes. It is replaced atomically.
 	logTailMagic  = "CTLTAIL1"
 	logTailHeader = len(logTailMagic) + 16
+	// minLogChunk lets every read of a text log advance: a shorter chunk could
+	// hold only part of a character, which is left for the next read.
+	minLogChunk = utf8.UTFMax
 )
+
+// logChunkLimit returns how many bytes a tasks.logs read may return. Older
+// workers ignore a requested limit and return up to transport.MaxLogChunk.
+func logChunkLimit(requested int) (int, error) {
+	if requested == 0 {
+		return transport.MaxLogChunk, nil
+	}
+	if requested < minLogChunk {
+		return 0, fmt.Errorf("invalid log limit: use %d to %d bytes", minLogChunk, transport.MaxLogChunk)
+	}
+	return min(requested, transport.MaxLogChunk), nil
+}
 
 var errInvalidLogTail = errors.New("retained task log tail is invalid; head log reads are unaffected")
 
@@ -183,23 +200,24 @@ func (n *Node) persistedLogTail(id string, offset int64, limit int) (logTailStat
 
 // retainedLogTail reads the live tail of a running task, or the persisted
 // tail once its writer was released.
-func (n *Node) retainedLogTail(id string, live *limitedLog, offset int64) (logTailState, []byte, bool, error) {
+func (n *Node) retainedLogTail(id string, live *limitedLog, offset int64, limit int) (logTailState, []byte, bool, error) {
 	if live != nil {
-		state, data, ok := live.tailView(offset, transport.MaxLogChunk)
+		state, data, ok := live.tailView(offset, limit)
 		return state, data, ok, nil
 	}
-	return n.persistedLogTail(id, offset, transport.MaxLogChunk)
+	return n.persistedLogTail(id, offset, limit)
 }
 
-// taskLogSnapshot serves a non-streaming tasks.logs read. Its text is JSON, so
-// a chunk leaves out a trailing character that more output may complete, and
-// the next read starts with it. A read reaching the end of the head also
-// reports the retained tail once output went beyond the head. A tail read uses
-// absolute offsets and falls back to a head read when there is no tail, as an
-// older worker that ignores the field would.
-func (n *Node) taskLogSnapshot(id string, offset int64, tail, terminal bool, live *limitedLog) (map[string]any, error) {
+// taskLogSnapshot serves a non-streaming tasks.logs read of at most limit
+// bytes, which is at least minLogChunk. Its text is JSON, so a chunk leaves out
+// a trailing character that more output may complete, and the next read starts
+// with it. A read reaching the end of the head also reports the retained tail
+// once output went beyond the head. A tail read uses absolute offsets and falls
+// back to a head read when there is no tail, as an older worker that ignores
+// the field would.
+func (n *Node) taskLogSnapshot(id string, offset int64, limit int, tail, terminal bool, live *limitedLog) (map[string]any, error) {
 	if tail {
-		state, data, ok, err := n.retainedLogTail(id, live, offset)
+		state, data, ok, err := n.retainedLogTail(id, live, offset, limit)
 		if err != nil {
 			return nil, err
 		}
@@ -224,9 +242,9 @@ func (n *Node) taskLogSnapshot(id string, offset int64, tail, terminal bool, liv
 	if _, err = f.Seek(offset, io.SeekStart); err != nil {
 		return nil, err
 	}
-	b, err := io.ReadAll(io.LimitReader(f, transport.MaxLogChunk))
+	b, err := io.ReadAll(io.LimitReader(f, int64(limit)))
 	end := err == nil
-	if len(b) == transport.MaxLogChunk {
+	if len(b) == limit {
 		info, statErr := f.Stat()
 		end = end && statErr == nil && offset+int64(len(b)) >= info.Size()
 	}
@@ -237,7 +255,7 @@ func (n *Node) taskLogSnapshot(id string, offset int64, tail, terminal bool, liv
 	if end {
 		// Only a read at the end of the head looks for a tail, so mid-log
 		// reads cost what they did before. Tail errors never fail head reads.
-		if state, _, ok, tailErr := n.retainedLogTail(id, live, -1); ok && tailErr == nil {
+		if state, _, ok, tailErr := n.retainedLogTail(id, live, -1, limit); ok && tailErr == nil {
 			state.annotate(response)
 		}
 	}

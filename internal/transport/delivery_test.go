@@ -150,3 +150,122 @@ func TestRelayDrainSetupIsRetryableAndNotSent(t *testing.T) {
 	}
 	_ = conn.Close()
 }
+
+// A step's submission is repeated only for a failure from before its request
+// existed. Name lookups happen in two places, with and without delegations.
+func TestUnansweredLookupIsTransientAndNotSent(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		answer    http.HandlerFunc
+		transient bool
+	}{
+		{"restarting", func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "", http.StatusServiceUnavailable) }, true},
+		{"no answer", func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }, true},
+		{"cut off", func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Length", "100")
+			_, _ = io.WriteString(w, "[{")
+		}, true},
+		{"rejected credential", func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "", http.StatusUnauthorized) }, false},
+		{"unknown node", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "[]") }, false},
+	} {
+		for _, delegated := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/delegated=%v", tc.name, delegated), func(t *testing.T) {
+				server := httptest.NewServer(tc.answer)
+				defer server.Close()
+				p := New(Config{Gateway: server.URL}, nil)
+				p.ctx = t.Context()
+				ctx := t.Context()
+				if delegated {
+					ctx = model.WithDelegations(ctx, []model.Delegation{{ID: "grant"}})
+				}
+				_, _, err := p.OpenRPC(ctx, "worker", "tasks.start", map[string]any{"id": "child"})
+				var rpc *model.RPCError
+				if !errors.As(err, &rpc) || rpc.Outcome != "not_sent" || errors.Is(rpc.Cause, ErrTransientSetup) != tc.transient {
+					t.Fatalf("outcome of %v is %+v, want not_sent with transient=%v", err, rpc, tc.transient)
+				}
+				p.wg.Wait()
+			})
+		}
+	}
+}
+
+// The relay connection breaks under an established session. Until the request
+// is written nothing was sent, so the failure is transient. Afterwards the
+// outcome is unknown, although the local cause can be a transient one.
+func TestBrokenSessionOutcomeDependsOnWrittenRequest(t *testing.T) {
+	t.Parallel()
+	for _, written := range []bool{false, true} {
+		t.Run(fmt.Sprintf("written=%v", written), func(t *testing.T) {
+			t.Parallel()
+			fleet := newRelayFleet(t, nil)
+			requests, delivered := make(chan string, 4), make(chan string, 1)
+			receiver := fleet.peer("receiver", 0, func(_ string, conn net.Conn) {
+				var request model.Request
+				if wire.ReadFrame(conn, &request) == nil {
+					requests <- request.Method
+					_ = wire.WriteFrame(conn, model.Response{Result: model.JSON("ok")})
+				}
+				_ = conn.Close()
+			})
+			caller := fleet.peer("caller", 0, nil)
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			defer cancel()
+			conn, _, err := caller.OpenRPC(ctx, receiver.IdentityID(), "warm", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = conn.Close()
+			<-requests
+			s := caller.usableSession(receiver.IdentityID(), ControlLane)
+			if s == nil {
+				t.Fatal("no session to break")
+			}
+			link := s.link.conn
+			link.writeMu.Lock()
+			send := link.send
+			link.send = func(ctx context.Context, b []byte) error {
+				if !written {
+					// A link that closed reports its own cancellation.
+					return context.Canceled
+				}
+				// Opening and closing streams takes a sealed 12-byte header. A
+				// larger packet is the request. The receiver reads it, but its
+				// sender learns only of the failure.
+				err := send(ctx, b)
+				if len(b) <= 64 || err != nil {
+					return err
+				}
+				select {
+				case method := <-requests:
+					delivered <- method
+				case <-ctx.Done():
+				}
+				return transientSetup("gateway disconnected")
+			}
+			link.writeMu.Unlock()
+			_, _, err = caller.OpenRPC(ctx, receiver.IdentityID(), "tasks.start", map[string]any{"id": "child"})
+			var rpc *model.RPCError
+			if !errors.As(err, &rpc) {
+				t.Fatal("broken session returned no outcome", err)
+			}
+			if written {
+				if rpc.Outcome != "unknown" {
+					t.Fatalf("a request that left is reported as %s: %v", rpc.Outcome, err)
+				}
+				if len(delivered) != 1 {
+					t.Fatal("the fixture did not deliver the request")
+				}
+				return
+			}
+			if rpc.Outcome != "not_sent" || !errors.Is(rpc.Cause, ErrTransientSetup) {
+				t.Fatalf("a stream that did not open is %s: %v", rpc.Outcome, err)
+			}
+			select {
+			case method := <-requests:
+				t.Fatal("an unsent request arrived", method)
+			case <-time.After(100 * time.Millisecond):
+			}
+		})
+	}
+}

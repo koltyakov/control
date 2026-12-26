@@ -180,6 +180,20 @@
 :where([data-keyboard]) .machine-menu .destructive:focus-visible {
   background: var(--red-soft);
 }
+.menu-target {
+  margin-bottom: 4px;
+  padding: 5px 10px 8px;
+  border-bottom: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.menu-target strong {
+  display: block;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+}
 .menu-separator {
   height: 1px;
   margin: 5px 4px;

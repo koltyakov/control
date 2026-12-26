@@ -39,13 +39,17 @@ type lifetimeFixture struct {
 	release func()
 	mode    string
 	// gateway records hijacked gateway WebSocket connections so a test can
-	// drop them and force a real reconnect. It is test-only server plumbing.
+	// drop them and force a real reconnect, or stop the gateway for a while. It
+	// is test-only server plumbing.
 	gateway *hijackTracker
+	runsMu  sync.Mutex
+	runs    map[string]int // Provider runs by task ID.
 }
 
 type hijackTracker struct {
-	mu    sync.Mutex
-	conns []net.Conn
+	mu     sync.Mutex
+	conns  []net.Conn
+	refuse func(*http.Request) bool // Picks requests that get no answer.
 }
 
 type trackedWriter struct {
@@ -63,10 +67,37 @@ func (w trackedWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	return conn, rw, err
 }
 
+func (h *hijackTracker) refused(r *http.Request) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.refuse != nil && h.refuse(r)
+}
+
 func (h *hijackTracker) wrap(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if h.refused(r) {
+			panic(http.ErrAbortHandler) // Closes the connection without an answer.
+		}
 		next.ServeHTTP(trackedWriter{ResponseWriter: w, tracker: h}, r)
 	})
+}
+
+// interrupt drops every connection and leaves the picked requests unanswered
+// until restore.
+func (h *hijackTracker) interrupt(refuse func(*http.Request) bool) {
+	h.mu.Lock()
+	h.refuse = refuse
+	h.mu.Unlock()
+	h.drop()
+}
+
+// stop makes the gateway unreachable until restore, like a restart does.
+func (h *hijackTracker) stop() { h.interrupt(func(*http.Request) bool { return true }) }
+
+func (h *hijackTracker) restore() {
+	h.mu.Lock()
+	h.refuse = nil
+	h.mu.Unlock()
 }
 
 // drop closes every gateway WebSocket accepted so far. Peers see a gateway
@@ -116,9 +147,15 @@ func (c *submissionReplyConn) Write(b []byte) (int, error) {
 
 func newLifetimeFixture(t *testing.T, relay, system bool, filter func(*model.Response) bool, configure ...func(*Config)) *lifetimeFixture {
 	t.Helper()
+	return newPreparedLifetimeFixture(t, relay, system, filter, nil, configure...)
+}
+
+// newPreparedLifetimeFixture also calls prepare on each node before it starts.
+func newPreparedLifetimeFixture(t *testing.T, relay, system bool, filter func(*model.Response) bool, prepare func(*Node), configure ...func(*Config)) *lifetimeFixture {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	t.Cleanup(cancel)
-	f := &lifetimeFixture{ctx: ctx, entered: make(chan struct{}, 16), mode: "webrtc"}
+	f := &lifetimeFixture{ctx: ctx, entered: make(chan struct{}, 16), mode: "webrtc", runs: map[string]int{}}
 	if relay {
 		f.mode = "relay"
 	}
@@ -154,6 +191,9 @@ func newLifetimeFixture(t *testing.T, relay, system bool, filter func(*model.Res
 					return nil, errors.New("leaf provider received downstream grant instructions")
 				}
 				f.calls.Add(1)
+				f.runsMu.Lock()
+				f.runs[filepath.Base(e.Dir)]++
+				f.runsMu.Unlock()
 				var q struct{ Block, Fail, Output bool }
 				if err := json.Unmarshal(args, &q); err != nil {
 					return nil, err
@@ -190,6 +230,10 @@ func newLifetimeFixture(t *testing.T, relay, system bool, filter func(*model.Res
 				RelayOnly: relay}, func(caller string, conn net.Conn) {
 				n.handle(caller, &submissionReplyConn{Conn: conn, filter: filter})
 			}, options)
+			n.fleetVault.enforced, n.fleetVault.check = n.Peer.FleetVaultEnforced, n.Peer.CheckFleetVault
+		}
+		if prepare != nil {
+			prepare(n)
 		}
 		if err := n.Start(ctx); err != nil {
 			t.Fatal(err)
@@ -205,6 +249,13 @@ func newLifetimeFixture(t *testing.T, relay, system bool, filter func(*model.Res
 	f.client = (client.Client{}).WithStandalone(ctx, f.config)
 	t.Cleanup(func() { _ = f.client.Close() })
 	return f
+}
+
+// ran reports how often the provider ran for a task, on either node.
+func (f *lifetimeFixture) ran(id string) int {
+	f.runsMu.Lock()
+	defer f.runsMu.Unlock()
+	return f.runs[id]
 }
 
 func (f *lifetimeFixture) grants(t *testing.T, target string) []model.Delegation {

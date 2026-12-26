@@ -119,7 +119,7 @@ func (c Client) call(ctx context.Context, target, method string, params any, res
 	}
 	if peer != nil {
 		if c.routing.cfg.AccountRouting && target != "" {
-			destination, err := peer.Lookup(ctx, target)
+			destination, err := lookupTarget(ctx, peer, target)
 			if err != nil {
 				return err
 			}
@@ -130,6 +130,7 @@ func (c Client) call(ctx context.Context, target, method string, params any, res
 			// registration that had the same routing name.
 			target = destination.ID
 		}
+		target = pinnedTarget(ctx, target)
 		prepared, grants, err := prepareDelegations(ctx, peer, target, method, model.JSON(params))
 		if err != nil {
 			return err
@@ -155,7 +156,7 @@ func (c Client) call(ctx context.Context, target, method string, params any, res
 			}
 		}
 	}
-	resp, err := c.request(ctx, "/v1/call", model.APICall{Target: target, Method: method, Params: model.JSON(params)})
+	resp, err := c.request(ctx, "/v1/call", model.APICall{Target: pinnedTarget(ctx, target), Method: method, Params: model.JSON(params)})
 	if err != nil {
 		return fmt.Errorf("local node API: %w", err)
 	}
@@ -188,13 +189,13 @@ func (c Client) PrepareTaskWait(ctx context.Context, target string) {
 		return
 	}
 	if c.routing.cfg.AccountRouting {
-		destination, err := peer.Lookup(ctx, target)
+		destination, err := lookupTarget(ctx, peer, target)
 		if err != nil {
 			return
 		}
 		target = destination.ID
 	}
-	_ = peer.Prepare(ctx, target, transport.InteractiveLane)
+	_ = peer.Prepare(ctx, pinnedTarget(ctx, target), transport.InteractiveLane)
 }
 
 // taskWaitSeconds asks the worker to hold tasks.get until the task finishes.
@@ -206,9 +207,13 @@ const taskWaitSeconds = 30
 // it returns the last successfully observed task, if any, without cancelling it.
 // Once the worker has answered, a lost connection is retried like WaitSubmitted.
 // The first read does not block, so that this holds from the start and not only
-// after taskWaitSeconds.
+// after taskWaitSeconds. All reads go to the machine that target names now.
 func (c Client) Wait(ctx context.Context, target, id string) (model.Task, error) {
 	var task model.Task
+	ctx, err := c.PinTarget(ctx, target)
+	if err != nil {
+		return task, err
+	}
 	if err := c.Call(ctx, target, "tasks.get", map[string]any{"id": id}, &task); err != nil || task.Terminal() {
 		return task, err
 	}
@@ -218,8 +223,17 @@ func (c Client) Wait(ctx context.Context, target, id string) (model.Task, error)
 // WaitSubmitted waits for a task that the target has accepted. The task runs on
 // without this client, so a connection that breaks while waiting is no reason
 // to give up: the read-only request is repeated until the worker has been out
-// of reach for taskReconnectTime.
+// of reach for taskReconnectTime. An outcome that is already known is returned
+// without another read, whose failure would hide it. Submit under PinTarget to
+// keep a rename in between from redirecting the wait.
 func (c Client) WaitSubmitted(ctx context.Context, target string, task model.Task) (model.Task, error) {
+	if task.Terminal() {
+		return task, nil
+	}
+	ctx, err := c.pinAccepted(ctx, target)
+	if err != nil {
+		return task, err
+	}
 	return c.wait(ctx, target, task.ID, task)
 }
 

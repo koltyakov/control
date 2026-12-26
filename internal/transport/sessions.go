@@ -236,16 +236,20 @@ func (p *Peer) session(ctx context.Context, target string, lane Lane) (*peerSess
 		return nil, p.ctx.Err()
 	case <-d.done:
 		err := d.err
+		if ctx.Err() != nil || p.ctx.Err() != nil {
+			return d.session, err
+		}
 		// The shared setup has its own deadline. If it expired or was stopped
 		// while this caller and the peer are still running, the request was
-		// never sent and a later setup can succeed.
-		if (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)) && ctx.Err() == nil && p.ctx.Err() == nil {
+		// never sent and a later setup can succeed. The same holds when the
+		// gateway did not answer a lookup or its connection broke.
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 			err = transientSetupCause(err)
 		}
 		if err == nil {
 			p.touch(d.session)
 		}
-		return d.session, err
+		return d.session, setupFailure(err)
 	}
 }
 
@@ -804,6 +808,11 @@ func (p *Peer) openStreamWithWait(ctx, waitCtx context.Context, s *peerSession) 
 	}
 	select {
 	case r := <-ready:
+		if r.err != nil && ctx.Err() == nil && p.ctx.Err() == nil {
+			// The session broke. At most the empty stream reached the other
+			// side, so the request was never sent and a new session can carry it.
+			return nil, transientSetupCause(r.err)
+		}
 		return r.conn, r.err
 	case <-ctx.Done():
 		return nil, ctx.Err()

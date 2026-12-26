@@ -31,7 +31,7 @@ func (p *Peer) OpenRPCWithReceipt(ctx context.Context, target, method string, pa
 	if len(model.Delegations(ctx)) != 0 {
 		peer, err := p.Lookup(ctx, target)
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, nil, nil, model.OperationError(setupFailure(err), "not_sent")
 		}
 		target = peer.ID
 	}

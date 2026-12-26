@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/koltyakov/control/internal/model"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 type recordedCall struct{ target, method string }
@@ -115,5 +116,40 @@ func TestCompactTaskKeepsTags(t *testing.T) {
 	task.Spec.Tags = nil
 	if strings.Contains(string(WithoutTaskSpec(model.JSON(task))), "tags") {
 		t.Fatal("untagged compact task gained tags")
+	}
+}
+
+func TestMCPTaskListFiltersByTag(t *testing.T) {
+	c, calls := tagAPI(t, "new")
+	serverTransport, clientTransport := mcp.NewInMemoryTransports()
+	server, err := c.MCPServer().Connect(t.Context(), serverTransport, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = server.Close() }()
+	session, err := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, nil).Connect(t.Context(), clientTransport, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = session.Close() }()
+	list := func(node string) *mcp.CallToolResult {
+		t.Helper()
+		result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "control_tasks", Arguments: map[string]any{"node": node, "tag": "batch"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	if result := list("new"); result.IsError {
+		t.Fatal("tag filter refused", result.Content[0].(*mcp.TextContent).Text)
+	}
+	if got := calls(); !slices.Equal(got, []recordedCall{{"new", "node.describe"}, {"new", "tasks.page"}}) {
+		t.Fatal("tag filter calls", got)
+	}
+	if result := list("old"); !result.IsError {
+		t.Fatal("an older worker would list every task as matching")
+	}
+	if got := calls(); !slices.Equal(got, []recordedCall{{"old", "node.describe"}}) {
+		t.Fatal("refused filter reached the worker", got)
 	}
 }

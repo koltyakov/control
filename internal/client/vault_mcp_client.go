@@ -192,7 +192,7 @@ func (v *Vault) Call(ctx context.Context, target, method string, params any, res
 			raw = b
 		}
 	}
-	return v.do(ctx, VaultOpCall, VaultCall{Target: target, Method: method, Params: raw}, result)
+	return v.do(ctx, VaultOpCall, VaultCall{Target: pinnedTarget(ctx, target), Method: method, Params: raw}, result)
 }
 
 // StartTask assigns and validates the task ID before sending, so a lost reply
@@ -219,6 +219,10 @@ func (v *Vault) StartTask(ctx context.Context, target string, spec model.TaskSpe
 func (v *Vault) Wait(ctx context.Context, target, id string) (model.Task, error) {
 	const interval = 250 * time.Millisecond
 	var task model.Task
+	ctx, err := v.PinTarget(ctx, target)
+	if err != nil {
+		return task, err
+	}
 	for {
 		started := time.Now()
 		var observed model.Task
@@ -243,6 +247,10 @@ func (v *Vault) Wait(ctx context.Context, target, id string) (model.Task, error)
 
 // FollowLogs polls bounded tasks.logs reads until the task is terminal.
 func (v *Vault) FollowLogs(ctx context.Context, target, id string, offset int64, dest io.Writer) error {
+	ctx, err := v.PinTarget(ctx, target)
+	if err != nil {
+		return err
+	}
 	ticker := time.NewTicker(250 * time.Millisecond)
 	defer ticker.Stop()
 	for {

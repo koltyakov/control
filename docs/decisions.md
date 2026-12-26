@@ -1038,6 +1038,8 @@ Gateway restart safety belongs to transport admission, not node work counts. Tra
 
 Atomically fence relay and protected HTTP admission only after no live carriers, queued/in-progress packet writes, admitted mutations, or executable downloads remain. Recheck running-node compatibility and persist the gateway switch before invoking its supervisor. Failed switching reopens admission. Local node tasks and direct WebRTC sessions can continue, but new signaling, discovery, and workflow steps may fail during the brief outage. This is not relay handover and does not permit replay. Expose per-node pending reasons and separate gateway blockers while keeping global details superuser-only. See [managed updates](updates.md#idle-reservations-and-restart-behavior).
 
+The rule that a gateway outage fails the next workflow step is superseded by [D251](#d251-a-workflow-step-waits-out-an-outage-that-kept-it-from-starting).
+
 ## D115: Worker-local secret age metadata
 
 Extend D041's local secret records with optional UTC `createdAt` and `updatedAt`. Persist timestamps and values in the same locked, atomically replaced file so a successful mutation cannot publish one without the other. New names get both dates; each explicit successful set refreshes the update date, even when the supplied value is unchanged. Creation survives updates, while deletion and recreation start a new record.
@@ -1263,6 +1265,8 @@ Let a later explicit client request retry failed backend initialization, coalesc
 Workflow status reads may retry transient local transport failures under the existing workflow deadline. A permanent observation error retains the accepted child identity and stops new scheduling without inventing a terminal child outcome or cancelling healthy work. Only workflow cancellation, timeout or revocation triggers cancellation cleanup. No task start, grant or provider effect is automatically replayed.
 
 Bind console responses to the originating session and form/query generation. One-time credential issuance blocks ordinary dismissal while pending, but session expiry still removes the form and prevents stale credential display. Audit polling resets to a continuous newest page and valid cursor when it cannot merge without a gap. These choices refine D007/D075 and the existing client and console lifecycle contracts without adding a task state or changing wire schemas.
+
+The rule that starts and grants are never repeated is refined by [D251](#d251-a-workflow-step-waits-out-an-outage-that-kept-it-from-starting) for requests that certainly were not accepted.
 
 ## D142: Invocation-owned one-shot command descendants
 
@@ -1599,6 +1603,8 @@ Tags are part of the specification digest of [D007](#d007-durable-acceptance-wit
 Task grants are bound to one explicit task ID ([D139](#d139-portable-case-folded-task-id-exclusion) keeps that ID unique). A tag-scoped grant would let a worker holding it cancel tasks the grant never named. `access.grant` therefore refuses `tasks.cancelTagged`, `authorize` rejects it under any grant, and the handler checks again. Only account clients calling directly and the local API can cancel by tag, and instruction-only destinations such as Hybrid System companions support cancellation by ID only. Workflow children do not inherit the workflow task's tags. Children live on other nodes and are cancelled per node, and inheritance would make a step's digest depend on its parent. A step may carry its own tags, validated with the plan. Cancelling the workflow task already cancels its in-flight children.
 
 Older nodes ignore the unknown `tags` field and `tag` filter. They would accept a task untagged, which a later cancel-by-tag silently misses, or list every task as matching. Nodes advertise `taskTags` with protocol `task-tags-v1` and the bounds in `node.describe`. Before sending a tagged specification or a tag filter, the shared client reads `node.describe` from every destination involved, including `peers.call` targets and workflow step targets, and refuses with outcome `not_sent` before preparing grants or submitting anything. Requests without tags make no extra call. An older node rejects `tasks.cancelTagged` as an unknown method, which is explicit, so that call is not pre-checked. The CLI adds `control task list NODE --tag TAG` and `control task cancel NODE --tag TAG`. MCP reaches both methods through `control_call` without new tools. See [task tags](protocol.md#task-tags).
+
+[D255](#d255-read-only-hints-and-shorter-tool-definitions) adds the `tag` filter to `control_tasks`.
 
 ## D183: Per-invocation command resource accounting
 
@@ -2124,7 +2130,7 @@ The instructions now hold the rules that apply to all work and name the `control
 
 ## D246: Artifact downloads do not replace local files by default
 
-`control artifact get` replaced an existing local file without a word, while uploads and gateway backups refuse one. MCP had no download at all, and an AI client that saves results on a user's machine needs the safer default. Both now share one implementation. It refuses an existing destination before the transfer and again at publication, which the filesystem decides atomically. `--overwrite` or `overwrite: true` replaces a regular file or a symbolic link itself, never a directory or the target of a link.
+`control artifact get` replaced an existing local file without a word, while uploads and gateway backups refuse one. MCP had no download at all, and an AI client that saves results on a user's machine needs the safer default. The CLI and the new MCP `control_download` now share one implementation. It refuses an existing destination before the transfer and again at publication, which the filesystem decides atomically. `--overwrite` or `overwrite: true` replaces a regular file or a symbolic link itself, never a directory or the target of a link.
 
 Scripts that relied on replacement must add `--overwrite`. After a collision the verified partial stays, so repeating with `--overwrite` transfers nothing. A failure after publication is a warning, because the file is complete.
 
@@ -2157,3 +2163,37 @@ Sessions stayed open after their last stream. A process that had used two lanes 
 When a new link would leave fewer than 32 free, the peer now closes the outgoing sessions that were unused the longest. The reserve is for links from other peers and for the gateway, which counts a relay until both sides close it. Only the side that opened a session retires it, because the other side cannot know whether a stream is on its way. Sessions with a stream stay, and so do those to a machine with a setup in progress. A caller that loses the race gets another session. If nothing is idle, the setup fails with its own error.
 
 There is no idle timer, so a process below the threshold keeps its warm sessions. Using a retired machine again costs a new setup.
+
+## D251: A workflow step waits out an outage that kept it from starting
+
+A step that became ready while the gateway restarted failed within milliseconds, and the whole workflow with it. A managed update restarts the gateway, so long workflows met this often. Direct sessions did not help, because the destination asks the gateway for a [fleet lock](#d195-gateway-and-fleet-locks-restrict-worker-admission) decision first.
+
+The coordinator now repeats the request that starts a step for up to a minute, with the same task ID, specification and grant. It does so only if the destination certainly did not accept it. Either the connection could not be set up and nothing was sent, or the destination refused because it got no decision from the gateway. The cause of an error alone proves nothing, since a connection can break after the request left. Any other refusal is final, and an uncertain outcome is still never repeated. This refines [D114](#d114-independent-node-rollouts-and-relay-safe-gateway-restarts) and [D141](#d141-recover-observation-and-publication-without-replaying-effects), which ruled out repeating any task start or grant. The grants for a step's artifact inputs follow the same rule.
+
+A machine that has just lost its gateway connection looks the same as one that is switched off. A step for an offline machine therefore takes up to a minute to fail. An artifact grant no longer requires its recipient to be online, because it only names the identity.
+
+## D252: A task submission is checked and named on every route
+
+Workers ignore unknown task fields, so a misspelled timeout ran with the default. MCP refused such fields, but the CLI and its `--check` did not. A generic `tasks.start` call could also lose its reply without the caller knowing an ID.
+
+All CLI and MCP routes, regular and Vault, now share one strict decoder and choose the ID before sending. `args` stays free-form because its fields belong to the capability. A client therefore refuses task fields newer than itself.
+
+## D253: Observing a task stays with the machine that accepted it
+
+Each read of a submitted task resolved the machine name again. After a rename, another machine with the same task ID could answer, and the client reported its outcome as that of the submitted task. The name is now resolved once per sequence, and all reads use the ID, including those after a reconnect. Messages keep the typed name.
+
+The local API cannot resolve a single name, so the client asks the machine through `node.describe` and falls back to the name if the machine does not tell. Vault and the local API pay one extra request. A result that is already final is not read again.
+
+`control_task_start` can now wait as well, because a short task needed two MCP calls. Optional `waitSeconds`, up to 60, submits once and then only reads. A failed wait reports outcome `unknown` with the task ID and the last record. The failed read may never have been sent, but that says nothing about the accepted task.
+
+## D254: MCP results bound command output
+
+A worker returns up to 2 MiB per stream, which can fill an agent's context. The MCP adapter keeps about 32 KiB of `exec.run` and `agent.run` output per result, as the start and end of each long stream, and reports the exact number of missing bytes in `mcpOmitted`. Other values are unchanged, in line with [D159](#d159-data-channel-only-webrtc-prompt-stale-registration-recovery-and-text-results). `fullOutput` returns everything.
+
+A task keeps its output for later reads. A direct call has no log, so the caller must decide before the command runs, and the tool description says so. The limit is in the adapter, so the CLI, local API and peer protocol are unaffected.
+
+## D255: Read-only hints and shorter tool definitions
+
+MCP hosts treat a tool without annotations as one that may destroy something. Sixteen tools now carry `readOnlyHint`. The hint covers a whole tool, so a tool stays out if any of its arguments can have an effect: `control_system` can take a new sample, `control_mcp_discover` can start a configured process, and `control_upload_status` can settle an upload.
+
+The hints cost 944 bytes of the 29 KiB that all definitions may take. The longest descriptions gave up that space. What they said about permissions and limits is now in the `control_guide` topics of [D245](#d245-server-instructions-fit-the-shortest-client-limit), and the warnings stayed. Vault mode leaves out guide lines about tools that it does not have. `control_tasks` gains the `tag` filter that [D182](#d182-owner-task-tags-and-cancel-by-tag) left to `control_call`, because it needs no new tool.

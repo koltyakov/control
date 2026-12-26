@@ -12,6 +12,25 @@ import (
 	"github.com/koltyakov/control/internal/model"
 )
 
+// taskListParams reads the options of control task list for the regular and the
+// Vault CLI.
+func taskListParams(args []string) (map[string]any, error) {
+	f := flag.NewFlagSet("task list", flag.ContinueOnError)
+	limit := f.Int("limit", 100, "maximum task summaries, 1..200")
+	cursor := f.String("cursor", "", "nextCursor from the previous page")
+	tag := f.String("tag", "", "only tasks carrying this tag; the node must advertise task tags")
+	states := f.String("state", "", "only tasks in these states, separated by commas; the node must advertise task filters")
+	since := f.String("since", "", "only tasks updated within this duration, such as 2h, or since an RFC 3339 time")
+	if err := f.Parse(args); err != nil {
+		return nil, err
+	}
+	if f.NArg() != 0 {
+		return nil, errors.New("unexpected task list arguments")
+	}
+	params := taskPageParams(*limit, *cursor, *tag)
+	return params, filterTaskPage(params, *states, *since, time.Now())
+}
+
 // taskPageParams sends tag only when set, so untagged listings stay unchanged
 // for older workers and need no support check.
 func taskPageParams(limit int, cursor, tag string) map[string]any {

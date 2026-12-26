@@ -186,40 +186,16 @@ func (g *Gateway) vaultPasswordResetBlockedLocked(record consolePassword, provis
 type lockedFleets struct {
 	all   bool
 	users map[string]bool
-	// Ends of configured pauses, for display. Zero or absent means not paused.
-	allPausedUntil time.Time
-	pausedUntil    map[string]time.Time
-}
-
-// accessLock projects the snapshot for one fleet at now.
-func (s *lockedFleets) accessLock(user string, now time.Time) *model.AccessLock {
-	lock := &model.AccessLock{State: model.AccessLockOff}
-	if s == nil {
-		return lock
-	}
-	apply := func(configured bool, until time.Time) {
-		switch {
-		case !configured || lock.State == model.AccessLockEnforced:
-		case !now.Before(until):
-			*lock = model.AccessLock{State: model.AccessLockEnforced}
-		case lock.ResumesAt.IsZero() || until.Before(lock.ResumesAt):
-			*lock = model.AccessLock{State: model.AccessLockPaused, ResumesAt: until.UTC()}
-		}
-	}
-	apply(s.all, s.allPausedUntil)
-	apply(s.users[user], s.pausedUntil[user])
-	return lock
 }
 
 // refreshLockedFleetsLocked publishes the current configured locks for
 // routing. Call after every fleet or gateway lock change. Caller holds g.mu,
 // or has exclusive access during startup.
 func (g *Gateway) refreshLockedFleetsLocked() {
-	s := &lockedFleets{all: g.globalVault.Enabled, users: map[string]bool{}, allPausedUntil: g.globalVault.PausedUntil, pausedUntil: map[string]time.Time{}}
+	s := &lockedFleets{all: g.globalVault.Enabled, users: map[string]bool{}}
 	for user, p := range g.vaultPolicies {
 		if p.Enabled {
 			s.users[user] = true
-			s.pausedUntil[user] = p.PausedUntil
 		}
 	}
 	g.lockedFleets.Store(s)

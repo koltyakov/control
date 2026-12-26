@@ -98,9 +98,15 @@ func TestVaultFrontendSystemUsesBrokerCall(t *testing.T) {
 
 func TestVaultFrontendExecPrintsIDBeforeSubmitting(t *testing.T) {
 	var submitted string
-	peer := &frontPeer{respond: func(_ string, params json.RawMessage) (json.RawMessage, error) {
+	peer := &frontPeer{respond: func(op string, params json.RawMessage) (json.RawMessage, error) {
+		if op == client.VaultOpMachines {
+			return model.JSON([]map[string]string{{"id": testWorkerID, "name": "w1"}}), nil
+		}
 		var call client.VaultCall
 		_ = json.Unmarshal(params, &call)
+		if call.Target != testWorkerID {
+			t.Errorf("%s was sent to %q", call.Method, call.Target)
+		}
 		var q struct {
 			ID string `json:"id"`
 		}
@@ -118,8 +124,8 @@ func TestVaultFrontendExecPrintsIDBeforeSubmitting(t *testing.T) {
 	if submitted == "" || !strings.Contains(stderr, "task "+submitted) || !strings.Contains(stdout, `"succeeded"`) {
 		t.Fatalf("stdout %q stderr %q id %q", stdout, stderr, submitted)
 	}
-	if sent := peer.sent(); len(sent) != 2 {
-		t.Fatalf("sent %d requests, want start and one wait", len(sent))
+	if sent := peer.sent(); len(sent) != 3 || sent[0].op != client.VaultOpMachines {
+		t.Fatalf("sent %v, want name resolution, start and one wait", sent)
 	}
 }
 
@@ -347,5 +353,26 @@ func TestVaultWireErrorOutcomes(t *testing.T) {
 		if len(peer.sent()) != 1 {
 			t.Errorf("%s was replayed", code)
 		}
+	}
+}
+
+func TestVaultFrontendTaskListFilters(t *testing.T) {
+	peer := &frontPeer{}
+	if _, _, err := runFront(t, peer, "task", "list", "w1", "--state", "running,failed", "--since", "2026-03-01T10:30:00Z", "--tag", "batch", "--limit", "5"); err != nil {
+		t.Fatal(err)
+	}
+	sent := peer.sent()
+	if len(sent) != 1 {
+		t.Fatalf("sent %v", sent)
+	}
+	var call client.VaultCall
+	if err := json.Unmarshal(sent[0].params, &call); err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"cursor":"","limit":5,"states":["failed","running"],"tag":"batch","updatedSince":"2026-03-01T10:30:00Z"}`; call.Target != "w1" || call.Method != "tasks.page" || string(call.Params) != want {
+		t.Fatalf("call %s %s %s", call.Target, call.Method, call.Params)
+	}
+	if _, _, err := runFront(t, peer, "task", "list", "w1", "--state", "done"); err == nil || len(peer.sent()) != 1 {
+		t.Fatal("unknown state was sent", err)
 	}
 }

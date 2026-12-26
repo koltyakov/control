@@ -4,6 +4,8 @@
 import { state, requestRender } from "./state.js";
 import { $, find, esc, icon, bytes, capacity, percent, known, age, osName, plural, badge, meter, empty, panel, clock } from "./ui.js";
 
+const noReport = "No health report";
+
 /** @param {Machine} node @returns {string} */
 export function machineState(node) {
   if (node.contexts && node.contexts.length > 1) node = hostStatusContext(node);
@@ -15,16 +17,32 @@ export function machineState(node) {
   if (node.leased) return "Reserved";
   return node.activeCount > 0 ? "Busy" : "Idle";
 }
+/** @type {Record<string, string>} */
+const updateStates = {
+  "awaiting-status": "Awaiting status", "reconnecting": "Reconnecting", "waiting-idle": "Waiting for idle",
+  "waiting-gateway": "Waiting for gateway", "waiting-proxy": "Waiting for proxy", "checking-cache": "Checking local cache",
+  "downloading": "Downloading", "staged": "Staged", "reserved": "Restart reserved", "restarting": "Restarting",
+  "startup-refresh-required": "Startup refresh required", "offline-pending": "Offline", "applied": "Updated", "complete": "Updated", "error": "Failed",
+};
+/** @param {string | undefined} value @returns {string} */
+export function updateStateText(value) {
+  return updateStates[value || ""] || value || "";
+}
+// A connected machine without fresh health: its work and resources are unknown.
+/** @param {Machine} node @returns {boolean} */
+function reportsHealth(node) {
+  return node.online && ["summary", "ready"].includes(node.status);
+}
 /** @param {Machine} node @returns {string} */
 export function statusDetail(node) {
   if (node.contexts && node.contexts.length > 1) node = hostStatusContext(node);
   if (node.status === "update")
-    return (/** @type {Record<string, string>} */ ({ "awaiting-status": "Awaiting status", "reconnecting": "Reconnecting", "waiting-idle": "Waiting for idle", "waiting-gateway": "Waiting for gateway", "waiting-proxy": "Waiting for proxy", "checking-cache": "Checking local cache", "downloading": "Downloading", "staged": "Staged", "reserved": "Restart reserved", "restarting": "Restarting", "startup-refresh-required": "Startup refresh required" }))[node.updateState || ""] || "";
+    return updateStateText(node.updateState);
   if (!node.online)
     return age(node.lastSeen) === "Unknown"
       ? ""
       : "Seen " + age(node.lastSeen).split(" ")[0] + " ago";
-  if (!["summary", "ready"].includes(node.status)) return "No health report";
+  if (!["summary", "ready"].includes(node.status)) return noReport;
   if (node.activeCount > 0) return workSummary(node);
   if (node.leased && known(node.leaseExpires))
     return "Until " + clock(node.leaseExpires);
@@ -101,15 +119,16 @@ export function tunnelText(node) {
   );
 }
 // Three fixed counters keep every row's shape stable as connections come and
-// go: direct peers, relayed peers (TURN or gateway relay), and tunnels.
+// go: direct peers, relayed peers (TURN or gateway relay), and tunnels. A peer
+// whose route is unknown is not counted as direct.
 /** @param {Machine} node @returns {string} */
 function connectionCell(node) {
   const r = node.online ? node.connectionRoutes : null,
     t = node.online ? node.tunnels : null;
-  /** @param {string} iconName @param {string} label @param {number | null} value @param {string} title @returns {string} */
-  const counter = (iconName, label, value, title) =>
-    `<span class="counter${value ? "" : " zero"}" title="${esc(title)}">${icon(iconName)}<span class="sr-only">${label} </span>${value ?? "–"}</span>`;
-  return `<div class="counters">${counter("direct", "Direct peers", r ? r.direct + r.unknown : null, r ? `Direct peers: ${r.direct}` + (r.unknown ? `, unknown route: ${r.unknown}` : "") : "Direct peers: not reported")}${counter("relay", "Relayed peers", r ? r.turn + r.relay : null, r ? `Relayed peers: ${r.turn} TURN, ${r.relay} gateway relay` : "Relayed peers: not reported")}${counter("tunnel", "Tunnels", t ? t.forward + t.reverse : null, t ? `Tunnels: ${t.forward} forward, ${t.reverse} reverse` : "Tunnels: not reported")}</div>`;
+  /** @param {string} label @param {number | null} value @param {string} title @returns {string} */
+  const counter = (label, value, title) =>
+    `<span class="counter${value ? "" : " zero"}" title="${esc(title)}"><span class="sr-only">${label} </span>${value ?? "–"}</span>`;
+  return `<div class="counters">${counter("Direct peers", r ? r.direct : null, r ? `Direct peers: ${r.direct}` : "Direct peers: not reported")}${counter("Relayed peers", r ? r.turn + r.relay : null, r ? `Relayed peers: ${r.turn} TURN, ${r.relay} gateway relay` : "Relayed peers: not reported")}${counter("Tunnels", t ? t.forward + t.reverse : null, t ? `Tunnels: ${t.forward} forward, ${t.reverse} reverse` : "Tunnels: not reported")}</div>${r?.unknown ? `<small>${plural(r.unknown, "unknown route")}</small>` : ""}`;
 }
 /** @param {Machine} node @returns {string} */
 export function platformText(node) {
@@ -128,18 +147,33 @@ export function platformText(node) {
 function diskUsage(sys) {
   return sys?.disks?.find((disk) => disk.totalBytes > 0);
 }
-// Older nodes do not report their execution context, so they get no tag.
+// Older nodes do not report their execution context, so they get no icon.
 /** @type {Record<string, [string, string]>} */
 export const runAsLabels = {
   system: ["System", "System service, starts at boot"],
   user: ["User", "User session, runs while signed in"],
 };
-/** @param {Machine} node @returns {string} */
-function runAsTag(node) {
-  const label = runAsLabels[node.runAs || ""];
-  return label
-    ? `<span class="context-tag" title="${label[1]}">${label[0]}</span>`
-    : "";
+// How Control is installed on this host: a User session, a System service, or
+// both. These only describe it. Choosing a context for actions happens in the
+// details drawer, next to those actions.
+/** @param {MachineGroup} node @returns {string} */
+function installIcons(node) {
+  // The gateway's pairing record decides a Hybrid context's role.
+  const typeOf = /** @param {Machine} context */ (context) => context.hybridRole || context.runAs || "";
+  // The status column already says when the whole host is offline.
+  const available = node.contexts.some((context) => context.online || context.status === "update");
+  return [...node.contexts]
+    .sort((a, b) => (typeOf(a) === "user" ? -1 : 1) - (typeOf(b) === "user" ? -1 : 1))
+    .map((context) => {
+      const label = runAsLabels[typeOf(context)];
+      if (!label) return "";
+      const detail = context.status === "update"
+        ? ["Updating", statusDetail(context)].filter(Boolean).join(" · ")
+        : context.online ? "" : "Offline";
+      const text = label[1] + (detail ? " · " + detail : "");
+      return `<span class="install-icon${detail === "Offline" && available ? " offline" : ""}" role="img" data-context="${esc(context.id)}" aria-label="${esc(text)}" title="${esc(text)}">${icon(typeOf(context) === "user" ? "user" : "gear")}</span>`;
+    })
+    .join("");
 }
 // Configuration chips do not imply that a proxy or its gateway is reachable.
 // Grouped rows include every context; drawers describe only their exact target.
@@ -152,7 +186,7 @@ export function proxyChips(node) {
     clients = contexts.filter((context) => context.gatewayProxy?.url);
   /** @param {string} label @param {string[]} descriptions @returns {string} */
   const chip = (label, descriptions) => descriptions.length
-    ? `<span class="context-tag proxy-tag" tabindex="0" title="${esc(descriptions.join("\n"))}">${label}</span>`
+    ? `<span class="proxy-tag" tabindex="0" title="${esc(descriptions.join("\n"))}">${label}</span>`
     : "";
   return chip("Proxy", hosts.map((context) =>
     `${context.name}: Proxy hosting configured for ${target} at ${(context.proxyEndpoints || []).map((endpoint) => endpoint.url).join(", ")}`,
@@ -183,7 +217,7 @@ function machineTable(rows, showGPUs) {
     .map(([label, key, resourceIcon]) => {
       if (key === "actions") return `<th scope="col"><span class="sr-only">${label}</span></th>`;
       const selected = state.sort === key;
-      return `<th scope="col" aria-sort="${selected ? (state.descending ? "descending" : "ascending") : "none"}"><button class="sort-button${selected ? " sorted" : ""}" data-action="sort" data-sort="${key}">${resourceIcon ? icon(resourceIcon) : ""}${label}<span aria-hidden="true">${selected ? (state.descending ? "↓" : "↑") : "↕"}</span></button></th>`;
+      return `<th scope="col" aria-sort="${selected ? (state.descending ? "descending" : "ascending") : "none"}"><button class="sort-button${selected ? " sorted" : ""}" data-action="sort" data-sort="${key}">${resourceIcon ? icon(resourceIcon) : ""}${label}<span aria-hidden="true">${selected ? (state.descending ? "↓" : "↑") : "↕"}</span></button>${key === "peers" ? '<span class="counters counter-heads" aria-hidden="true"><span>Direct</span><span>Relay</span><span>Tunnel</span></span>' : ""}</th>`;
     })
     .join("");
   return `<div id="machine-table" class="table-wrap machine-table${showGPUs ? " has-gpus" : ""}" role="region" aria-label="Machines" tabindex="0"><table><colgroup>${tracks}</colgroup><thead><tr>${head}</tr></thead><tbody>${rows.join("")}</tbody></table></div>`;
@@ -234,7 +268,8 @@ function gpuMemoryUsage(gpus) {
 /** @param {GPUInfo[] | undefined} gpus @param {boolean} online @param {boolean} [metadata] @returns {string} */
 export function gpuResources(gpus, online, metadata = false) {
   gpus = visibleGPUs(gpus);
-  if (!gpus.length) return meter(null, "GPU/NPU memory usage");
+  // The report leaves out an empty list, so this cannot claim there is none.
+  if (!gpus.length) return '<span class="unknown" title="No discrete GPU or NPU reported">—<span class="sr-only">No discrete GPU or NPU reported</span></span>';
   return gpus.map((gpu) => {
     const used = online ? gpu.memoryUsedBytes : null,
       kind = gpu.kind === "npu" ? "NPU" : "GPU",
@@ -319,7 +354,7 @@ export function customSortedMachines(nodes) {
   );
 }
 
-/** @param {Machine[]} nodes @param {boolean} showGPUs @returns {string[]} */
+/** @param {MachineGroup[]} nodes @param {boolean} showGPUs @returns {string[]} */
 function machineRows(nodes, showGPUs) {
   return nodes.map((n) => {
     const metrics = machineMetricsContext(n),
@@ -336,15 +371,15 @@ function machineRows(nodes, showGPUs) {
     return `<tr data-id="${esc(n.id)}" data-order-key="${esc(machineOrderKey(n))}">
       <td class="name-column"><div class="machine-cell">
         <button type="button" class="os-icon machine-drag-handle" data-action="drag-machine" data-order-key="${esc(machineOrderKey(n))}" aria-label="Reorder ${esc(n.name)}" aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" title="Drag to reorder. Keyboard: Alt+Up or Alt+Down.">${icon(platformIcon)}</button>
-        <div class="machine-text"><div class="machine-title"><button class="machine-name" data-action="details" data-id="${esc(n.id)}" title="${esc(n.targetName || n.name)}">${esc(n.name)}</button>${contextChips(n)}${proxyChips(n)}</div>
-          <small class="machine-platform"><span>${esc(osName(n.os))} · ${esc(n.system?.arch || n.software?.arch || "Unknown")}</span><span class="machine-version" title="${esc(version)}"> · ${esc(version)}</span></small>
+        <div class="machine-text"><div class="machine-title"><button class="machine-name" data-action="details" data-id="${esc(n.id)}" title="${esc(n.targetName || n.name)}">${esc(n.name)}</button>${installIcons(n)}${proxyChips(n)}</div>
+          <small class="machine-platform"><span>${metrics.id === n.id ? "" : "Metrics from System · "}${esc(osName(n.os))} · ${esc(n.system?.arch || n.software?.arch || "Unknown")}</span><span class="machine-version" title="${esc(version)}"> · ${esc(version)}</span></small>
         </div></div></td>
-      <td class="status-column">${badge(machineState(n))}${detail ? `<small>${esc(detail)}</small>` : ""}</td>
+      <td class="status-column">${badge(machineState(n))}${detail ? `<small${detail === noReport ? ' class="warn-text"' : ""}>${esc(detail)}</small>` : ""}</td>
       <td class="resource-column connection-column" data-label="Connections">${connectionCell(metrics)}</td>
       <td class="resource-column cpu-column" data-label="CPU">${meter(sys?.cpuUsagePercent, "CPU utilization")}${metrics.system?.logicalCPUs ? `<small>${plural(metrics.system.logicalCPUs, "core")}</small>` : ""}</td>
       ${gpuColumn}
       <td class="resource-column memory-column" data-label="Memory">${meter(memory, "Memory utilization")}${memory == null ? "" : `<small>${capacity(sys.memoryUsedBytes, sys.memoryTotalBytes)}</small>`}</td>
-      <td class="resource-column disk-column" data-label="Disk">${meter(diskPercent, "Disk utilization")}${diskPercent == null ? "" : `<small>${capacity(disk.usedBytes, disk.totalBytes)}</small>`}</td>
+      <td class="resource-column disk-column" data-label="Disk">${meter(diskPercent, "Disk utilization", true)}${diskPercent == null ? "" : `<small>${capacity(disk.usedBytes, disk.totalBytes)}</small>`}</td>
       <td class="machine-actions"><button class="icon-button machine-menu-button" data-action="machine-menu" data-id="${esc(n.id)}" aria-label="Actions for ${esc(n.name)}" aria-haspopup="menu" aria-controls="machine-menu" aria-expanded="false">${icon("more")}</button></td>
     </tr>`;
   });
@@ -365,18 +400,20 @@ export function groupedMachines(nodes) {
     return { ...selected, targetName: selected.name, name: user?.name || contexts[0].name, contexts };
   });
 }
+// Rename, Disable and the other actions apply to the selected context.
 /** @param {Machine} node @returns {string} */
-function contextChips(node) {
-  if (!node.hybridId) return runAsTag(node);
-  return [...(node.contexts || [node])]
+export function contextSwitch(node) {
+  if (!node.hybridId) return "";
+  const choices = [...(node.contexts || [node])]
     .sort((a, b) => (a.hybridRole === "user" ? -1 : 1) - (b.hybridRole === "user" ? -1 : 1))
     .map((context) => {
       const detail = context.status === "update"
         ? ["Updating", statusDetail(context)].filter(Boolean).join(" · ")
         : context.online ? "Online" : "Offline";
-      return `<button class="context-tag context-choice${detail === "Offline" ? " offline" : ""}" data-action="context" data-id="${esc(context.id)}" aria-pressed="${node.id === context.id}" aria-description="${esc(detail)}" title="${esc(context.name)} · ${esc(detail)}${context.hybridRole === "system" ? " · For operations requiring elevation" : " · Default execution context"}"><span>${context.hybridRole === "user" ? "User" : "System"}</span></button>`;
+      return `<button class="context-choice" data-action="context" data-id="${esc(context.id)}" aria-pressed="${node.id === context.id}" aria-description="${esc(detail)}" title="${esc(context.name)} · ${esc(detail)}${context.hybridRole === "system" ? " · For operations requiring elevation" : " · Default execution context"}"><span>${context.hybridRole === "user" ? "User" : "System"}</span>${detail === "Offline" ? '<small aria-hidden="true">Offline</small>' : ""}</button>`;
     })
     .join("");
+  return `<span class="context-switch" role="group" aria-label="Context for ${esc(node.name)}">${choices}</span>`;
 }
 /** @param {Machine} n @returns {boolean} */
 function machineMatches(n) {
@@ -398,7 +435,8 @@ function machineMatches(n) {
 const stateFilters = [
   ["all", "All"],
   ["online", "Online"],
-  ["busy", "Busy"],
+  ["work", "With work"],
+  ["reserved", "Reserved"],
   ["idle", "Idle"],
   ["updating", "Updating"],
   ["offline", "Offline"],
@@ -417,8 +455,11 @@ function inState(n, filter) {
       return !n.online && n.status !== "update";
     case "updating":
       return n.status === "update";
-    case "busy":
-      return ["Busy", "Reserved"].includes(machineState(n));
+    // The same machines that Overview counts operations on.
+    case "work":
+      return reportsHealth(n) && n.activeCount > 0;
+    case "reserved":
+      return machineState(n) === "Reserved";
     case "idle":
       return machineState(n) === "Idle";
     case "disabled":
@@ -431,7 +472,7 @@ function inState(n, filter) {
 function stateFilter(nodes) {
   const filters = stateFilters.map(([key, label]) => ({
     key, label, count: nodes.filter((n) => inState(n, key)).length,
-  })).filter(({key, count}) => key !== "updating" || count || state.filter === key);
+  })).filter(({key, count}) => !["reserved", "updating"].includes(key) || count || state.filter === key);
   const options = filters.map(({key, label, count}) =>
     `<option value="${key}"${state.filter === key ? " selected" : ""}>${label} ${count}</option>`,
   ).join("");
@@ -467,10 +508,10 @@ function machinePanel(overview) {
       );
   if (overview)
     return panel(
-      `Machines <span class="machine-count">${rows.length}</span>`,
+      `Online and updating <span class="machine-count">${rows.length}</span>`,
       body,
       all.length
-        ? `<a href="#machines" data-action="filter-machines" data-filter="all">${all.length > rows.length ? "View all " + all.length : "All machines"}${icon("arrow")}</a>`
+        ? `<a href="#machines" data-action="filter-machines" data-filter="all">All ${plural(all.length, "machine")}${icon("arrow")}</a>`
         : "",
     );
   const count = loading
@@ -496,7 +537,7 @@ function gatewayPanel() {
   ].filter(Boolean);
   /** @param {string} name @param {string} resourceIcon @param {number | null | undefined} value @param {string} text @returns {string} */
   const metric = (name, resourceIcon, value, text) =>
-    `<div class="gateway-metric"><div class="metric-heading"><span class="resource-label">${icon(resourceIcon)}${esc(name)}</span><strong>${esc(text)}</strong></div>${value == null ? '<div class="metric-empty" aria-hidden="true"></div>' : meter(value, name)}</div>`;
+    `<div class="gateway-metric"><div class="metric-heading"><span class="resource-label">${icon(resourceIcon)}${esc(name)}</span><strong>${esc(text)}</strong></div>${value == null ? '<div class="metric-empty" aria-hidden="true"></div>' : meter(value, name, true)}</div>`;
   return `<section class="gateway-card" aria-label="Gateway health">
     <div class="summary-title" title="${esc(g.url || location.host)}">${icon("gateway")}Gateway<small>${facts.join(" · ")}</small></div>
     <div class="gateway-metrics" title="${sampled === "Unknown" ? "Sample time unknown" : "Sampled " + esc(sampled) + " ago"}">
@@ -512,9 +553,7 @@ export function renderOverview() {
     online = nodes.filter((n) => inState(n, "online")).length,
     offline = nodes.filter((n) => inState(n, "offline")).length,
     updating = nodes.filter((n) => inState(n, "updating")).length,
-    reported = raw.filter(
-      (n) => n.online && ["summary", "ready"].includes(n.status),
-    );
+    reported = raw.filter(reportsHealth);
   const work = reported.reduce((sum, n) => sum + n.activeCount, 0),
     active = groupedMachines(reported.filter((n) => n.activeCount > 0)).length;
   // A connected host can also be updating. Only offline hosts count as outages.
@@ -534,7 +573,7 @@ export function renderOverview() {
         </div>
         ${updating ? `<a class="stat warn-text" href="#machines" data-action="filter-machines" data-filter="updating"><span class="stat-value">${updating}</span> updating</a>` : ""}
       </div>
-      <a class="stat workload" href="#machines" data-action="filter-machines" data-filter="busy">
+      <a class="stat workload" href="#machines" data-action="filter-machines" data-filter="work">
         <span class="summary-title">${icon("activity")}Active operations</span>
         <span class="stat-value">${work}</span>
         <small>Across ${plural(active, "machine")}</small>
@@ -609,7 +648,8 @@ export const tableActions = {
   context({ node }) {
     if (!node?.hybridId) return;
     state.contexts.set(node.hybridId, node.id);
+    state.details = node.id;
     requestRender();
-    find(`.context-choice[data-id="${CSS.escape(node.id)}"]`)?.focus({ preventScroll: true });
+    find(`#dialog .context-choice[data-id="${CSS.escape(node.id)}"]`)?.focus({ preventScroll: true });
   },
 };

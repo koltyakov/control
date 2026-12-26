@@ -401,6 +401,14 @@ func run(ctx context.Context, args []string) error {
 				return err
 			}
 		}
+		if args[2] == "tasks.start" {
+			result, err := startTaskCall(ctx, c.StartTask, args[1], params, os.Stderr)
+			if err != nil {
+				return err
+			}
+			printJSON(result)
+			return nil
+		}
 		return callPrint(ctx, c, args[1], args[2], params)
 	case "diagnostics":
 		params, err := diagnosticsParams(args)
@@ -439,20 +447,8 @@ func run(ctx context.Context, args []string) error {
 			return taskStartCLI(ctx, c, args[2:])
 		}
 		if method == "list" {
-			f := flag.NewFlagSet("task list", flag.ContinueOnError)
-			limit := f.Int("limit", 100, "maximum task summaries, 1..200")
-			cursor := f.String("cursor", "", "nextCursor from the previous page")
-			tag := f.String("tag", "", "only tasks carrying this tag; the node must advertise task tags")
-			states := f.String("state", "", "only tasks in these states, separated by commas; the node must advertise task filters")
-			since := f.String("since", "", "only tasks updated within this duration, such as 2h, or since an RFC 3339 time")
-			if err := f.Parse(args[3:]); err != nil {
-				return err
-			}
-			if f.NArg() != 0 {
-				return errors.New("unexpected task list arguments")
-			}
-			params := taskPageParams(*limit, *cursor, *tag)
-			if err := filterTaskPage(params, *states, *since, time.Now()); err != nil {
+			params, err := taskListParams(args[3:])
+			if err != nil {
 				return err
 			}
 			return callPrint(ctx, c, target, "tasks.page", params)
@@ -537,6 +533,13 @@ func submit(ctx context.Context, c client.Client, target string, spec model.Task
 	}
 	// Print before sending so an interrupted submission can be reconciled.
 	fmt.Fprintln(os.Stderr, "task", spec.ID)
+	if wait {
+		// The name may mean another machine by the time the task is read.
+		var err error
+		if ctx, err = c.PinSubmission(ctx, target); err != nil {
+			return err
+		}
+	}
 	resolution, err := resolveTaskPlan(ctx, c, target, spec)
 	if err != nil {
 		return err

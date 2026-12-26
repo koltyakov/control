@@ -13,12 +13,16 @@ import (
 	"github.com/koltyakov/control/internal/wire"
 )
 
-// ErrTransientSetup matches peer setup failures that left the request unsent
-// and are expected to clear when the gateway relay, the network path, or the
-// remote peer recovers: relay maintenance drains, network changes during
-// setup, peer sessions closed during setup, gateway reconnects, and setup
-// timeouts while the caller is still waiting. It is a classification for
-// idempotent observation only; it never authorizes replaying effects.
+// ErrTransientSetup matches peer setup failures that are expected to clear when
+// the gateway, its relay, the network path, or the remote peer recovers: relay
+// maintenance drains, network changes during setup, directory lookups without
+// an answer, peer sessions closed before a request stream opened, gateway
+// reconnects, and setup timeouts while the caller is still waiting.
+//
+// Alone it authorizes repeating reads only. A relay write on an established
+// session can fail with it after request bytes left. A request with effects may
+// be repeated, unchanged and for a bounded time, only when its RPCError also has
+// outcome "not_sent", which OpenRPC sets before it writes the request.
 var ErrTransientSetup = errors.New("transient peer setup failure")
 
 // transientSetupError keeps the original message, so operators and existing
@@ -43,13 +47,22 @@ func transientSetupCause(err error) error {
 	return &transientSetupError{message: err.Error(), cause: err}
 }
 
+// setupFailure marks an error from before a request stream existed as transient
+// if it may clear. Refusals, such as an unknown node, stay permanent.
+func setupFailure(err error) error {
+	if RetryableDelivery(err) {
+		return transientSetupCause(err)
+	}
+	return err
+}
+
 // RetryableDelivery reports whether err is a local delivery failure that may
 // clear on reconnect: a transient setup failure, a stream or multiplexer that
 // broke, or a network timeout. Callers must pass only locally produced causes,
 // never errors decoded from a remote reply, and must check their own context
 // first. Use it only to repeat idempotent reads to a target that has already
 // authenticated and accepted the related request; it is not permission to
-// resend anything with effects.
+// resend anything with effects. See ErrTransientSetup for those.
 //
 // Context errors (other than a setup timeout already classified at its
 // source), TLS and certificate failures, oversized frames, and gateway

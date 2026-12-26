@@ -19,8 +19,13 @@ import (
 
 // FollowLogs resumes from a byte offset and ends at task completion or caller
 // cancellation. Cancelling a log follower never cancels the durable task. Once
-// the worker has answered, a lost connection is retried like WaitSubmitted.
+// the worker has answered, a lost connection is retried like WaitSubmitted. All
+// reads go to the machine that target names now.
 func (c Client) FollowLogs(ctx context.Context, target, id string, offset int64, dest io.Writer) error {
+	ctx, err := c.PinTarget(ctx, target)
+	if err != nil {
+		return err
+	}
 	return c.followLogs(ctx, target, id, &logPosition{offset: offset}, dest)
 }
 
@@ -63,7 +68,7 @@ func (c Client) followLogsOnce(ctx context.Context, target, id string, at *logPo
 	}
 	emit := func(chunk model.TaskLogChunk) error { return at.write(dest, chunk.Data, chunk.Offset) }
 	if peer != nil {
-		destination, err := peer.Lookup(ctx, target)
+		destination, err := lookupTarget(ctx, peer, target)
 		if err != nil {
 			return err
 		}
@@ -72,7 +77,7 @@ func (c Client) followLogsOnce(ctx context.Context, target, id string, at *logPo
 		}
 		return peer.FollowTaskLogs(ctx, destination.ID, id, offset, emit)
 	}
-	u := strings.TrimRight(c.URL, "/") + "/v1/logs?" + url.Values{"target": {target}, "id": {id}, "offset": {strconv.FormatInt(offset, 10)}}.Encode()
+	u := strings.TrimRight(c.URL, "/") + "/v1/logs?" + url.Values{"target": {pinnedTarget(ctx, target)}, "id": {id}, "offset": {strconv.FormatInt(offset, 10)}}.Encode()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return err

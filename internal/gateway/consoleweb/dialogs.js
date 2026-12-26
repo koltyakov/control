@@ -45,7 +45,10 @@ function machineMenuItems(node, drawer) {
     secrets = node.online && !node.disabled ? item("worker-secrets", "Secrets") : "",
     proxy = item("worker-proxy", "Gateway proxy"),
     separator = '<div role="separator" class="menu-separator"></div>';
-  return drawer
+  // Actions apply to one context of a Hybrid machine, so the menu names it.
+  const target = node.hybridId
+    ? `<div role="none" class="menu-target"><strong>${esc(node.name)}</strong>${node.hybridRole === "system" ? "System" : "User"} context</div>` : "";
+  return target + (drawer
     ? secrets + startup + proxy + separator + item("unregister", "Unregister", true)
     : item("details", "View details") +
       item("rename", "Rename") +
@@ -55,7 +58,7 @@ function machineMenuItems(node, drawer) {
       (!node.online && node.wakeVia ? item("wake", "Wake") : "") +
       item("toggle", node.disabled ? "Enable" : "Disable") +
       separator +
-      item("unregister", "Unregister", true);
+      item("unregister", "Unregister", true));
 }
 /** @param {FleetKey} key @param {FleetKey[]} keys @returns {string} */
 function keyMenuItems(key, keys) {

@@ -1,31 +1,45 @@
 // @ts-check
-/** @import { KeyPermission, FleetKey, FleetUser, UpdateResult, KeyRequest } from "./api.js" */
+/** @import { KeyPermission, FleetKey, FleetLock, FleetUser, UpdateResult, KeyRequest } from "./api.js" */
 /** @import { ConsoleActions } from "./state.js" */
 import { api } from "./api.js";
 import { state } from "./state.js";
-import { esc, icon, date, badge, empty, panel, table, toast } from "./ui.js";
+import { esc, icon, date, when, percent, plural, badge, empty, table, toast } from "./ui.js";
+import { updateStateText } from "./machines.js";
+import { allowanceExpired } from "./access-lock.js";
 import { formDialog, showSecret, confirmAction, accessKeyName } from "./dialogs.js";
 
 /** @param {FleetKey[]} keys @returns {string} */
-export function renderKeys(keys) {
-  const hasAccountKey = keys.some((k) => k.role === "user" && !k.revoked);
-  const needsAccountKey = state.session?.role === "user" && !hasAccountKey;
-  return panel(
-    "Fleet keys",
+export function keyPageActions(keys) {
+  const needsAccountKey = state.session?.role === "user" && !keys.some((k) => k.role === "user" && !k.revoked);
+  return `${needsAccountKey ? '<button class="secondary" data-action="replace-account-key">Issue account key</button>' : ""}<button class="primary" data-action="create-key">${icon("plus")}Create key</button>`;
+}
+// What a key may still do once a lock is on. Shown only when that can differ
+// from its permissions.
+/** @param {FleetKey} key @param {FleetLock | null} lock @returns {string} */
+function lockReach(key, lock) {
+  if (!lock || key.revoked || !lock.keys.some((k) => k.id === key.id)) return "";
+  const allowances = lock.allowances.filter((a) => a.keyId === key.id && !allowanceExpired(a));
+  if (!lock.enabled && !lock.globalEnabled && !allowances.length) return "";
+  const workers = new Set(allowances.flatMap((a) => a.machineIds)).size,
+    reach = allowances.some((a) => a.allMachines) ? "all workers" : workers ? plural(workers, "worker") : "no workers";
+  return `<small class="muted cell-detail">While locked: <a class="inline-link" href="#lock">${reach}</a></small>`;
+}
+/** @param {FleetKey[]} keys @param {FleetLock | null} lock @returns {string} */
+export function renderKeys(keys, lock) {
+  return `<section class="panel">${
     keys.length
       ? table(
-          ["Name", "Permissions", "Status", "Created", "Last used", "Key ID", ""],
+          ["Name", "Permissions", "Status", "Last used", "Created", "Key ID", ""],
           keys.map((k) => {
             const name = esc(accessKeyName(k));
             const permissions = k.permissions.filter((p) => p !== "discover").map((p) => permissionLabel[p] || p).join(", ");
             const actions = k.gatewayConfigured ? "" : `<button type="button" class="icon-button row-menu-button" data-action="key-menu" data-id="${esc(k.id)}" aria-label="Actions for ${name}" aria-haspopup="menu" aria-controls="machine-menu" aria-expanded="false">${icon("more")}</button>`;
-            return `<tr><td><strong>${name}</strong>${k.gatewayConfigured ? '<small class="muted cell-detail">Gateway configuration</small>' : ""}</td><td data-label="Permissions">${esc(permissions || "No additional permissions")}</td><td data-label="Status">${badge(k.revoked ? "Revoked" : "Active")}</td><td class="muted" data-label="Created">${esc(date(k.createdAt))}</td><td class="muted" data-label="Last used">${k.lastUsed ? esc(date(k.lastUsed)) : "No record"}</td><td class="mono muted" data-label="Key ID">${esc(k.id)}</td><td class="action-column">${actions}</td></tr>`;
+            return `<tr><td><strong>${name}</strong>${k.gatewayConfigured ? '<small class="muted cell-detail">Gateway configuration</small>' : ""}</td><td data-label="Permissions">${esc(permissions || "No additional permissions")}${lockReach(k, lock)}</td><td data-label="Status">${badge(k.revoked ? "Revoked" : "Active")}</td><td data-label="Last used">${k.lastUsed ? when(k.lastUsed) : '<span class="muted">No record</span>'}</td><td data-label="Created">${when(k.createdAt)}</td><td class="mono muted" data-label="Key ID">${esc(k.id)}</td><td class="action-column">${actions}</td></tr>`;
           }),
           "keys-table",
         )
-      : empty("No fleet keys", "Installed machines normally use invitation-bound keys."),
-    `<div class="row-actions">${needsAccountKey ? '<button class="secondary compact" data-action="replace-account-key">Issue account key</button>' : ""}<button class="secondary compact" data-action="create-key">${icon("plus")}Create key</button></div>`,
-  );
+      : empty("No fleet keys", "Installed machines normally use invitation-bound keys.")
+  }</section>`;
 }
 /** @type {Record<Exclude<KeyPermission, 'discover'>, string>} */
 const permissionLabel = {
@@ -35,23 +49,32 @@ const permissionLabel = {
 
 /** @param {FleetUser[]} items @returns {string} */
 export function renderUsers(items) {
-  return panel(
-    "Private fleet accounts",
-    table(
+  return `<section class="panel">${table(
       ["Account", "Status", "Created", ""],
       items.map(
         (u) =>
-          `<tr><td><strong>${esc(u.name)}</strong></td><td>${badge(u.disabled ? "Disabled" : "Enabled")}</td><td class="muted">${esc(date(u.createdAt))}</td><td class="action-column">${!u.disabled && u.id !== "legacy" ? `<div class="row-actions"><button class="secondary compact" data-action="reset-password" data-name="${esc(u.name)}">Set browser password</button><button class="secondary compact" data-action="disable-user" data-id="${esc(u.id)}" data-name="${esc(u.name)}">Disable</button></div>` : u.id === "legacy" ? '<span class="muted">Operator fleet</span>' : ""}</td></tr>`,
+          `<tr><td><strong>${esc(u.name)}</strong></td><td>${badge(u.disabled ? "Disabled" : "Enabled")}</td><td>${when(u.createdAt)}</td><td class="action-column">${!u.disabled && u.id !== "legacy" ? `<div class="row-actions"><button class="secondary compact" data-action="reset-password" data-name="${esc(u.name)}">Set browser password</button><button class="secondary compact" data-action="disable-user" data-id="${esc(u.id)}" data-name="${esc(u.name)}">Disable</button></div>` : u.id === "legacy" ? '<span class="muted">Operator fleet</span>' : ""}</td></tr>`,
       ),
-    ),
-    `<button class="secondary compact" data-action="create-user">${icon("plus")}Create account</button>`,
-  );
+    )}</section>`;
+}
+/** @returns {string} */
+export function userPageActions() {
+  return `<button class="primary" data-action="create-user">${icon("plus")}Create account</button>`;
+}
+/** @returns {string} */
+export function updatePageActions() {
+  return '<button class="secondary" data-action="check-release">Check for release</button>';
 }
 /** @param {UpdateResult} result @param {string} id @returns {string} */
 function updateName(result, id) {
   return result.nodeNames?.[id] || state.snapshot?.nodes.find((n) => n.id === id)?.name || "";
 }
 
+// The operator's snapshot covers only their own fleet.
+/** @param {string} id @returns {boolean} */
+function ownMachine(id) {
+  return !!state.snapshot?.nodes.some((n) => n.id === id);
+}
 /** @param {UpdateResult} result @returns {string} */
 function updateAlerts(result) {
   const d = result.deployment, failure = result.releaseFailure;
@@ -65,8 +88,8 @@ function updateAlerts(result) {
         const name = updateName(result, id), deadline = result.offlineCommitDeadlines?.[id];
         const detail = deadline
           ? `Offline. If it stays offline, other machines can update after ${date(deadline)}.`
-          : `Last reported state: ${result.nodeProgress?.[id] || result.nodes[id]?.state || "awaiting status"}.`;
-        messages.push(`<strong>${esc(name || id)}</strong> ${name ? `<span class="mono">(${esc(id.slice(0, 12))})</span> ` : ""}${esc(detail)}`);
+          : `${updateStateText(result.nodeProgress?.[id] || result.nodes[id]?.state || "awaiting-status")}.`;
+        messages.push(`<strong>${esc(name || id)}</strong> ${name ? `<span class="mono">(${esc(id.slice(0, 12))})</span> ` : ""}${esc(detail)}${ownMachine(id) ? ` <button class="inline-link" data-action="details" data-id="${esc(id)}">View machine</button>` : ""}`);
       }
     } else {
       messages.push(`<strong>New releases are blocked.</strong> ${esc(result.publicationBlocker)}`);
@@ -78,64 +101,84 @@ function updateAlerts(result) {
   if (phase === "waiting-proxy") messages.push("Gateway restart pending while a proxy and its connected machines finish maintenance.");
   if (phase === "waiting-compatibility") messages.push("Gateway restart blocked. A connected machine must update first to support the new gateway protocol.");
   if (phase === "waiting-downloads") messages.push("Gateway restart pending while machines download the update.");
-  if (phase === "waiting-relays") messages.push(`Gateway restart pending while traffic drains. Relay connections: ${esc(gateway?.relayCarriers ?? 0)}. Active requests: ${esc(gateway?.activeRequests ?? 0)}.`);
-  return messages.length ? `<div class="notice update-alert" role="status">${messages.map(m => `<p>${m}</p>`).join("")}</div>` : "";
+  if (phase === "waiting-relays") messages.push(`Gateway restart pending while traffic drains. Relay connections: ${esc(gateway?.relayCarriers ?? "not reported")}. Active requests: ${esc(gateway?.activeRequests ?? "not reported")}.`);
+  const failed = !!failure || !!d?.error;
+  return messages.length ? `<div class="notice update-alert${failed ? " failed" : ""}" role="status">${messages.map(m => `<p>${m}</p>`).join("")}</div>` : "";
 }
 
 /** @type {Record<string, string>} */
-const progressLabel = {
-  "unsupported-platform": "Unsupported platform. The selected bundle has no build for this machine, so it keeps its current version.",
+const gatewayStates = {
+  applied: "Updated", complete: "Updated", staging: "Staging", draining: "Draining", switching: "Restarting", error: "Failed",
+  "waiting-nodes": "Waiting for machines", "waiting-proxy": "Waiting for a proxy", "waiting-recovery": "Waiting for recovery",
+  "waiting-compatibility": "Waiting for a machine to update", "waiting-downloads": "Waiting for downloads", "waiting-relays": "Waiting for relay traffic",
 };
+// Rows that hold up a rollout come first, finished ones last.
+const updateGroups = ["Blocking releases", "Failed", "Recovery pending", "In progress", "Deferred", "Skipped", "Updated"];
 
 /** @param {UpdateResult} result @returns {string} */
 export function renderUpdates(result) {
-  const d = result.deployment;
+  const d = result.deployment,
+    recovery = d?.recoveryPending || {},
+    deferred = d?.deferred || [],
+    progressOf = /** @param {string} id */ (id) => result.nodeProgress?.[id] || result.nodes[id]?.state || "",
+    // Skipped machines may never have reported a status, and none of them will
+    // update on reconnecting.
+    skipped = Object.keys(result.nodeProgress || {}).filter((id) => progressOf(id) === "unsupported-platform"),
+    ids = [...new Set([...Object.keys(result.nodes), ...deferred, ...Object.keys(recovery), ...skipped])];
+  /** @param {string} id @returns {[string, string]} The group, then the state in words. */
+  const place = (id) => {
+    const progress = progressOf(id),
+      text = updateStateText(progress || "awaiting-status");
+    if (skipped.includes(id)) return ["Skipped", "Unsupported platform. The selected bundle has no build for this machine, so it keeps its current version."];
+    if (recovery[id]) return ["Recovery pending", `Recovery pending for ${recovery[id].target.version}. This machine does not block publication.`];
+    if (result.publicationBlocker && d?.inFlight?.includes(id)) return ["Blocking releases", text];
+    if (deferred.includes(id)) return ["Deferred", "Offline. Updates when it reconnects."];
+    if (progress === "error") return ["Failed", text];
+    return [["applied", "complete"].includes(progress) ? "Updated" : "In progress", text];
+  };
+  /** @type {Map<string, string[]>} */
+  const groups = new Map(updateGroups.map((name) => [name, []]));
+  for (const id of ids) {
+    const s = result.nodes[id] || {},
+      name = updateName(result, id),
+      [group, detail] = place(id);
+    // The operator's fleet snapshot omits other fleets. Use the same global
+    // observation as progress, even when the machine has no visible name.
+    const admission = group === "Deferred" ? "unknown" : result.nodeAdmission?.[id];
+    const label = admission === "paused" ? "Paused" : admission === "open" ? "Open" : "Unknown";
+    const title = name ? `<strong>${esc(name)}</strong><small class="mono muted id-line">${esc(id.slice(0, 16))}</small>` : `<span class="mono">${esc(id)}</span>`;
+    groups.get(group)?.push(`<tr data-node="${esc(id)}"><td>${ownMachine(id) ? `<button class="row-link" data-action="details" data-id="${esc(id)}">${title}</button>` : title}</td><td data-label="Version">${esc(s.software?.version || "Not reported")}</td><td data-label="State">${esc(detail)}${s.error ? `<small class="error-text cell-detail">${esc(s.error)}</small>` : ""}</td><td data-label="Admission"${label === "Unknown" ? ' class="muted"' : ""}>${label}</td></tr>`);
+  }
+  const count = /** @param {string} name */ (name) => groups.get(name)?.length || 0,
+    updated = count("Updated"),
+    stuck = count("Failed") + count("Recovery pending"),
+    active = count("Blocking releases") + count("In progress"),
+    waiting = count("Deferred"),
+    total = updated + stuck + active + waiting;
+  /** @param {number} value @param {string} kind @returns {string} */
+  const bar = (value, kind) => value ? `<svg width="${percent(value, total)}%" class="${kind}"></svg>` : "";
+  /** @param {number} value @param {string} label @returns {string} */
+  const legend = (value, label) => value ? `<span><strong>${value}</strong> ${label}</span>` : "";
+  const gateway = result.gatewayUpdate?.state || d?.gatewayState || "staging",
+    version = esc(d?.manifest?.version);
   const body = d
-    ? `<dl class="metadata padded"><dt>Selected version</dt><dd>${esc(d.manifest?.version)}</dd><dt>Phase</dt><dd>${badge(d.phase === "complete" ? "Complete" : d.phase === "failed" ? "Failed" : d.phase)}</dd><dt>Gateway</dt><dd>${esc(result.gatewayUpdate?.state || d.gatewayState || "Staging")}</dd><dt>Source</dt><dd>${esc(d.source)}</dd><dt>Updated</dt><dd>${esc(date(d.updatedAt))}</dd><dt>Deployment ID</dt><dd class="mono">${esc(d.id)}</dd></dl>`
+    ? `<div class="rollout">
+        <div class="rollout-heading"><h2>${d.phase === "complete" ? `${version} is rolled out` : d.error ? `Rollout of ${version} stopped` : `Rolling out ${version}`}</h2><span class="muted">${esc(d.source)} · Last change ${when(d.updatedAt)}</span></div>
+        ${total ? `<div class="availability-bar" aria-hidden="true">${bar(updated, "online")}${bar(active, "active")}${bar(stuck, "failed")}${bar(waiting, "offline")}</div>` : ""}
+        <div class="rollout-legend">${legend(updated, "updated")}${legend(active, "in progress")}${legend(stuck, "need a look")}${legend(waiting, "deferred until they reconnect")}${legend(count("Skipped"), "skipped, no build in this bundle")}<span>Gateway <strong>${esc((gatewayStates[gateway] || gateway).toLowerCase())}</strong></span></div>
+      </div>
+      <details class="disclosure" id="deployment-details"><summary>Deployment details</summary><dl class="metadata"><dt>Deployment ID</dt><dd class="mono">${esc(d.id)}</dd><dt>Phase</dt><dd>${esc(d.phase)}</dd><dt>Last change</dt><dd>${esc(date(d.updatedAt))}</dd><dt>How it rolls out</dt><dd>Idle machines update on their own, up to two contexts at a time. Busy ones wait. The gateway waits separately for relay traffic to drain.</dd><dt>Development builds</dt><dd>Publish a bundle with <code>control update push DIR</code>. Browser access does not bypass binary verification or maintenance admission.</dd></dl></details>`
     : empty(
         "No selected deployment",
         "Publish a bundle through the CLI or check for a stable release.",
       );
-  const deferred = new Set(d?.deferred || []);
-  const recovery = d?.recoveryPending || {};
-  const acknowledgments = { ...result.nodes };
-  for (const id of deferred) acknowledgments[id] ||= {};
-  for (const id of Object.keys(recovery)) {
-    acknowledgments[id] ||= {};
-    deferred.delete(id);
-  }
-  const unsupported = Object.entries(result.nodeProgress || {}).filter(([, progress]) => progress === "unsupported-platform");
-  // Skipped machines may never have reported a status, and none of them will
-  // update on reconnecting.
-  for (const [id] of unsupported) {
-    acknowledgments[id] ||= {};
-    deferred.delete(id);
-  }
-  const rows = Object.entries(acknowledgments).map(([id, s]) => {
-    const name = updateName(result, id);
-    const progress = result.nodeProgress?.[id] || s.state;
-    const pending = recovery[id];
-    const detail = pending ? `Recovery pending for ${pending.target.version}. This machine does not block publication.`
-      : deferred.has(id) ? "Deferred, awaiting confirmation" : progressLabel[progress || ""] || progress || "Awaiting status";
-    // The operator's fleet snapshot omits other fleets. Use the same global
-    // observation as progress, even when the machine has no visible name.
-    const admission = deferred.has(id) ? "unknown" : result.nodeAdmission?.[id];
-    const label = admission === "paused" ? "Paused" : admission === "open" ? "Open" : "Unknown";
-    return `<tr><td>${name ? `<strong>${esc(name)}</strong><small class="mono muted id-line">${esc(id.slice(0, 16))}</small>` : `<span class="mono">${esc(id)}</span>`}</td><td>${esc(s.software?.version)}</td><td>${esc(detail)}</td><td>${label}</td><td${s.error ? "" : ' class="muted"'}>${esc(s.error || "None")}</td></tr>`;
-  });
+  const rows = [...groups].filter(([, list]) => list.length).map(([name, list]) =>
+    `<tbody><tr class="group-row"><th scope="colgroup" colspan="4">${name} <span>${list.length}</span></th></tr>${list.join("")}</tbody>`);
   return (
     updateAlerts(result) +
-    panel(
-      "Managed software",
-      body,
-      '<button class="secondary compact" data-action="check-release">Check for release</button>',
-    ) +
-    `<p class="notice">Idle nodes update independently, up to two contexts at a time. Busy nodes remain pending. The gateway separately waits for relay traffic to drain. ${deferred.size ? `${deferred.size} offline participant(s) deferred; they will update when they reconnect. ` : ""}${unsupported.length ? `${unsupported.length} machine(s) have no build in this bundle and are skipped. ` : ""}Publish development bundles with <code>control update push DIR</code>. Browser access does not bypass binary verification or maintenance admission.</p>` +
+    `<section class="panel">${body}</section>` +
     (rows.length
-      ? panel(
-          "Node acknowledgments",
-          table(["Machine", "Version", "State", "Admission", "Error"], rows),
-        )
+      ? `<section class="panel"><div class="table-wrap" role="region" aria-label="Machines" tabindex="0"><table class="updates-table"><thead><tr><th scope="col">Machine</th><th scope="col">Version</th><th scope="col">State</th><th scope="col">Admission</th></tr></thead>${rows.join("")}</table></div></section>`
       : "")
   );
 }

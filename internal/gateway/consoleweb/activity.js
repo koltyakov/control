@@ -3,51 +3,51 @@
 /** @import { ConsoleActions } from "./state.js" */
 import { api } from "./api.js";
 import { state, requestRender } from "./state.js";
-import { $, find, esc, date, plural, empty, table, toast } from "./ui.js";
+import { $, find, esc, date, plural, toneBadge, empty, table, toast } from "./ui.js";
 import { formDialog } from "./dialogs.js";
 
-/** @type {Record<string, [string, string]>} */
+/** @type {Record<string, string>} */
 const auditActions = {
-  "session.signin": ["Signed in", "good"],
-  "session.signin_failed": ["Sign-in failed", "bad"],
-  "session.signout": ["Signed out", ""],
-  "key.create": ["Created key", "good"],
-  "key.rename": ["Renamed key", ""],
-  "key.revoke": ["Revoked key", "bad"],
-  "key.reactivate": ["Reactivated key", "warn"],
-  "key.remove": ["Removed revoked key", ""],
-  "invitation.create": ["Created invitation", "good"],
-  "invitation.revoke": ["Revoked invitation", "bad"],
-  "invitation.clear": ["Cleared invitation history", ""],
-  "audit.clear": ["Cleared activity log", "warn"],
-  "machine.enroll": ["Enrolled machine", "good"],
-  "machine.rename": ["Renamed machine", ""],
-  "machine.labels": ["Changed machine labels", ""],
-  "machine.enable": ["Enabled machine", "good"],
-  "machine.disable": ["Disabled machine", "warn"],
-  "machine.unregister": ["Unregistered machine", "bad"],
-  "machine.wake": ["Sent wake packet", ""],
-  "machine.startup": ["Requested startup context", ""],
-  "machine.secrets.set": ["Set worker secret", ""],
-  "machine.secrets.delete": ["Deleted worker secret", ""],
-  "machine.proxy.configure": ["Requested proxy change", ""],
-  "proxy.dependency.retire": ["Confirmed proxy retirement", ""],
-  "proxy.dependency.release": ["Released proxy dependency", "warn"],
-  "account.create": ["Created account", "good"],
-  "account.disable": ["Disabled account", "bad"],
-  "account.password": ["Set browser password", ""],
-  "update.publish": ["Published update", "warn"],
-  "update.check": ["Checked for release", ""],
-  "gateway.backup": ["Backed up gateway database", "warn"],
-  "vault.enable": ["Enabled fleet lock", "good"],
-  "vault.lock": ["Locked fleet", "good"],
-  "vault.disable": ["Disabled fleet lock", "warn"],
-  "vault.unlock": ["Disabled fleet lock", "warn"],
-  "vault.pause": ["Paused fleet lock", "warn"],
-  "vault.allow": ["Added lock allowance", ""],
-  "vault.revoke": ["Revoked lock allowance", ""],
-  "vault.profile_label": ["Changed saved client name", ""],
-  "vault.gateway": ["Changed operator lock", "warn"],
+  "session.signin": "Signed in",
+  "session.signin_failed": "Sign-in failed",
+  "session.signout": "Signed out",
+  "key.create": "Created key",
+  "key.rename": "Renamed key",
+  "key.revoke": "Revoked key",
+  "key.reactivate": "Reactivated key",
+  "key.remove": "Removed revoked key",
+  "invitation.create": "Created invitation",
+  "invitation.revoke": "Revoked invitation",
+  "invitation.clear": "Cleared invitation history",
+  "audit.clear": "Cleared activity log",
+  "machine.enroll": "Enrolled machine",
+  "machine.rename": "Renamed machine",
+  "machine.labels": "Changed machine labels",
+  "machine.enable": "Enabled machine",
+  "machine.disable": "Disabled machine",
+  "machine.unregister": "Unregistered machine",
+  "machine.wake": "Sent wake packet",
+  "machine.startup": "Requested startup context",
+  "machine.secrets.set": "Set worker secret",
+  "machine.secrets.delete": "Deleted worker secret",
+  "machine.proxy.configure": "Requested proxy change",
+  "proxy.dependency.retire": "Confirmed proxy retirement",
+  "proxy.dependency.release": "Released proxy dependency",
+  "account.create": "Created account",
+  "account.disable": "Disabled account",
+  "account.password": "Set browser password",
+  "update.publish": "Published update",
+  "update.check": "Checked for release",
+  "gateway.backup": "Backed up gateway database",
+  "vault.enable": "Enabled fleet lock",
+  "vault.lock": "Locked fleet",
+  "vault.disable": "Disabled fleet lock",
+  "vault.unlock": "Disabled fleet lock",
+  "vault.pause": "Paused fleet lock",
+  "vault.allow": "Added lock allowance",
+  "vault.revoke": "Revoked lock allowance",
+  "vault.profile_label": "Changed saved client name",
+  "vault.gateway": "Changed operator lock",
 };
 /** @param {number} [before] @returns {`audit?${string}`} */
 export function auditPath(before = 0) {
@@ -100,8 +100,9 @@ function renderActivity() {
       ...(operator ? [["update", "Updates"], ["gateway", "Gateway"]] : []),
     ];
   const rows = (data?.events || []).map((e) => {
-    const [label, tone] = auditActions[e.action] || [e.action, ""];
-    return `<tr><td class="muted" title="${esc(date(e.at))}">${esc(stamp(e.at))}</td><td><span class="badge ${tone}"><span class="status-dot"></span>${esc(label)}</span>${e.detail ? `<small class="muted cell-detail">${esc(e.detail)}</small>` : ""}</td><td${e.targetId ? ` title="${esc(e.targetId)}"` : ""}>${e.target ? `<strong>${esc(e.target)}</strong>` : '<span class="muted">—</span>'}</td><td><span>${esc(e.actor || "Unknown")}</span><small class="muted cell-detail">${esc(e.via)}${e.keyId && e.keyId !== "superuser" ? " · " + esc(e.keyId.slice(0, 12)) : ""}</small></td><td class="mono muted">${esc(e.sourceIp || "—")}</td>${operator ? `<td class="muted">${esc(e.userId === "legacy" ? "Operator" : e.fleet || e.userId)}</td>` : ""}</tr>`;
+    const label = auditActions[e.action] || e.action,
+      failed = e.action === "session.signin_failed";
+    return `<tr><td class="muted" title="${esc(date(e.at))}">${esc(stamp(e.at))}</td><td>${failed ? toneBadge(label, "bad", "warning") : `<span>${esc(label)}</span>`}${e.detail ? `<small class="muted cell-detail">${esc(e.detail)}</small>` : ""}</td><td${e.targetId ? ` title="${esc(e.targetId)}"` : ""}>${e.target ? `<strong>${esc(e.target)}</strong>` : '<span class="muted">—</span>'}</td><td><span>${esc(e.actor || "Unknown")}</span><small class="muted cell-detail">${esc(e.via)}${e.keyId && e.keyId !== "superuser" ? " · " + esc(e.keyId.slice(0, 12)) : ""}</small></td><td class="mono muted">${esc(e.sourceIp || "—")}</td>${operator ? `<td class="muted">${esc(e.userId === "legacy" ? "Operator" : e.fleet || e.userId)}</td>` : ""}</tr>`;
   });
   const body = !data
     ? empty("Loading activity", "Reading the audit log from the gateway.")
@@ -121,7 +122,12 @@ function renderActivity() {
           state.auditCategory ? "No matching activity" : "No activity yet",
           "Sign-ins and management changes appear here as they happen.",
         );
-  return `<section class="panel"><div class="table-tools"><select id="audit-category" class="filter" aria-label="Filter activity">${categories.map(([value, text]) => `<option value="${value}" ${value === state.auditCategory ? "selected" : ""}>${text}</option>`).join("")}</select><span class="result-count">${data ? plural(data.events.length, "event") + (data.next ? " loaded" : "") : ""}</span><span class="audit-actions">${data?.events.length ? '<button class="secondary compact" data-action="clear-audit">Clear log</button>' : ""}</span></div>${body}<div class="audit-footer">${data?.next ? '<button class="secondary compact" data-action="audit-more">Load older</button>' : ""}</div></section>`;
+  return `<section class="panel"><div class="table-tools"><select id="audit-category" class="filter" aria-label="Filter activity">${categories.map(([value, text]) => `<option value="${value}" ${value === state.auditCategory ? "selected" : ""}>${text}</option>`).join("")}</select><span class="result-count">${data ? plural(data.events.length, "event") + (data.next ? " loaded" : "") : ""}</span></div>${body}<div class="audit-footer">${data?.next ? '<button class="secondary compact" data-action="audit-more">Load older</button>' : ""}</div></section>`;
+}
+
+/** @param {AuditPage} data @returns {string} */
+export function activityPageActions(data) {
+  return data.events.length || state.auditCategory ? '<button class="secondary" data-action="clear-audit">Clear activity…</button>' : "";
 }
 
 /** @param {HTMLElement} content @returns {void} */
@@ -134,12 +140,16 @@ export function renderActivityPage(content) {
     for (const selector of [
       ".table-wrap, .empty",
       ".result-count",
-      ".audit-actions",
       ".audit-footer",
     ]) {
       $(selector, content).replaceWith($(selector, template.content));
     }
   }
+}
+
+/** @param {string} days @returns {string} */
+function clearLabel(days) {
+  return days ? `Remove events older than ${days} days` : "Remove all events";
 }
 
 /** @satisfies {ConsoleActions} */
@@ -167,8 +177,8 @@ export const activityActions = {
   "clear-audit"() {
     const operator = state.session?.role === "superuser";
     formDialog(
-      "Clear activity log",
-      `<p>Remove events from ${operator ? "every fleet" : "this fleet"}. A record of the clearing stays in each fleet it affects.</p><label>Remove<select name="keep"><option value="">All events</option><option value="7">Events older than 7 days</option><option value="30">Events older than 30 days</option></select></label>`,
+      operator ? "Clear activity for all fleets" : "Clear activity",
+      `<p>This removes events from ${operator ? "every fleet on this gateway" : "this fleet"}. The filter on the page does not limit it. ${operator ? "Each affected fleet" : "The log"} keeps a record that it was cleared.</p><label>Remove<select name="keep"><option value="30">Events older than 30 days</option><option value="7">Events older than 7 days</option><option value="">All events</option></select></label>`,
       async (fields, current) => {
         const days = Number(fields.keep);
         const result = await api(
@@ -185,8 +195,12 @@ export const activityActions = {
         state.auxiliary = null;
         toast("Removed " + plural(result.removed, "event"));
       },
-      "Clear log",
+      clearLabel("30"),
       true,
     );
+    const keep = $('#modal-form select[name="keep"]');
+    keep.addEventListener("change", () => {
+      $("#modal-form button[type=submit]").textContent = clearLabel(keep.value);
+    });
   },
 };

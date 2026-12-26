@@ -74,8 +74,7 @@
   gap: 6px;
   white-space: nowrap;
 }
-.resource-label .icon,
-.sort-button > .icon {
+.resource-label .icon {
   width: 14px;
   height: 14px;
   stroke-width: 1.75;
@@ -159,6 +158,12 @@
 .availability-bar .restarting {
   background: var(--bar-warn);
 }
+.availability-bar .active {
+  background: var(--bar);
+}
+.availability-bar .failed {
+  background: var(--bar-bad);
+}
 .availability-bar .offline {
   background: color-mix(in srgb, var(--muted) 35%, var(--track));
 }
@@ -187,6 +192,7 @@
 }
 
 .sort-button {
+  vertical-align: middle;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -195,6 +201,11 @@
   color: inherit;
   font-size: inherit;
   font-weight: inherit;
+}
+.sort-button > .icon {
+  width: 14px;
+  height: 14px;
+  stroke-width: 1.75;
 }
 .sort-button > span {
   color: var(--subtle);
@@ -227,6 +238,14 @@
   .machine-table tbody :focus {
     scroll-margin-top: 46px;
   }
+}
+.counter-heads {
+  margin-top: 1px;
+  font-size: 11px;
+  font-weight: 500;
+}
+.machine-table tr:hover :is(.counter.zero, .unknown) {
+  color: var(--muted);
 }
 /* Leave the name the remaining space. Live text must not resize the tracks. */
 .machine-table table {
@@ -283,27 +302,6 @@
 .machine-drawer .metadata meter {
   flex: 1;
   min-width: 0;
-}
-.machine-table .badge {
-  padding: 2px 8px;
-  border-radius: 6px;
-  font-size: 12px;
-  font-weight: 600;
-}
-.machine-table .badge.good {
-  background: var(--accent-soft);
-}
-.machine-table .badge.warn {
-  background: var(--yellow-soft);
-}
-.machine-table .badge.bad {
-  background: var(--red-soft);
-}
-.machine-table .badge .status-dot {
-  width: 6px;
-  height: 6px;
-  margin-right: 6px;
-  box-shadow: none;
 }
 .machine-table .status-column small,
 .machine-table .resource-column small {
@@ -416,8 +414,8 @@
 .machine-title {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
-  gap: 4px;
+  align-items: baseline;
+  gap: 2px 8px;
   min-width: 0;
 }
 .proxy-tags {
@@ -426,39 +424,63 @@
   gap: 8px;
   margin-top: 12px;
 }
-.context-tag {
-  display: inline-flex;
-  align-items: center;
+/* Plain words, so they do not compete with the machine name. */
+.proxy-tag {
   flex-shrink: 0;
-  height: 19px;
-  padding: 0 4px;
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  background: transparent;
   color: var(--muted);
   font-size: 11px;
-  font-weight: 400;
-  line-height: 17px;
+  line-height: 16px;
   white-space: nowrap;
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
 }
-.context-choice > span {
-  position: relative;
+/* What kind of installation this is, at a glance. Not a control. */
+.install-icon {
+  flex-shrink: 0;
+  align-self: center;
+  color: var(--muted);
+}
+.install-icon .icon {
+  width: 14px;
+  height: 14px;
+  stroke-width: 2;
+}
+.install-icon.offline {
+  opacity: 0.45;
+}
+.install-icon + .install-icon {
+  margin-left: -4px;
+}
+.context-switch {
+  display: inline-flex;
+  gap: 16px;
+}
+.context-choice {
+  padding: 0;
+  background: transparent;
+  color: var(--muted);
   font-weight: 500;
 }
-.context-choice[aria-pressed="true"] > span,
-.context-choice:hover > span {
+.context-choice > span {
+  display: inline-block;
+}
+.context-choice:hover {
   color: var(--action);
 }
-.context-choice.offline > span::after {
-  content: "";
-  position: absolute;
-  top: 50%;
-  left: 0;
-  right: 0;
-  height: 1px;
-  background: currentColor;
-  transform: translateY(-50%);
-  pointer-events: none;
+.context-choice[aria-pressed="true"] {
+  color: var(--action);
+}
+.context-choice[aria-pressed="true"] > span {
+  box-shadow: 0 1.5px currentColor;
+}
+.context-choice small {
+  margin-left: 5px;
+  color: var(--muted);
+  font-weight: 400;
+}
+.machine-drawer .proxy-tag {
+  font-size: 13px;
+  line-height: 20px;
 }
 .machine-name {
   display: block;
@@ -469,7 +491,6 @@
   background: transparent;
   color: var(--text);
   padding: 0;
-  margin-right: 3px;
   font-size: 14px;
   font-weight: 600;
   text-align: left;
@@ -480,6 +501,8 @@ tr:hover .machine-name {
 .machine-table small {
   display: block;
   margin-top: 2px;
+}
+.machine-table small:not(.warn-text) {
   color: var(--muted);
 }
 .machine-table .resource-column small {
@@ -531,7 +554,7 @@ tr:hover .machine-name {
     gap: 12px;
   }
 }
-@media (max-width: 1024px) {
+@media (max-width: 1200px) {
   .machine-version {
     display: none;
   }
@@ -598,11 +621,13 @@ tr:hover .machine-name {
   .machine-table thead {
     display: none;
   }
+  /* Name, then state, then the readings, each on its own line. */
   .machine-table tr {
+    position: relative;
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr)) minmax(94px, 1fr);
-    gap: 12px;
-    padding: 14px 16px;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 2px 14px;
+    padding: 10px 16px 12px;
     border-top: 1px solid var(--border);
   }
   .machine-table tr:first-child {
@@ -616,38 +641,54 @@ tr:hover .machine-name {
     min-width: 0;
   }
   .machine-table .name-column {
-    grid-column: 1 / 3;
+    grid-column: 1 / -1;
     width: auto;
   }
-  .machine-table tr .status-column {
-    grid-row: 1;
-    grid-column: 3;
-    justify-self: end;
-    text-align: right;
-    margin-right: 22px;
-    overflow-wrap: anywhere;
+  .machine-table tr td.name-column {
+    padding: 0 36px 0 46px;
+  }
+  .machine-table .machine-drag-handle {
+    position: absolute;
+    top: 12px;
+    left: 16px;
+  }
+  .machine-table .machine-platform {
+    display: none;
+  }
+  .machine-table tr td.status-column {
+    grid-column: 1 / -1;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 2px 8px;
+    padding-left: 46px;
+  }
+  .machine-table .status-column small {
+    margin: 0;
+    font-size: 13px;
   }
   .machine-table .machine-actions {
-    grid-row: 1;
-    grid-column: 3;
-    justify-self: end;
-    margin-right: -10px;
+    position: absolute;
+    top: 8px;
+    right: 6px;
+    width: auto;
   }
-  .machine-table .badge {
-    padding-inline: 6px;
+  .machine-table .machine-menu-button {
+    min-width: 40px;
+    min-height: 40px;
+  }
+  .machine-table tr td.resource-column {
+    margin-top: 6px;
   }
   .machine-table .gpu-column {
     grid-column: 1 / -1;
     order: 1;
   }
   .machine-table .connection-column,
-  .machine-table .gpu-column:has(> .unknown) {
-    display: none;
-  }
+  .machine-table .gpu-column:has(> .unknown),
   .machine-table :is(.cpu-column, .memory-column, .disk-column) small,
-  .machine-table .machine-title > .context-tag:not(.context-choice):not(.proxy-tag),
-  .machine-table .status-column .badge.good + small,
-  .machine-table .status-column .badge.bad + small {
+  /* Without readings there is nothing under three dashes. */
+  .machine-table tr:not(:has(meter)) .resource-column {
     display: none;
   }
   .resource-column::before {
@@ -678,10 +719,10 @@ tr:hover .machine-name {
     border-top: 1px solid var(--border);
   }
   .machine-table tr {
-    column-gap: 8px;
+    column-gap: 10px;
     padding-inline: 12px;
   }
-  .machine-cell {
-    gap: 8px;
+  .machine-table .machine-drag-handle {
+    left: 12px;
   }
 }

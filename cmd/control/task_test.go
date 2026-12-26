@@ -30,6 +30,9 @@ func captureTaskStderr(t *testing.T) *os.File {
 	return f
 }
 
+// testWorkerID is the machine ID of "worker" in tests with a fake local API.
+var testWorkerID = strings.Repeat("ab", 32)
+
 func TestTaskStartWait(t *testing.T) {
 	t.Setenv("CONTROL_HOME", t.TempDir())
 	for _, tc := range []struct {
@@ -63,6 +66,7 @@ func TestTaskStartWait(t *testing.T) {
 			}
 			var starts, gets atomic.Int32
 			var accepted model.Task
+			target := "worker"
 			var mu sync.Mutex
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				mu.Lock()
@@ -73,11 +77,20 @@ func TestTaskStartWait(t *testing.T) {
 					w.WriteHeader(http.StatusBadRequest)
 					return
 				}
-				if call.Target != "worker" || r.URL.Path != "/v1/call" {
+				if call.Target != target || r.URL.Path != "/v1/call" {
 					t.Errorf("unexpected route: %s %s", r.URL.Path, call.Target)
 				}
 				task := model.Task{}
 				switch call.Method {
+				case "node.describe":
+					// The machine is resolved before a submission that is waited
+					// for, and everything after it goes to that machine.
+					if starts.Load() != 0 || len(tc.flags) == 0 || tc.flags[0] != "--wait" {
+						t.Error("unexpected name resolution")
+					}
+					target = testWorkerID
+					_ = json.NewEncoder(w).Encode(model.Response{Result: model.JSON(map[string]string{"id": testWorkerID})})
+					return
 				case "tasks.start":
 					starts.Add(1)
 					var got model.TaskSpec
@@ -192,6 +205,8 @@ func TestTaskStartWaitUncertainOutcome(t *testing.T) {
 				}
 				response := model.Response{}
 				switch call.Method {
+				case "node.describe":
+					response.Result = model.JSON(map[string]string{"id": testWorkerID})
 				case "tasks.start":
 					starts.Add(1)
 					if err := json.Unmarshal(call.Params, &retained.Spec); err != nil {

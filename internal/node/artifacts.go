@@ -759,7 +759,13 @@ func (n *Node) artifactMethod(ctx context.Context, caller, method string, args j
 		if err != nil {
 			return nil, err
 		}
-		peer, err := n.Peer.Resolve(ctx, q.Target)
+		resolve := n.Peer.Resolve
+		if method == "artifacts.grant" {
+			// A grant names an identity, which need not be online to receive it.
+			// After a gateway restart a recipient may still be reconnecting.
+			resolve = n.Peer.Lookup
+		}
+		peer, err := resolve(ctx, q.Target)
 		if err != nil {
 			return nil, err
 		}

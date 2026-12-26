@@ -325,10 +325,6 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.notice-read {
-  display: flex;
-  gap: 8px;
-}
 /* Filters and the loaded/unread count can be wider than the panel above the
    narrow layout, such as at 768px with a scrollbar. The count then moves to
    its own line, still right-aligned, instead of overflowing. */
@@ -423,9 +419,6 @@
   .notice-chevron {
     grid-column: 4;
     grid-row: 1;
-  }
-  .notices .panel-heading {
-    flex-wrap: wrap;
   }
   .notice-item {
     align-items: start;

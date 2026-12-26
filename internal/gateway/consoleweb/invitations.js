@@ -3,7 +3,7 @@
 /** @import { ConsoleActions } from "./state.js" */
 import { api } from "./api.js";
 import { state } from "./state.js";
-import { $, find, errorMessage, esc, icon, date, osName, plural, badge, empty, panel, table, enhanceSelects, toast } from "./ui.js";
+import { $, find, errorMessage, esc, icon, date, when, timeLeft, osName, plural, badge, empty, table, enhanceSelects, toast } from "./ui.js";
 import { formDialog, showSecret, confirmAction, canChangeStartup } from "./dialogs.js";
 import { proxyWorkers, readyEndpoints, proxyFields, proxyWorkerName } from "./proxy.js";
 
@@ -20,7 +20,7 @@ function clearable(items) {
 function inviteAction(i, status) {
   if (status === "Redeemed")
     return state.snapshot?.nodes.some((n) => n.id === i.redeemedId)
-      ? `<button class="secondary compact" data-action="details" data-id="${esc(i.redeemedId)}">Open machine</button>`
+      ? `<button class="secondary compact" data-action="details" data-id="${esc(i.redeemedId)}">View machine</button>`
       : "";
   return status === "Pending"
     ? `<button class="secondary compact" data-action="revoke-invite" data-id="${esc(i.id)}">Revoke</button>`
@@ -66,18 +66,20 @@ export function renderInvitations(items) {
         : Date.now() > new Date(i.expiresAt).getTime()
           ? "Expired"
           : "Pending";
-    return `<tr><td><strong>${esc(i.name || "Target hostname")}</strong>${i.autoName ? '<small class="muted"> · Automatic name</small>' : ""}${i.gatewayProxy ? `<small class="muted"> · Via ${esc(proxyWorkerName(i.gatewayProxy))} at ${esc(i.gatewayProxy.url)}</small>` : ""}</td><td>${esc(osName(i.asset?.os))}</td><td>${badge(status)}</td><td>${esc(startup[i.serviceMode] || i.serviceMode || "Platform default")}</td><td class="muted">${esc(date(i.expiresAt))}</td><td class="action-column">${inviteAction(i, status)}</td></tr>`;
+    return `<tr><td><strong>${esc(i.name || "Target hostname")}</strong>${i.autoName ? '<small class="muted"> · Automatic name</small>' : ""}${i.gatewayProxy ? `<small class="muted"> · Via ${esc(proxyWorkerName(i.gatewayProxy))} at ${esc(i.gatewayProxy.url)}</small>` : ""}</td><td>${badge(status)}</td><td>${status === "Pending" ? when(i.expiresAt, timeLeft(i.expiresAt)) : status === "Expired" ? when(i.expiresAt) : '<span class="muted">—</span>'}</td><td>${esc(osName(i.asset?.os))}</td><td>${esc(startup[i.serviceMode] || i.serviceMode || "Platform default")}</td><td class="action-column">${inviteAction(i, status)}</td></tr>`;
   });
-  return panel(
-    "Installation invitations",
+  return `<section class="panel">${
     rows.length
-      ? table(["Machine", "Platform", "Status", "Startup", "Expires", ""], rows)
+      ? table(["Machine", "Status", "Expires", "Platform", "Startup", ""], rows)
       : empty(
           "No invitations yet",
           "Create a one-time command to install a worker.",
-        ),
-    `<div class="row-actions">${clearable(groups).length ? '<button class="secondary compact" data-action="clear-invites">Clear history</button>' : ""}<button class="secondary compact" data-action="add">${icon("plus")}Add machine</button></div>`,
-  );
+        )
+  }</section>`;
+}
+/** @param {Invitation[]} items @returns {string} */
+export function invitationPageActions(items) {
+  return clearable(groupInvitations(items)).length ? '<button class="secondary" data-action="clear-invites">Clear history</button>' : "";
 }
 
 /** @param {string} value @param {boolean} windows @returns {string} */

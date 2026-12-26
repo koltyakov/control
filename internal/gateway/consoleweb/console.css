@@ -163,8 +163,18 @@ main:focus-visible {
 #freshness.delayed {
   color: var(--yellow);
 }
-.heading-actions .primary {
-  margin-left: 6px;
+.page-name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 10px;
+  min-width: 0;
+}
+#page-scope {
+  font-weight: 500;
+}
+#page-actions {
+  display: contents;
 }
 #page-content {
   display: grid;
@@ -284,33 +294,58 @@ main:focus-visible {
 .badge {
   display: inline-flex;
   align-items: center;
+  gap: 6px;
+  padding: 2px 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
   color: var(--text);
-  font-size: 13px;
-  font-weight: 500;
+  font-size: 12px;
+  font-weight: 600;
   white-space: nowrap;
 }
-.badge .status-dot {
-  width: 8px;
-  height: 8px;
-  margin-right: 8px;
+.badge .icon {
+  width: 12px;
+  height: 12px;
+  stroke-width: 2.2;
 }
-.badge.good .status-dot {
-  background: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-soft);
+.badge .status-dot {
+  margin: 0;
+}
+.badge:is(.work, .held, .wait) {
+  padding-inline: 8px;
+}
+.badge.work {
+  background: var(--action-soft);
+  color: var(--action);
+}
+.badge.work .status-dot {
+  background: currentColor;
+}
+.badge.held {
+  border-color: color-mix(in srgb, var(--action) 45%, var(--panel));
+  color: var(--action);
+}
+.badge:is(.wait, .away, .warn) {
+  color: var(--yellow);
+}
+.badge.wait {
+  border-color: color-mix(in srgb, var(--yellow) 50%, var(--panel));
+}
+.badge.away .status-dot {
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px currentColor;
 }
 .badge.warn .status-dot {
   background: var(--bar-warn);
-  box-shadow: 0 0 0 3px var(--yellow-soft);
 }
-.badge.bad .status-dot {
-  background: var(--bar-bad);
-  box-shadow: 0 0 0 3px var(--red-soft);
+.badge.muted {
+  color: var(--muted);
 }
 .badge.good {
   color: var(--accent);
 }
-.badge.warn {
-  color: var(--yellow);
+.badge.good .status-dot {
+  background: var(--accent);
 }
 .badge.bad {
   color: var(--red);
@@ -327,6 +362,10 @@ main:focus-visible {
 }
 .resource span {
   min-width: 32px;
+}
+.resource.full span {
+  color: var(--red);
+  font-weight: 600;
 }
 meter {
   display: block;
@@ -385,8 +424,8 @@ meter:-moz-meter-sub-sub-optimum::-moz-meter-bar {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  min-height: 60px;
-  padding: 10px 22px;
+  min-height: 52px;
+  padding: 8px 22px;
   border-bottom: 1px solid var(--border);
 }
 .panel-heading > a {
@@ -417,15 +456,22 @@ meter:-moz-meter-sub-sub-optimum::-moz-meter-bar {
 }
 .update-alert {
   color: var(--text);
-  background: var(--red-soft);
-  border-left: 3px solid var(--red);
+  background: var(--yellow-soft);
+  border: 1px solid color-mix(in srgb, var(--yellow) 40%, var(--panel));
+  border-radius: 14px;
   overflow-wrap: anywhere;
   font-size: 14px;
+}
+.update-alert.failed {
+  background: var(--red-soft);
+  border-color: color-mix(in srgb, var(--red) 40%, var(--panel));
 }
 .update-alert p + p {
   margin-top: 6px;
 }
 .inline-link {
+  padding: 0;
+  background: transparent;
   color: var(--action);
   text-decoration: underline;
   text-underline-offset: 3px;
@@ -470,6 +516,9 @@ meter:-moz-meter-sub-sub-optimum::-moz-meter-bar {
   position: relative;
   overflow-x: auto;
   border-radius: 0 0 14px 14px;
+}
+.table-wrap:first-child {
+  border-radius: 14px;
 }
 .table-wrap:focus-visible {
   outline-offset: -2px;
@@ -517,17 +566,11 @@ td strong {
   font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
-.counter .icon {
-  width: 15px;
-  height: 15px;
-  stroke-width: 1.8;
-  color: var(--action);
-}
 .counter.zero {
   color: var(--subtle);
 }
-.counter.zero .icon {
-  color: var(--subtle);
+.when small {
+  display: block;
 }
 .cell-detail {
   display: block;
@@ -551,32 +594,6 @@ td strong {
   display: flex;
   justify-content: flex-end;
   gap: 8px;
-}
-
-/* Panel creation actions ("Create key", "Add machine") sit at the right edge
-   of the heading. A secondary action ("Issue account key", "Clear history")
-   may appear beside them; the heading keeps one height either way, and the
-   creation action stays where it was: on the right edge when the toolbar fits
-   beside the title, and first on its own row when the panel is too narrow for
-   both buttons beside the title. */
-.panel:has(> .panel-heading :is([data-action="create-key"], [data-action="add"])) {
-  container: action-panel / inline-size;
-}
-.panel-heading:has(:is([data-action="create-key"], [data-action="add"])) > .row-actions button {
-  white-space: nowrap;
-}
-@container action-panel (max-width: 440px) {
-  .panel-heading:has(:is([data-action="create-key"], [data-action="add"])) {
-    flex-wrap: wrap;
-    padding-block: 12px;
-  }
-  .panel-heading:has(:is([data-action="create-key"], [data-action="add"])) > .row-actions {
-    flex-basis: 100%;
-    justify-content: flex-start;
-  }
-  .panel-heading :is([data-action="create-key"], [data-action="add"]) {
-    order: -1;
-  }
 }
 
 .table-tools {
@@ -717,7 +734,7 @@ td strong {
   color: var(--text);
 }
 .state-filter button span {
-  color: var(--subtle);
+  color: inherit;
   font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
@@ -897,8 +914,7 @@ textarea:focus {
   .heading-actions {
     gap: 6px;
   }
-  .heading-actions .primary {
-    margin: 0;
+  .heading-actions :is(.primary, .secondary:not(.square)) {
     padding-inline: 10px;
   }
   .page-heading {
@@ -910,7 +926,15 @@ textarea:focus {
     gap: 12px;
   }
   .panel-heading {
-    padding-inline: 16px;
+    min-height: 44px;
+    padding: 6px 16px;
+  }
+  .panel-heading h2 {
+    font-size: 15px;
+    letter-spacing: -0.3px;
+  }
+  .panel-heading > a {
+    flex: none;
   }
   .table-tools {
     flex-wrap: wrap;

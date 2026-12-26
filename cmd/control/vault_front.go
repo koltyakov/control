@@ -218,6 +218,13 @@ func runVaultFrontend(ctx context.Context, args []string, peer vaultPeer, stdout
 				return err
 			}
 		}
+		if args[2] == "tasks.start" {
+			result, err := startTaskCall(ctx, v.StartTask, args[1], params, stderr)
+			if err != nil {
+				return err
+			}
+			return cli.print(result)
+		}
 		return cli.callPrint(ctx, args[1], args[2], params)
 	case "exec":
 		return cli.exec(ctx, args[1:])
@@ -389,6 +396,12 @@ func (cli vaultFront) submit(ctx context.Context, target string, spec model.Task
 		return fmt.Errorf("invalid task ID %q: use 1-128 letters, digits, '_' or '-'; nothing was submitted", spec.ID)
 	}
 	_, _ = fmt.Fprintln(cli.stderr, "task", spec.ID)
+	if wait {
+		var err error
+		if ctx, err = cli.v.PinSubmission(ctx, target); err != nil {
+			return err
+		}
+	}
 	var task model.Task
 	if _, err := cli.v.StartTask(ctx, target, spec, &task); err != nil {
 		return err
@@ -422,17 +435,11 @@ func (cli vaultFront) task(ctx context.Context, args []string) error {
 	case "start":
 		return cli.taskStart(ctx, args[1:])
 	case "list":
-		f := flag.NewFlagSet("task list", flag.ContinueOnError)
-		limit := f.Int("limit", 100, "maximum task summaries, 1..200")
-		cursor := f.String("cursor", "", "nextCursor from the previous page")
-		tag := f.String("tag", "", "only tasks carrying this tag; the node must advertise task tags")
-		if err := f.Parse(args[2:]); err != nil {
+		params, err := taskListParams(args[2:])
+		if err != nil {
 			return err
 		}
-		if f.NArg() != 0 {
-			return errors.New("unexpected task list arguments")
-		}
-		return cli.callPrint(ctx, target, "tasks.page", taskPageParams(*limit, *cursor, *tag))
+		return cli.callPrint(ctx, target, "tasks.page", params)
 	case "reconcile":
 		if len(args) != 3 {
 			return errors.New("usage: control task reconcile NODE ID")
@@ -514,8 +521,8 @@ func (cli vaultFront) taskStart(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	var spec model.TaskSpec
-	if err = json.Unmarshal(b, &spec); err != nil {
+	spec, err := client.DecodeTaskSpec(b)
+	if err != nil {
 		return err
 	}
 	if !*check {

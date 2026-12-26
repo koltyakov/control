@@ -13,6 +13,7 @@ import (
 
 	"github.com/koltyakov/control/internal/identity"
 	"github.com/koltyakov/control/internal/model"
+	"github.com/koltyakov/control/internal/transport"
 	"github.com/koltyakov/control/internal/upload"
 )
 
@@ -253,6 +254,11 @@ func (n *Node) acceptAuthority(ctx context.Context, caller string, request model
 			for i, input := range grant.InputsFrom {
 				artifact := actual.Inputs[len(expected.Inputs)+i].Artifact
 				peer, err := n.Peer.Lookup(ctx, input.Node)
+				if checkVault && transport.RetryableDelivery(err) {
+					// The gateway did not name the source, so it cannot decide
+					// below either. That says nothing about the input.
+					return ctx, nil, fleetVaultUnavailable(err)
+				}
 				var proof artifactGrant
 				if err != nil || !decodeArtifactGrant(artifact.Grant, peer.PublicKey, &proof) || proof.TaskID != input.TaskID || proof.Output != input.Artifact || proof.Subject != n.Identity.ID || proof.Artifact != artifact.ID || proof.Expires <= time.Now().Unix() {
 					return ctx, nil, errors.New("delegated input is not the authorized upstream task output")

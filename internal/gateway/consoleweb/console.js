@@ -1,5 +1,5 @@
 // @ts-check
-/** @import { ConsoleSession } from "./api.js" */
+/** @import { ConsoleSession, FleetKey, FleetLock } from "./api.js" */
 /** @import { ConsoleActions, Auxiliary } from "./state.js" */
 import { api } from "./api.js";
 import { state, changes } from "./state.js";
@@ -9,13 +9,13 @@ import { tableActions, loadMachineOrder, groupedMachines, renderOverview, render
 import { machineDrag, cancelMachineDrag } from "./machine-drag.js";
 import { closeDialog, formDialog, closeRowMenu, syncRowMenu, toggleRowMenu } from "./dialogs.js";
 import { lockActionsByName, loadLockView, renderLock } from "./access-lock.js";
-import { activityActions, auditPath, mergeAudit, renderActivityPage } from "./activity.js";
-import { accountActions, renderAccount, renderKeys, renderUpdates, renderUsers } from "./accounts.js";
+import { activityActions, auditPath, mergeAudit, activityPageActions, renderActivityPage } from "./activity.js";
+import { accountActions, keyPageActions, renderAccount, renderKeys, renderUpdates, renderUsers, updatePageActions, userPageActions } from "./accounts.js";
 import { machineActions, refreshMachineDetails, machineDetails } from "./machine-details.js";
 import { secretActions } from "./secrets.js";
 import { proxyActions } from "./proxy.js";
-import { invitationActions, updateInvitation, updateInstallationProxies, renderInvitations } from "./invitations.js";
-import { desktopNotices, leaveEventsPage, renderEventsPage, resetNotices, startNotices, syncNotices } from "./events.js";
+import { invitationActions, updateInvitation, updateInstallationProxies, invitationPageActions, renderInvitations } from "./invitations.js";
+import { desktopNotices, leaveEventsPage, noticePageActions, renderEventsPage, resetNotices, startNotices, syncNotices } from "./events.js";
 
 /** @type {Record<string, string>} */
 const pages = {
@@ -77,7 +77,7 @@ function layoutNavigation() {
   const mobile = narrowScreen.matches;
   applySidebar(!mobile && sidebarCollapsed);
   $("#navigation").popover = mobile ? "auto" : null;
-  $(mobile ? "#account-button" : ".heading-actions [data-action=add]").before(
+  $(mobile ? "#account-button" : "#page-actions").before(
     $("[data-action=refresh]"), $("#bell"),
   );
 }
@@ -191,9 +191,39 @@ $("#login-form").addEventListener("animationend", (event) => {
     $("#login-form").classList.remove("rejected");
 });
 
+// Actions for a whole page sit in its heading, next to Refresh.
+/** @returns {string} */
+function pageActions() {
+  const auxiliary = state.auxiliary;
+  if (state.page === "events") return noticePageActions();
+  if (!auxiliary || auxiliary.page !== state.page) return "";
+  switch (auxiliary.page) {
+    case "invitations": return invitationPageActions(auxiliary.data);
+    case "keys": return keyPageActions(auxiliary.data);
+    case "users": return userPageActions();
+    case "updates": return updatePageActions();
+    case "activity": return activityPageActions(auxiliary.data);
+    default: return "";
+  }
+}
+let shownPageActions = "";
+/** @returns {void} */
+function renderPageActions() {
+  const next = pageActions();
+  // Unchanged buttons keep keyboard focus through polling.
+  if (next === shownPageActions) return;
+  shownPageActions = next;
+  const slot = $("#page-actions"),
+    active = document.activeElement,
+    action = active instanceof HTMLElement && slot.contains(active) ? active.dataset.action : "";
+  slot.innerHTML = next;
+  if (action) (find(`[data-action="${CSS.escape(action)}"]`, slot) || $("#content")).focus({ preventScroll: true });
+}
+
 /** @returns {void} */
 export function render() {
   if (!state.session) return;
+  refreshMachineDetails();
   // Polling may update the snapshot, but cannot replace a captured drag handle.
   if (machineDrag) return;
   const content = $("#page-content");
@@ -216,9 +246,13 @@ export function render() {
         focusSelector += `[data-filter="${CSS.escape(active.dataset.filter)}"]`;
     } else if (active.getAttribute("href"))
       focusSelector = `a[href="${CSS.escape(active.getAttribute("href") || "")}"]`;
+    // The same machine can appear in more than one of these.
+    const region = ["machine-table", "update-alert", "updates-table"].find((name) => active.closest("." + name));
+    if (region && focusSelector && !active.id) focusSelector = `.${region} ${focusSelector}`;
     if (active instanceof HTMLInputElement && active.id === "machine-search")
       selection = [active.selectionStart, active.selectionEnd];
   }
+  const disclosed = [...content.querySelectorAll("details[open][id]")].map((details) => details.id);
   if (state.page === "overview")
     content.innerHTML = state.snapshot
       ? renderOverview()
@@ -233,12 +267,14 @@ export function render() {
       content.innerHTML = empty("Loading", "Fetching current records from the gateway.");
     else switch (auxiliary.page) {
       case "invitations": content.innerHTML = renderInvitations(auxiliary.data); break;
-      case "keys": content.innerHTML = renderKeys(auxiliary.data); break;
+      case "keys": content.innerHTML = renderKeys(auxiliary.data, auxiliary.lock); break;
       case "users": content.innerHTML = renderUsers(auxiliary.data); break;
       case "updates": content.innerHTML = renderUpdates(auxiliary.data); break;
       case "lock": content.innerHTML = renderLock(auxiliary.data); break;
     }
   }
+  renderPageActions();
+  for (const id of disclosed) find("#" + CSS.escape(id), content)?.setAttribute("open", "");
   enhanceSelects(content);
   content.setAttribute("aria-busy", "false");
   if (state.page === "overview" || state.page === "machines")
@@ -273,6 +309,12 @@ function updateFreshness() {
 setInterval(() => {
   if (state.session && !document.hidden) updateFreshness();
 }, 1000);
+// The lock only adds a hint to each key, so the page works without it.
+/** @returns {Promise<{data: FleetKey[], lock: FleetLock | null}>} */
+async function loadKeys() {
+  const [data, lock] = await Promise.all([api("fleet/keys"), api("fleet/vault").catch(() => null)]);
+  return { data, lock };
+}
 /** @param {boolean} [manual] @returns {Promise<void>} */
 export async function refresh(manual = false) {
   // Hidden tabs pause polling unless desktop notifications are on, but the
@@ -300,7 +342,7 @@ export async function refresh(manual = false) {
     let auxiliary = null;
     switch (page) {
       case "invitations": auxiliary = {page, data: await api("fleet/installations")}; break;
-      case "keys": auxiliary = {page, data: await api("fleet/keys")}; break;
+      case "keys": auxiliary = {page, ...(await loadKeys())}; break;
       case "users": auxiliary = {page, data: await api("admin/users")}; break;
       case "updates": auxiliary = {page, data: await api("admin/updates")}; break;
       case "lock": auxiliary = {page, data: await loadLockView(session)}; break;
@@ -323,7 +365,6 @@ export async function refresh(manual = false) {
             ? "System startup was not confirmed. Inspect the machine and startup-change.log before using the local recovery command. No automatic retry was made."
             : "Waiting for the machine to reconnect and report System context…";
     }
-    if (session === state.session && state.details) refreshMachineDetails();
     if (session !== state.session || page !== state.page || generation !== state.generation) return;
     if (machineDrag) return;
     // Resource refreshes preserve focus. Never replace an in-progress password form.
@@ -363,12 +404,14 @@ function navigate() {
   banner("");
   const title = pages[page];
   $("#page-title").textContent = title;
+  $("#page-scope").textContent = page === "activity" && state.session.role === "superuser" ? "All fleets" : "";
+  $("#page-scope").hidden = !$("#page-scope").textContent;
   // Refresh never re-renders the password form, so it has nothing to update there.
   $("[data-action=refresh]").hidden = page === "account";
-  // Invitations carries its own Add machine button in the panel heading.
   $(".heading-actions [data-action=add]").hidden = ![
     "overview",
     "machines",
+    "invitations",
   ].includes(page);
   document.title = "Control · " + title;
   /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-page]")).forEach((a) => {

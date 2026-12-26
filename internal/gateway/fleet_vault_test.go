@@ -298,61 +298,6 @@ func TestFleetVaultConsolePolicy(t *testing.T) {
 	}
 }
 
-func TestStatusAccessLock(t *testing.T) {
-	_, s := installationFixture(t)
-	_, a := createTestUser(t, s, "alice")
-	_, b := createTestUser(t, s, "bob")
-	provisionBrowser(t, a, "")
-	provisionBrowser(t, b, "")
-	provisionBrowser(t, testAdmin{URL: s.URL, Key: superKey}, "")
-	alice, bob := browserLogin(t, s.URL, "alice", browserPassword), browserLogin(t, s.URL, "bob", browserPassword)
-	operator := browserLogin(t, s.URL, "@operator", browserPassword)
-	lock := func(browser testBrowser) model.AccessLock {
-		t.Helper()
-		data, _ := browser.request(t, "GET", "/console/api/status", nil, 200)
-		var snapshot model.PoolActivitySnapshot
-		if err := json.Unmarshal(data, &snapshot); err != nil || snapshot.Gateway == nil || snapshot.Gateway.AccessLock == nil {
-			t.Fatalf("missing lock state: %s: %v", data, err)
-		}
-		return *snapshot.Gateway.AccessLock
-	}
-	set := func(browser testBrowser, path string, revision, pause int) {
-		t.Helper()
-		browser.request(t, "PUT", path, map[string]any{"revision": revision, "enabled": true, "pauseSeconds": pause}, 200)
-	}
-	if got := lock(alice); got.State != model.AccessLockOff || !got.ResumesAt.IsZero() {
-		t.Fatal("default", got)
-	}
-	set(alice, "/console/api/fleet/vault", 0, 0)
-	if got := lock(alice); got.State != model.AccessLockEnforced {
-		t.Fatal("fleet lock", got)
-	}
-	if got := lock(bob); got.State != model.AccessLockOff {
-		t.Fatal("another fleet's lock leaked", got)
-	}
-	set(alice, "/console/api/fleet/vault", 1, 7200)
-	if got := lock(alice); got.State != model.AccessLockPaused || time.Until(got.ResumesAt) < 119*time.Minute {
-		t.Fatal("paused fleet lock", got)
-	}
-	// The earlier of two pauses decides when enforcement resumes.
-	set(operator, "/console/api/admin/vault", 0, 600)
-	if got := lock(alice); got.State != model.AccessLockPaused || time.Until(got.ResumesAt) > 10*time.Minute {
-		t.Fatal("two pauses", got)
-	}
-	set(operator, "/console/api/admin/vault", 1, 0)
-	for _, browser := range []testBrowser{alice, bob, operator} {
-		if got := lock(browser); got.State != model.AccessLockEnforced || !got.ResumesAt.IsZero() {
-			t.Fatal("operator lock", got)
-		}
-	}
-	// Lock policy stays unreadable with bearer credentials.
-	for _, key := range []string{a.Key, superKey} {
-		if status, data := vaultHTTP(t, s.URL, key, "GET", "/v1/status", nil); status != 200 || strings.Contains(string(data), "accessLock") {
-			t.Fatalf("bearer status: %d %s", status, data)
-		}
-	}
-}
-
 func TestFleetVaultAllowanceValidation(t *testing.T) {
 	g, s := installationFixture(t)
 	alice, a := createTestUser(t, s, "alice")

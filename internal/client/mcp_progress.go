@@ -188,11 +188,21 @@ var progressSecond = time.Second
 // first early non-terminal reply. An early reply comes from an older worker
 // that ignores waitSeconds, a worker shutting down or a request deadline; a
 // single call would have returned it too, so the loop never polls rapidly.
-// Errors are returned as from a single call; a lost reply still means
-// reconciling the same task ID.
-func (c Client) waitTaskWithProgress(ctx context.Context, target string, args map[string]json.RawMessage, wait int, notify *progressNotifier) (json.RawMessage, error) {
+// Errors are returned as from a single call, with the last record observed
+// before; a lost reply still means reconciling the same task ID. Without notify
+// there is nothing to report in between, so one poll takes the whole wait. All
+// polls go to the machine that target names at the start.
+func waitTaskWithProgress(ctx context.Context, c taskCaller, target string, args map[string]json.RawMessage, wait int, notify *progressNotifier) (json.RawMessage, error) {
+	slice := wait
+	if notify != nil && wait > progressFirstSlice {
+		slice = progressFirstSlice
+		var err error
+		if ctx, err = c.PinTarget(ctx, target); err != nil {
+			return nil, err
+		}
+	}
 	started := time.Now()
-	slice := min(wait, progressFirstSlice)
+	var last json.RawMessage
 	for remaining := wait; ; slice = min(remaining, progressSlice) {
 		params := make(map[string]json.RawMessage, len(args))
 		for key, value := range args {
@@ -202,8 +212,9 @@ func (c Client) waitTaskWithProgress(ctx context.Context, target string, args ma
 		polled := time.Now()
 		var result json.RawMessage
 		if err := c.Call(ctx, target, "tasks.get", params, &result); err != nil {
-			return result, err
+			return last, err
 		}
+		last = result
 		remaining -= slice
 		var observed struct {
 			State string `json:"state"`

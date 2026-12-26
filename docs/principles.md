@@ -32,7 +32,7 @@ Apply the fleet lock at worker admission, including on previously established tr
 
 Persist a task before acknowledging acceptance. Keep its ID, owner, specification, state, logs, and result available for reconciliation after a caller disconnects.
 
-Idempotent submission prevents duplicate task creation. It does not guarantee exactly-once effects in arbitrary programs or external APIs. Interrupted work needs an explicit recovery decision. A task started for an event follows the same rules: its ID derives from the occurrence, and it is never retried. Durable tasks and synchronous calls have different cancellation lifetimes; preserve that distinction.
+Idempotent submission prevents duplicate task creation. It does not guarantee exactly-once effects in arbitrary programs or external APIs. Interrupted work needs an explicit recovery decision. Submit again automatically only while the destination certainly did not accept the request, with the same ID and specification and for a bounded time. Never infer that from an error's cause alone, and never repeat an uncertain outcome. A task started for an event follows the same rules: its ID derives from the occurrence, and it is never retried. Durable tasks and synchronous calls have different cancellation lifetimes; preserve that distinction.
 
 For workflows with placement selectors, a retry must match the request the orchestrator made before placement. Keep the original machine choices on a matching retry. Reading an existing task must not grant a worker fresh authority to run its recorded steps.
 

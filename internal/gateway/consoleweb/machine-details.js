@@ -4,7 +4,7 @@
 import { api } from "./api.js";
 import { state } from "./state.js";
 import { $, find, errorMessage, esc, icon, bytes, percent, known, date, plural, badge, meter, clock, toast } from "./ui.js";
-import { machineState, statusDetail, workSummary, tunnelCount, peerCount, routeText, tunnelText, platformText, runAsLabels, proxyChips, gpuResources, visibleGPUs } from "./machines.js";
+import { machineState, statusDetail, workSummary, tunnelCount, peerCount, routeText, tunnelText, platformText, runAsLabels, proxyChips, contextSwitch, gpuResources, visibleGPUs } from "./machines.js";
 import { dialog, formDialog, confirmAction } from "./dialogs.js";
 import { proxySection } from "./proxy.js";
 
@@ -183,15 +183,16 @@ function machineDetailsHTML(n) {
     live = n.online ? sys : /** @type {Partial<SystemInfo>} */ ({}),
     memory = percent(live.memoryUsedBytes, live.memoryTotalBytes),
     detail = statusDetail(n),
-    proxyTags = proxyChips(n);
+    proxyTags = proxyChips(n),
+    contexts = n.hybridId ? (state.snapshot?.nodes || []).filter((node) => node.hybridId === n.hybridId) : [];
   return (
-    `<div class="drawer-status">${badge(machineState(n))}${detail ? `<span class="muted">${esc(detail)}</span>` : ""}</div>${proxyTags ? `<div class="proxy-tags">${proxyTags}</div>` : ""}<section class="drawer-section"><h3>Resources</h3><dl class="metadata"><dt>CPU utilization</dt><dd>${meter(live.cpuUsagePercent, "CPU utilization")}</dd>${visibleGPUs(sys.gpus).length ? gpuResources(sys.gpus, n.online, true) : ""}<dt>Memory usage</dt><dd>${meter(memory, "Memory utilization")}${sys.memoryTotalBytes ? `<small class="muted">${memory == null ? bytes(sys.memoryTotalBytes) + " total" : bytes(live.memoryUsedBytes) + " of " + bytes(live.memoryTotalBytes)}</small>` : ""}</dd><dt>Disk usage</dt><dd>${
+    `<div class="drawer-status">${badge(machineState(n))}${detail ? `<span class="muted">${esc(detail)}</span>` : ""}</div>${contexts.length > 1 ? `<div class="drawer-context"><span class="muted">Acting on</span>${contextSwitch({ ...n, contexts })}</div>` : ""}${proxyTags ? `<div class="proxy-tags">${proxyTags}</div>` : ""}<section class="drawer-section"><h3>Resources</h3><dl class="metadata"><dt>CPU utilization</dt><dd>${meter(live.cpuUsagePercent, "CPU utilization")}</dd>${visibleGPUs(sys.gpus).length ? gpuResources(sys.gpus, n.online, true) : ""}<dt>Memory usage</dt><dd>${meter(memory, "Memory utilization")}${sys.memoryTotalBytes ? `<small class="muted">${memory == null ? bytes(sys.memoryTotalBytes) + " total" : bytes(live.memoryUsedBytes) + " of " + bytes(live.memoryTotalBytes)}</small>` : ""}</dd><dt>Disk usage</dt><dd>${
       (live.disks || [])
         .filter((disk) => disk.totalBytes > 0)
         .map(
           (disk, _, disks) => {
             const showPath = disks.length > 1 || disk.path !== "/";
-            return `<div class="disk-usage">${meter(percent(disk.usedBytes, disk.totalBytes), "Disk utilization for " + disk.path)}<small class="muted">${bytes(disk.usedBytes)} of ${bytes(disk.totalBytes)}${showPath && disk.path ? ` · ${esc(disk.path)}` : ""}</small></div>`;
+            return `<div class="disk-usage">${meter(percent(disk.usedBytes, disk.totalBytes), "Disk utilization for " + disk.path, true)}<small class="muted">${bytes(disk.usedBytes)} of ${bytes(disk.totalBytes)}${showPath && disk.path ? ` · ${esc(disk.path)}` : ""}</small></div>`;
           },
         )
         .join("") || meter(null, "Disk utilization")

@@ -207,6 +207,14 @@ func TestFollowingALogStopsWhenItsDestinationFails(t *testing.T) {
 			http.NotFound(w, r)
 			return
 		}
+		var call model.APICall
+		if err := json.NewDecoder(r.Body).Decode(&call); err != nil {
+			t.Error(err)
+		}
+		if call.Method == "node.describe" {
+			_ = json.NewEncoder(w).Encode(model.Response{Result: model.JSON(map[string]string{"id": testWorkerID})})
+			return
+		}
 		reads++
 		_ = json.NewEncoder(w).Encode(model.Response{Result: json.RawMessage(`{"text":"output","offset":6}`)})
 	}))

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -258,9 +259,20 @@ func vaultCatalog(ctx context.Context) ([]*mcp.Tool, string, error) {
 // server instructions, without claiming per-chat or per-subagent attribution.
 // They have to work before approval, when control_guide is not available yet.
 func vaultInstructions(original string, scope VaultScope) string {
-	return original + `
+	return withoutUnsupported(original) + `
 
 Vault mode: this MCP server holds no Control credentials. A vault broker performs every request over this process's connection. Approval scope: ` + string(scope) + `. One approval covers every request from this MCP server process, including any chat or subagent the host routes through it. Control cannot attribute calls to an individual chat or subagent. Until the user approves the connection, every tool call returns approval_required with an approval code and does nothing else. Ask the user to approve it, and call again only after they confirm. Nothing is replayed automatically. The tasks, network and runbooks guides list what vault mode changes. Not available, use the regular control CLI: ` + strings.Join(slices.Sorted(maps.Keys(vaultUnsupportedTools)), ", ") + "."
+}
+
+var toolName = regexp.MustCompile(`\bcontrol_[a-z_]+\b`)
+
+// withoutUnsupported leaves out the lines that recommend a tool which vault mode
+// does not have. Each rule and each guide paragraph is one line.
+func withoutUnsupported(text string) string {
+	lines := strings.SplitAfter(text, "\n")
+	return strings.Join(slices.DeleteFunc(lines, func(line string) bool {
+		return slices.ContainsFunc(toolName.FindAllString(line, -1), func(name string) bool { return vaultUnsupportedTools[name] != "" })
+	}), "")
 }
 
 // vaultGuide is added to the guides whose tools behave differently here.
@@ -269,8 +281,11 @@ Vault mode: control_describe runbook catalogs contain worker stores only, becaus
 
 func loadVaultGuide(args json.RawMessage) (any, error) {
 	result, err := loadGuide(args)
-	if guide, ok := result.(map[string]string); ok && (guide["topic"] == "tasks" || guide["topic"] == "network" || guide["topic"] == "runbooks") {
-		guide["guidance"] += vaultGuide
+	if guide, ok := result.(map[string]string); ok {
+		guide["guidance"] = withoutUnsupported(guide["guidance"])
+		if guide["topic"] == "tasks" || guide["topic"] == "network" || guide["topic"] == "runbooks" {
+			guide["guidance"] += vaultGuide
+		}
 	}
 	return result, err
 }
@@ -279,7 +294,8 @@ func loadVaultGuide(args json.RawMessage) (any, error) {
 // shape as toolError, adding approval guidance for a pending connection.
 func vaultToolError(err error, scope VaultScope) *mcp.CallToolResult {
 	var rpc *model.RPCError
-	if !errors.As(err, &rpc) || rpc.Code != VaultApprovalRequired {
+	var wait *TaskWaitError // Approval alone does not say what became of the task.
+	if !errors.As(err, &rpc) || rpc.Code != VaultApprovalRequired || errors.As(err, &wait) {
 		return toolError(err)
 	}
 	guidance := "Ask the user to review and approve this pending vault connection using the approval code in message. Approval covers this MCP server process, not a single chat or subagent. Call the tool again only after the user confirms approval; nothing is replayed automatically."
@@ -446,14 +462,9 @@ func (v *Vault) remoteTool(name, method string, properties map[string]any, requi
 		if err != nil {
 			return inputError(err), nil
 		}
-		omitSpec := taskResultTools[name]
-		if raw, ok := args["includeSpec"]; ok && name == "control_task_get" {
-			var include bool
-			if err := json.Unmarshal(raw, &include); err != nil {
-				return inputError(err), nil
-			}
-			omitSpec = !include
-			delete(args, "includeSpec")
+		options, err := takeToolOptions(name, args)
+		if err != nil {
+			return inputError(err), nil
 		}
 		for _, key := range required {
 			if _, ok := args[key]; !ok {
@@ -471,23 +482,23 @@ func (v *Vault) remoteTool(name, method string, properties map[string]any, requi
 			return inputError(err), nil
 		}
 		var result json.RawMessage
-		if actualMethod == "tasks.start" && method != "" {
-			spec, err := decodeTaskSpec(params)
+		if actualMethod == "tasks.start" {
+			spec, err := DecodeTaskSpec(rawParams(params))
 			if err != nil {
 				return inputError(err), nil
 			}
 			// The broker resolves select/each targets; the caller does not
 			// hold that plan, so keep the returned specification.
-			omitSpec = omitSpec && !hasWorkflowPlacement(spec)
-			if _, err = v.StartTask(ctx, target, spec, &result); err != nil {
-				return vaultToolError(err, scope), nil
+			options.omitSpec = options.omitSpec && !hasWorkflowPlacement(spec)
+			notify := newProgressNotifier(ctx, request)
+			result, err = startToolTask(ctx, v, target, spec, options.wait, notify)
+			notify.stop()
+			if err != nil {
+				return vaultToolError(options.startTaskError(err), scope), nil
 			}
 		} else if err = v.Call(ctx, target, actualMethod, params, &result); err != nil {
 			return vaultToolError(err, scope), nil
 		}
-		if omitSpec {
-			result = WithoutTaskSpec(result)
-		}
-		return vaultToolResult(result), nil
+		return vaultToolResult(options.result(actualMethod, params, result)), nil
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -112,10 +113,10 @@ func TestVaultMCPClassifiesEveryTool(t *testing.T) {
 			t.Errorf("%s has %d vault classifications, want exactly one", tool.Name, count)
 		}
 	}
-	for _, names := range []map[string]bool{keys(vaultRemoteTools), keys(vaultLocalTools), keys(vaultUnsupportedTools)} {
+	for _, names := range []map[string]bool{keys(vaultRemoteTools), keys(vaultLocalTools), keys(vaultUnsupportedTools), readOnlyTools} {
 		for name := range names {
 			if !listed[name] {
-				t.Errorf("vault classifies %s, which the regular MCP server no longer lists", name)
+				t.Errorf("%s is classified, but the regular MCP server no longer lists it", name)
 			}
 		}
 	}
@@ -155,6 +156,9 @@ func TestVaultMCPListsOriginalSchemasWithoutBroker(t *testing.T) {
 		if _, unsupported := vaultUnsupportedTools[tool.Name]; unsupported {
 			t.Errorf("unsupported tool %s is exposed", tool.Name)
 		}
+		if hinted := tool.Annotations != nil && tool.Annotations.ReadOnlyHint; hinted != readOnlyTools[tool.Name] {
+			t.Errorf("%s read-only hint is %v", tool.Name, hinted)
+		}
 		if !reflect.DeepEqual(tool.InputSchema, schemas[tool.Name]) {
 			t.Errorf("%s schema differs from the regular MCP server", tool.Name)
 		}
@@ -180,8 +184,28 @@ func TestVaultGuidesNameTheirDifferences(t *testing.T) {
 			t.Fatal(topic, err)
 		}
 		differs := topic == "tasks" || topic == "network" || topic == "runbooks"
-		if text := result.(map[string]string)["guidance"]; strings.Contains(text, "held by the vault broker") != differs {
+		text := result.(map[string]string)["guidance"]
+		if strings.Contains(text, "held by the vault broker") != differs {
 			t.Errorf("guide %s: vault differences expected: %v", topic, differs)
+		}
+		if len(text) < 200 {
+			t.Errorf("guide %s has only %d bytes left", topic, len(text))
+		}
+		for _, name := range toolName.FindAllString(text, -1) {
+			if vaultUnsupportedTools[name] != "" {
+				t.Errorf("guide %s recommends %s, which vault mode does not have", topic, name)
+			}
+		}
+	}
+	rules, unavailable, _ := strings.Cut(vaultInstructions(serverInstructions, VaultScopeProcess), "Not available")
+	for name := range vaultUnsupportedTools {
+		if slices.Contains(toolName.FindAllString(rules, -1), name) || !slices.Contains(toolName.FindAllString(unavailable, -1), name) {
+			t.Errorf("instructions must name %s only as unavailable", name)
+		}
+	}
+	for _, kept := range []string{"Pass files between workers as artifacts", "control_task_start", "Never replay uncertain effects"} {
+		if !strings.Contains(rules, kept) {
+			t.Errorf("instructions lost %q", kept)
 		}
 	}
 	if _, err := loadVaultGuide(json.RawMessage(`{"topic":"other"}`)); err == nil || !strings.Contains(err.Error(), "available: tasks, network") {

@@ -1,8 +1,8 @@
 // @ts-check
-/** @import { ConsoleSession, Machine, FleetSnapshot, Invitation, InstallationLink, FleetKey, FleetUser, AuditPage, UpdateResult, LockView } from "./api.js" */
+/** @import { ConsoleSession, Machine, FleetSnapshot, Invitation, InstallationLink, FleetKey, FleetUser, AuditPage, UpdateResult, FleetLock, LockView } from "./api.js" */
 
 /**
- * @typedef {{page: 'invitations', data: Invitation[]} | {page: 'keys', data: FleetKey[]} | {page: 'users', data: FleetUser[]} | {page: 'updates', data: UpdateResult} | {page: 'activity', data: AuditPage} | {page: 'lock', data: LockView}} Auxiliary
+ * @typedef {{page: 'invitations', data: Invitation[]} | {page: 'keys', data: FleetKey[], lock: FleetLock | null} | {page: 'users', data: FleetUser[]} | {page: 'updates', data: UpdateResult} | {page: 'activity', data: AuditPage} | {page: 'lock', data: LockView}} Auxiliary
  * @typedef {object} ConsoleState
  * @property {ConsoleSession | null} session
  * @property {FleetSnapshot | null} snapshot

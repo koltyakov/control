@@ -148,9 +148,10 @@ type Node struct {
 	eventSubs        *eventSubscriptions
 	eventEngine      *eventEngine
 	// eventMonitors are probed by monitorRuns.
-	eventMonitors *eventMonitors
-	monitorRuns   *monitorScheduler
-	taskDisk      diskGuard // Cached free space for task admission.
+	eventMonitors  *eventMonitors
+	monitorRuns    *monitorScheduler
+	taskDisk       diskGuard     // Cached free space for task admission.
+	stepSubmitTime time.Duration // workflowSubmitTime; tests shorten it before Start.
 	// journalDirty records that a tombstone journal write failed and the file
 	// may hold uncommitted or torn bytes. Protected by pruneMu. No append may
 	// follow until a complete, directory-synced compaction succeeds.
@@ -287,6 +288,7 @@ func New(cfg Config, peerOptions ...transport.Options) (*Node, error) {
 		Node: model.Node{ID: id.ID, Name: cfg.Name, PublicKey: id.Public, OS: runtime.GOOS, Labels: cfg.Labels, Capabilities: n.Capabilities(), RunAs: processutil.RunAs(), InstructionOnly: cfg.InstructionOnly, GatewayWake: !cfg.InstructionOnly && accountMayCall(cfg.Allow, "network.wake"), ProxyEndpoints: advertisedProxyEndpoints(endpoints), GatewayProxy: cfg.GatewayProxy},
 	}, n.handle, peerOptions...)
 	n.fleetVault.enforced, n.fleetVault.check = n.Peer.FleetVaultEnforced, n.Peer.CheckFleetVault
+	n.stepSubmitTime = workflowSubmitTime
 	n.configureProxyManagement()
 	n.configureConsoleEvents()
 	if err = n.configureSecrets(); err != nil {

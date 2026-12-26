@@ -22,6 +22,10 @@ const omittedReadTime = 10 * time.Second
 // omitted reports how many bytes followed it. That is only a note about the
 // output, so failing to read it is not an error: the outcome is already known.
 func (c Client) FollowSubmitted(ctx context.Context, target string, task model.Task, dest io.Writer) (_ model.Task, omitted int64, err error) {
+	ctx, err = c.pinAccepted(ctx, target)
+	if err != nil {
+		return task, 0, err
+	}
 	at := logPosition{known: true}
 	if err := c.followLogs(ctx, target, task.ID, &at, dest); err != nil {
 		return task, 0, err

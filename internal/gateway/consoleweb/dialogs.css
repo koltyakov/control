@@ -267,12 +267,17 @@ dialog.secrets-drawer {
 .masked-secret {
   -webkit-text-security: disc;
 }
-.drawer-status {
+.drawer-status,
+.drawer-context {
   display: flex;
   align-items: center;
   gap: 10px;
   font-size: 13px;
   margin-top: 20px;
+}
+.drawer-context {
+  gap: 16px;
+  margin-top: 10px;
 }
 .drawer-section {
   margin-top: 24px;

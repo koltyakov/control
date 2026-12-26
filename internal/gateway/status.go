@@ -44,10 +44,6 @@ func (g *Gateway) status(w http.ResponseWriter, r *http.Request) {
 		result.Gateway.UpdateAttention = g.releaseFailure.Load() != nil || deployment.PublicationBlocker() != "" ||
 			deployment != nil && (deployment.Error != "" || strings.HasPrefix(deployment.GatewayState, "waiting-"))
 	}
-	// Bearer credentials cannot read lock policy, so only the console gets it.
-	if _, browser := r.Context().Value(consoleContextKey{}).(consoleContext); browser {
-		result.Gateway.AccessLock = g.lockedFleets.Load().accessLock(p.UserID, result.ObservedAt)
-	}
 	entries := g.observations(p.UserID)
 	fleet := make([]model.Node, 0, len(entries))
 	needsWake := false
