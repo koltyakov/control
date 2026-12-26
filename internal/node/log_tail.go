@@ -13,7 +13,8 @@ import (
 
 const (
 	// taskLogHead bounds the task log file served by offset reads and follow
-	// streams. Its semantics predate the retained tail and stay unchanged.
+	// streams. The file ends up to three bytes earlier when a character would
+	// cross the limit; the tail then starts with that character.
 	taskLogHead = 10 << 20
 	// taskLogTail bounds the last output bytes kept beyond the head: in memory
 	// while the task runs, then in dataDir/tasks/ID.tail when it ends.
@@ -190,12 +191,12 @@ func (n *Node) retainedLogTail(id string, live *limitedLog, offset int64) (logTa
 	return n.persistedLogTail(id, offset, transport.MaxLogChunk)
 }
 
-// taskLogSnapshot serves a non-streaming tasks.logs read. Head reads keep
-// their original byte-offset semantics, but a full chunk does not split a
-// character; a read reaching the end of the head also reports the retained
-// tail once output went beyond the head. A tail read uses absolute offsets and
-// falls back to a head read when there is no tail, as an older worker that
-// ignores the field would.
+// taskLogSnapshot serves a non-streaming tasks.logs read. Its text is JSON, so
+// a chunk leaves out a trailing character that more output may complete, and
+// the next read starts with it. A read reaching the end of the head also
+// reports the retained tail once output went beyond the head. A tail read uses
+// absolute offsets and falls back to a head read when there is no tail, as an
+// older worker that ignores the field would.
 func (n *Node) taskLogSnapshot(id string, offset int64, tail, terminal bool, live *limitedLog) (map[string]any, error) {
 	if tail {
 		state, data, ok, err := n.retainedLogTail(id, live, offset)
@@ -204,10 +205,8 @@ func (n *Node) taskLogSnapshot(id string, offset int64, tail, terminal bool, liv
 		}
 		if ok {
 			from := max(offset, state.start)
-			if len(data) == transport.MaxLogChunk && from+int64(len(data)) < state.size {
-				if trimmed := completeText(data); len(trimmed) != 0 {
-					data = trimmed
-				}
+			if !terminal || from+int64(len(data)) < state.size {
+				data = completeText(data)
 			}
 			response := map[string]any{"text": string(data), "offset": from + int64(len(data)), "terminal": terminal, "tail": true}
 			state.annotate(response)
@@ -226,18 +225,16 @@ func (n *Node) taskLogSnapshot(id string, offset int64, tail, terminal bool, liv
 		return nil, err
 	}
 	b, err := io.ReadAll(io.LimitReader(f, transport.MaxLogChunk))
-	full := len(b) == transport.MaxLogChunk
-	if full {
-		// The next read starts with the bytes trimmed here. Without any, there
-		// is nothing yet to complete the character.
-		if info, statErr := f.Stat(); statErr == nil && offset+int64(len(b)) < info.Size() {
-			if trimmed := completeText(b); len(trimmed) != 0 {
-				b = trimmed
-			}
-		}
+	end := err == nil
+	if len(b) == transport.MaxLogChunk {
+		info, statErr := f.Stat()
+		end = end && statErr == nil && offset+int64(len(b)) >= info.Size()
+	}
+	if !terminal || !end {
+		b = completeText(b)
 	}
 	response := map[string]any{"text": string(b), "offset": offset + int64(len(b)), "terminal": terminal}
-	if err == nil && !full {
+	if end {
 		// Only a read at the end of the head looks for a tail, so mid-log
 		// reads cost what they did before. Tail errors never fail head reads.
 		if state, _, ok, tailErr := n.retainedLogTail(id, live, -1); ok && tailErr == nil {

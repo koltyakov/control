@@ -390,7 +390,7 @@ Policy changes are durable before the command returns. Compatible nodes check th
 
 ## MCP and skills
 
-The regular stdio MCP server exposes Control tools, server instructions, and the embedded Control skill. Hosts that support [Skills over MCP](https://modelcontextprotocol.io/extensions/skills/overview) can load the skill and its references without a local skill installation. Other hosts can use the tools alone or load a local copy with `install-skill`. Run these commands on the orchestrator; no local node is required.
+The regular stdio MCP server exposes Control tools, server instructions, and the embedded Control skill. The instructions hold only the rules for all work, because Claude Code cuts them off after 4096 characters. `control_guide` returns the rest by topic: `tasks`, `network`, `secrets`, `runbooks`, `browser`, `desktop` and `events`. Hosts that support [Skills over MCP](https://modelcontextprotocol.io/extensions/skills/overview) can load the skill and its references without a local skill installation. Other hosts can use the tools alone or load a local copy with `install-skill`. Run these commands on the orchestrator; no local node is required.
 
 Choose the pair for your client. Each command requires an explicit client selector and installs globally by default:
 

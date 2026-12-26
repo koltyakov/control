@@ -197,6 +197,8 @@ type Gateway struct {
 	proxyRetryAt     time.Time
 	proxyBlocks      map[string]bool
 	reservations     map[string]reservationRequest // Protected by rolloutMu.
+	commitSince      map[string]time.Time          // When this process first saw each commit intent. Protected by rolloutMu.
+	rolloutHalt      error                         // Why some platforms get no more commits. Protected by rolloutMu.
 	installations    map[string]installation
 	hybridCancel     context.CancelFunc
 	hybridWG         sync.WaitGroup

@@ -309,6 +309,13 @@ func TestTaskLogChunksKeepCharacters(t *testing.T) {
 			}
 		}
 	}
+	// A running task may still complete the last character.
+	for _, tc := range []struct{ content, text string }{{"done €\xe2\x82", "done €"}, {strings.Repeat("x", transport.MaxLogChunk-1) + "\xe2", strings.Repeat("x", transport.MaxLogChunk-1)}} {
+		if joined, _ := read([]byte(tc.content)); string(joined) != tc.text {
+			t.Fatalf("read of a running task ended at %d instead of %d", len(joined), len(tc.text))
+		}
+	}
+	n.tasks["text"].State = "succeeded"
 	// Binary logs still advance to their end.
 	for _, b := range []byte{0x80, 0xE2, 0xF0, 0xFF} {
 		content := bytes.Repeat([]byte{b}, 2*transport.MaxLogChunk+5)
@@ -316,7 +323,7 @@ func TestTaskLogChunksKeepCharacters(t *testing.T) {
 			t.Fatalf("log of %#x bytes was not read completely", b)
 		}
 	}
-	// A full chunk that ends the file has nothing to wait for.
+	// A full chunk that ends the log of a finished task has nothing to wait for.
 	content := append(bytes.Repeat([]byte("x"), transport.MaxLogChunk-1), 0xE2)
 	if _, chunks := read(content); len(chunks) != 1 || chunks[0].Offset != transport.MaxLogChunk {
 		t.Fatal("trimmed the last chunk", len(chunks))

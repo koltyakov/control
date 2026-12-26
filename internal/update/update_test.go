@@ -375,3 +375,29 @@ func TestUpdaterRelaxedUnchangedIntervalStillReportsNewConnections(t *testing.T)
 		t.Fatalf("default heartbeat wasn't restored: %d", calls)
 	}
 }
+
+func TestDamagedReservationStartsWithoutOne(t *testing.T) {
+	for name, content := range map[string]string{"empty": "", "cut": `{"id":"ab`, "zeroed": "\x00\x00"} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "update-maintenance.json")
+			if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+				t.Fatal(err)
+			}
+			paused := false
+			a, err := NewUpdater(UpdaterOptions{Dir: dir, Software: buildinfo.Current(), Busy: func() bool { return false }, Pause: func() bool { paused = true; return true }, Resume: func() {}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if s := a.Snapshot(); paused || s.Paused || s.State != "idle" {
+				t.Fatal("a damaged record still reserved the node", s)
+			}
+			if kept, err := os.ReadFile(path + ".corrupt"); err != nil || string(kept) != content {
+				t.Fatal("the damaged record was not kept", err)
+			}
+			if _, err := os.Stat(path); !os.IsNotExist(err) {
+				t.Fatal("the damaged record is still in place", err)
+			}
+		})
+	}
+}

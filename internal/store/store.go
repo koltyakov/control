@@ -3,6 +3,7 @@ package store
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -59,7 +60,38 @@ func Read(path string, dst any) error {
 	if err != nil {
 		return err
 	}
-	return json.Unmarshal(b, dst)
+	if err = json.Unmarshal(b, dst); err != nil {
+		return &DamagedError{Path: path, Err: err}
+	}
+	return nil
+}
+
+// DamagedError reports a record that was read but does not decode, as opposed
+// to a file that could not be read and may still be intact.
+type DamagedError struct {
+	Path string
+	Err  error
+}
+
+func (e *DamagedError) Error() string { return e.Path + " is damaged: " + e.Err.Error() }
+func (e *DamagedError) Unwrap() error { return e.Err }
+
+// Damaged reports whether err came from a record that does not decode.
+func Damaged(err error) bool {
+	var damaged *DamagedError
+	return errors.As(err, &damaged)
+}
+
+// AsideSuffix marks a damaged file kept for inspection.
+const AsideSuffix = ".corrupt"
+
+// MoveAside keeps a damaged file for inspection, replacing an earlier one.
+func MoveAside(path string) error {
+	err := RenameInDirectory(path, path+AsideSuffix)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
 }
 
 // Append durably appends records to a file, creating it if necessary. A newly

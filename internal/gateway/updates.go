@@ -717,9 +717,7 @@ func (g *Gateway) rolloutLoop(ctx context.Context) {
 			if stagedID != d.ID {
 				return
 			}
-			if d.Phase != "installing" || d.Error != "" {
-				_ = g.updates.SetPhase(d.ID, "installing", nil)
-			}
+			g.showInstalling(d)
 			if stagedPath == "" {
 				_ = g.updates.SetGatewayState(d.ID, "applied")
 				return
@@ -774,6 +772,18 @@ func (g *Gateway) rolloutLoop(ctx context.Context) {
 			requestedRestart = true
 		}()
 	}
+}
+
+// showInstalling is called under rolloutMu. A platform that stopped is an error
+// of a deployment that is still installing, as other platforms continue.
+func (g *Gateway) showInstalling(d *update.Deployment) {
+	if d.Phase == "installing" && d.Error == update.ShortError(g.rolloutHalt) {
+		return
+	}
+	if g.rolloutHalt != nil {
+		slog.Error("update rollout stopped for a platform", "error", g.rolloutHalt)
+	}
+	_ = g.updates.SetPhase(d.ID, "installing", g.rolloutHalt)
 }
 
 const (
@@ -903,7 +913,8 @@ func (g *Gateway) nodeUpdateProgress(d *update.Deployment, s update.Status, now 
 }
 
 // advanceNodes never reserves an unrelated node or waits for a fleet-wide idle
-// snapshot. At most two live contexts receive commit intent concurrently.
+// snapshot. At most two live contexts receive commit intent concurrently, and
+// commitGate limits each platform further until the release has proven itself.
 // Excess reservations, including those left by an older coordinator, are
 // released, and a node that does not answer a reservation request gives up its
 // slot after reservationTimeout. Node-owned admission rechecks work immediately
@@ -932,6 +943,7 @@ func (g *Gateway) advanceNodes(d *update.Deployment, peers []rolloutPeer, gatewa
 			slots++
 		}
 	}
+	gate, halted := g.newCommitGate(d, now), map[string]bool{}
 	allApplied := true
 	for _, peer := range peers {
 		asset, ok := d.Manifest.Asset(peer.node.OS, peer.node.Software.Arch)
@@ -963,6 +975,9 @@ func (g *Gateway) advanceNodes(d *update.Deployment, peers []rolloutPeer, gatewa
 		matching := peer.fresh && s.ID == d.ID
 		applied := matching && update.IsCurrent(s.Software, d.Manifest.Version, asset)
 		allApplied = allApplied && applied && !s.Paused
+		if !applied && !updateStartupRefreshRequired(d, s) && gate.halts(peer.node) {
+			halted[platformKey(peer.node)] = true
+		}
 		if holdNodes {
 			// The gateway switches first. Nodes receive offers from the new
 			// process; existing commits above still complete normally.
@@ -1012,7 +1027,7 @@ func (g *Gateway) advanceNodes(d *update.Deployment, peers []rolloutPeer, gatewa
 		if !owned && !s.Paused && g.reservationHeld(peer.node, now) {
 			continue
 		}
-		if !owned && slots >= 2 {
+		if !owned && (slots >= 2 || !gate.allows(peer.node)) {
 			if s.Paused {
 				send(peer.node.ID, "update.resume", update.Command{ID: d.ID})
 			}
@@ -1020,6 +1035,7 @@ func (g *Gateway) advanceNodes(d *update.Deployment, peers []rolloutPeer, gatewa
 		}
 		if !owned {
 			slots++
+			gate.take(peer.node)
 		}
 		if !owned && !s.Paused {
 			g.requestReservation(d.ID, peer.node.ID, now)
@@ -1034,6 +1050,7 @@ func (g *Gateway) advanceNodes(d *update.Deployment, peers []rolloutPeer, gatewa
 		}
 		send(peer.node.ID, "update.commit", update.Command{ID: d.ID})
 	}
+	g.rolloutHalt = gate.halted(halted)
 	return allApplied, nil
 }
 

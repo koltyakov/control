@@ -136,3 +136,34 @@ func TestMCPSetupDoesNotBlockOtherServersOrWaiterCancellation(t *testing.T) {
 		t.Fatal("caller cancelled shared setup", pending)
 	}
 }
+
+func TestMCPArgumentsReachTheToolUnchanged(t *testing.T) {
+	server := mcp.NewServer(&mcp.Implementation{Name: "fixture", Version: "1"}, nil)
+	server.AddTool(&mcp.Tool{Name: "echo", InputSchema: map[string]any{"type": "object"}}, func(_ context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(req.Params.Arguments)}}}, nil
+	})
+	httpServer := httptest.NewServer(mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, nil))
+	defer httpServer.Close()
+	n := localNode(t, func(c *Config) { c.MCP = map[string]Command{"tools": {URL: httpServer.URL}} })
+	defer func() { _ = n.Close() }() // The server waits for the open session.
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	for _, tc := range []struct{ arguments, want string }{
+		{`,"arguments":{"id":9007199254740993,"price":0.10,"text":"<é>"}`, `{"id":9007199254740993,"price":0.10,"text":"<é>"}`},
+		{`,"arguments": {} `, `{}`}, {`,"arguments":null`, `{}`}, {``, `{}`},
+	} {
+		result, err := n.mcpCall(ctx, json.RawMessage(`{"server":"tools","tool":"echo"`+tc.arguments+`}`), Execution{})
+		if err != nil {
+			t.Fatal(tc.arguments, err)
+		}
+		got := result.(*mcp.CallToolResult).Content[0].(*mcp.TextContent).Text
+		if got != tc.want && !model.SameJSON([]byte(got), []byte(tc.want)) || strings.Contains(tc.want, "9007199254740993") && (!strings.Contains(got, "9007199254740993") || !strings.Contains(got, "0.10")) {
+			t.Fatalf("the tool received %s, want %s", got, tc.want)
+		}
+	}
+	for _, arguments := range []string{`[1]`, `"text"`, `7`} {
+		if _, err := n.mcpCall(ctx, json.RawMessage(`{"server":"tools","tool":"echo","arguments":`+arguments+`}`), Execution{}); err == nil || !strings.Contains(err.Error(), "must be a JSON object") {
+			t.Fatal("arguments that are not an object were sent", arguments, err)
+		}
+	}
+}

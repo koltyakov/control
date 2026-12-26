@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -77,4 +78,47 @@ func TestExecAndFilePathBases(t *testing.T) {
 		return
 	}
 	t.Fatal("exec.run capability missing")
+}
+
+// A service often starts with a PATH that lacks the directories of tools that a
+// user installed, so callers pass their own.
+func TestCommandIsFoundInItsOwnPath(t *testing.T) {
+	t.Parallel()
+	n := localNode(t, nil)
+	first, second := t.TempDir(), t.TempDir()
+	key, file := "PATH", "control-path-tool"
+	script := func(text string) string { return "#!/bin/sh\necho " + text + "\n" }
+	if runtime.GOOS == "windows" {
+		key, file = "Path", file+".bat"
+		script = func(text string) string { return "@echo off\r\necho " + text + "\r\n" }
+	}
+	for dir, text := range map[string]string{first: "first", second: "second"} {
+		if err := os.WriteFile(filepath.Join(dir, file), []byte(script(text)), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run := func(command string, dirs ...string) (string, error) {
+		path := strings.Join(append(dirs, os.Getenv("PATH")), string(os.PathListSeparator))
+		value, err := n.execRun(t.Context(), model.JSON(map[string]any{"command": command, "env": map[string]string{key: path}}), Execution{Dir: n.Config.WorkDir, Log: io.Discard})
+		if err != nil {
+			return "", err
+		}
+		return strings.TrimSpace(value.(commandResult).Stdout), nil
+	}
+	if got, err := run("control-path-tool", t.TempDir(), second, first); err != nil || got != "second" {
+		t.Fatal("the command was not found in the PATH of its environment", got, err)
+	}
+	if got, err := run("control-path-tool"); err == nil {
+		t.Fatal("found a command that is in neither PATH", got)
+	}
+	if got, err := run("control-path-tool", "relative"); err == nil {
+		t.Fatal("searched a relative directory", got)
+	}
+	// A name found only in the PATH of the node still works.
+	if path := lookPathIn("go", first); path != "" {
+		t.Fatal("found a command elsewhere", path)
+	}
+	if cmd := command(t.Context(), Command{Command: "go", Env: map[string]string{key: first}}, first); cmd.Err != nil {
+		t.Fatal("the PATH of the node is no longer searched", cmd.Err)
+	}
 }

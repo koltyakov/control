@@ -207,6 +207,9 @@ func (n *Node) checkTaskID(id, owner, digest string) (status, message string, ex
 		}
 		return model.TaskCheckPass, fmt.Sprintf("task %s already exists with this owner and specification (state %s, pruned); submission returns it", id, pruned.State), true
 	}
+	if n.damagedTasks[id] {
+		return model.TaskCheckFail, damagedTaskError(id).Error(), false
+	}
 	if n.accepting[id] != nil {
 		return model.TaskCheckWarn, "another submission of this ID is being accepted now; a submission waits for it, then returns that task or rejects a different owner or specification", false
 	}

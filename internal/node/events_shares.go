@@ -13,6 +13,7 @@ import (
 
 	"github.com/koltyakov/control/internal/identity"
 	"github.com/koltyakov/control/internal/model"
+	"github.com/koltyakov/control/internal/store"
 )
 
 // maxEventSharesBytes is well above 64 records with every field at its limit.
@@ -45,7 +46,7 @@ func openEventShares(path string) *eventShares {
 	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
 			slog.Warn("event shares are unreadable; other workers cannot read events until they are shared again", "path", path, "error", err)
-			if err := moveAside(path); err != nil {
+			if err := store.MoveAside(path); err != nil {
 				slog.Warn("move unreadable event shares aside", "path", path, "error", err)
 			}
 		}

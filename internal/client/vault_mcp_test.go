@@ -173,6 +173,22 @@ func TestVaultMCPListsOriginalSchemasWithoutBroker(t *testing.T) {
 	}
 }
 
+func TestVaultGuidesNameTheirDifferences(t *testing.T) {
+	for _, topic := range guideTopics {
+		result, err := loadVaultGuide(json.RawMessage(`{"topic":"` + topic + `"}`))
+		if err != nil {
+			t.Fatal(topic, err)
+		}
+		differs := topic == "tasks" || topic == "network" || topic == "runbooks"
+		if text := result.(map[string]string)["guidance"]; strings.Contains(text, "held by the vault broker") != differs {
+			t.Errorf("guide %s: vault differences expected: %v", topic, differs)
+		}
+	}
+	if _, err := loadVaultGuide(json.RawMessage(`{"topic":"other"}`)); err == nil || !strings.Contains(err.Error(), "available: tasks, network") {
+		t.Error("unknown topic", err)
+	}
+}
+
 func TestVaultMCPApprovalRequiredIsNotReplayed(t *testing.T) {
 	peer := &fakeVaultPeer{respond: func(string, json.RawMessage) (json.RawMessage, error) {
 		return nil, &model.RPCError{Code: VaultApprovalRequired, Outcome: "not_sent", Message: "approval_required: grant this connection (code ABCD-EFGH)"}

@@ -25,10 +25,25 @@ func (n *Node) setStartupPending(pending bool) {
 }
 
 func (n *Node) loadMachineState() error {
-	err := store.Read(filepath.Join(n.Config.DataDir, "machine-state.json"), &n.machineState)
-	if err != nil && !os.IsNotExist(err) {
+	path := filepath.Join(n.Config.DataDir, "machine-state.json")
+	var state model.MachineState
+	err := store.Read(path, &state)
+	switch {
+	case store.Damaged(err):
+		// Stay disabled until the gateway repeats the policy. Its revisions
+		// start at 1, so any answer replaces this one.
+		slog.Error("the machine state record is damaged; moved it aside, and this node stays disabled until the gateway reports its state", "error", err)
+		if err := store.MoveAside(path); err != nil {
+			return err
+		}
+		state = model.MachineState{Disabled: true}
+		if err := store.Write(path, state); err != nil {
+			return err
+		}
+	case err != nil && !os.IsNotExist(err):
 		return err
 	}
+	n.machineState = state
 	n.work.SetDisabled(n.machineState.Disabled || n.machineState.Unregistered)
 	return nil
 }
@@ -49,8 +64,16 @@ func (n *Node) syncMachineState(ctx context.Context) error {
 		return ErrUnregistered
 	}
 	state, supported, err := n.Peer.MachineState(ctx, current.Revision)
-	if err != nil || !supported {
+	if err != nil {
 		return err
+	}
+	if !supported {
+		if current.Disabled && current.Revision == 0 {
+			// Only a damaged record gives this state, and such a gateway cannot
+			// have disabled the machine.
+			return n.applyMachineState(model.MachineState{})
+		}
+		return nil
 	}
 	if err := n.applyMachineState(state); err != nil {
 		if errors.Is(err, ErrUnregistered) {

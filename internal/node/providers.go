@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -224,10 +225,35 @@ func command(ctx context.Context, cfg Command, dir string) *exec.Cmd {
 	cmd.Env = os.Environ()
 	for k, v := range cfg.Env {
 		cmd.Env = append(cmd.Env, k+"="+v)
+		if k == "PATH" || runtime.GOOS == "windows" && strings.EqualFold(k, "PATH") {
+			if path := lookPathIn(cfg.Command, v); path != "" {
+				cmd.Path, cmd.Err = path, nil
+			}
+		}
 	}
 	cmd.WaitDelay = 2 * time.Second
 	configureProcess(cmd)
 	return cmd
+}
+
+// lookPathIn finds a bare command name in the PATH given for its environment,
+// where a shell would look for it. os/exec only searches the PATH of this
+// process, which for a service often lacks the directories of user-installed
+// tools. It returns "" when that search should decide. Relative directories are
+// skipped, as os/exec refuses them.
+func lookPathIn(name, path string) string {
+	if name == "" || filepath.Base(name) != name {
+		return ""
+	}
+	for _, dir := range filepath.SplitList(path) {
+		if !filepath.IsAbs(dir) {
+			continue
+		}
+		if found, err := exec.LookPath(filepath.Join(dir, name)); err == nil {
+			return found
+		}
+	}
+	return ""
 }
 
 func runCommand(ctx context.Context, cfg Command, e Execution, input string) (commandResult, error) {

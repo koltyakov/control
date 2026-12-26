@@ -1454,6 +1454,8 @@ Every disconnect used to commit the node's offline state and last-seen time with
 
 ## D167: On-demand MCP desktop guidance
 
+The unconditional summaries and their budget are superseded by [D245](#d245-server-instructions-fit-the-shortest-client-limit).
+
 Every MCP session paid about 7.6 KB of desktop-only instructions, roughly a third of the server instructions, even for command or file work. Follow the browser guidance pattern: keep a short unconditional summary with routing and credential safeguards, and return the full workflow guidance through a local `control_guide` tool with `topic: "desktop"`. The skill bundle already loads GUI details on demand. Tests check the same safeguards across the summary and the guide, cap the summary at 130 words, and bound total instruction and tool-definition bytes so new guidance moves behind on-demand topics instead of growing every session.
 
 ## D168: Hold the gateway restart for node downloads
@@ -1491,6 +1493,8 @@ Each mutation acts once and never retries. Nothing replaces an existing entry un
 Recursive removal is not offered. It cannot be atomic, a failure leaves an unknown subset deleted, and a tree can hold running task workspaces or upload staging. Callers remove entries individually, or accept that risk explicitly through `exec.run`.
 
 ## D175: Bounded head and tail output retention
+
+Where the head ends is refined by [D242](#d242-log-reads-return-whole-characters).
 
 Command results kept only the first 2 MiB of each stream, and task logs kept only the first 10 MiB, so a long job that failed at the end lost the diagnostics that mattered. `exec.run` and `agent.run` captures now keep complete output up to 2 MiB. Longer output keeps the first 1 MiB and the last 1 MiB minus 64 bytes, joined by a `\n... [control: N bytes omitted] ...\n` marker, within the same 2 MiB per stream. `truncated` keeps its meaning. New `stdoutOmitted` and `stderrOmitted` fields give exact counts, so callers need not parse the marker. Neither cut splits a UTF-8 sequence; partial sequences count as omitted.
 
@@ -2081,3 +2085,39 @@ A reconnecting identity was refused until the gateway had checked its old connec
 The peer can tell. It holds one connection at a time and closes it before the next login. Each login therefore carries a random instance, which identifies the running peer, and an attempt number, both signed. A login with the same instance and a higher attempt ends the registered connection at once and takes its place. The number keeps a login that the peer gave up on, and that arrives late, from ending a newer connection.
 
 A copied identity or a restarted process has another instance, and older versions send none. They still go through the check, so a live registration is only replaced by the peer that owns it.
+
+## D240: Stop a release that does not start again
+
+A release that shut down but never started again took every idle machine with it. In a simulation, eight nodes were gone after six minutes, and the deployment still said `installing` without an error. After two minutes offline a node gives up its commit slot, so that one dead machine does not hold up the rest ([D221](#d221-bound-the-publication-block-for-an-offline-node), [D223](#d223-release-slots-held-by-unanswered-update-reservations)). The next node then took the slot.
+
+Commits are now also limited per platform, because a broken build usually affects one. The first node goes alone, and two may be under way once a node has come back with the release. At most two machines per platform may have an unconfirmed commit. With both missing, the platform stops and the deployment names them. One missing machine only delays the first step by two minutes.
+
+The limit is a constant and does not grow with the number of successful updates. Two laptops that were closed at the wrong moment can therefore stop a large fleet until one returns or the next release is published. That is visible and loses nothing, while a wrong estimate in the other direction loses machines that someone has to visit. The phase remains `installing`, because other platforms continue and only that phase tracks offline participants.
+
+Nodes that start, connect and then crash are not covered. They confirm the update first, and a machine that goes offline later looks like any other.
+
+## D241: Damaged state files do not stop a node
+
+One task record that did not decode kept the node from starting, and with it every other task, the file API and the update that might have helped. The event log already moved such a file aside. Task records, the lease, the machine state and the update reservation now do the same.
+
+Each assumes what is safer. The ID of a lost task stays reserved, because the task may have run. A lost lease holds the node for the longest time a lease can last, counted from the last write of the file. A lost machine state counts as disabled until the gateway answers. Only the update reservation is dropped, since the gateway asks again. The node tells a file that does not decode from one that it cannot read, and still refuses to start for the second. The tombstone journal also still stops it: a damaged line there can hide any number of IDs.
+
+## D242: Log reads return whole characters
+
+`tasks.logs` returns text as JSON, which replaces an incomplete character for good. Full chunks were already cut at a character boundary, but a read at the end of a running log was not, and neither was the end of the 10 MiB head. A read of a running task now leaves an incomplete last character for the next read. The head ends up to three bytes early if a character would cross its limit, and the tail starts with that character. The follow stream sends bytes and did not have this problem.
+
+## D243: A command's own PATH finds it
+
+`exec.run` passed `PATH` from `env` to the command but searched for the command itself in the node's `PATH`. A service often starts with a short one, so the obvious remedy did nothing. The absolute directories of the given `PATH` are now searched first and the node's `PATH` second. A shell would not do the second step. It stays because calls that set a narrower `PATH` worked before. Relative directories are skipped, as Go refuses to run a command found through them.
+
+## D244: Known outcomes survive a failed read
+
+`control exec --follow` reported failure if the connection dropped after the command had succeeded, because it then still read the end of the log and the result. This refines [D229](#d229-reconnect-task-observers-never-submissions). The first is only needed for a note about missing output and the second only for a nonzero exit status. Both reads are retried, a failure to read the log end becomes a note, and the result of a successful command is not read at all.
+
+A GPU probe that times out was the opposite case: it presented old utilization and memory as current, and worker selection relied on it. The devices now stay listed without those readings.
+
+## D245: Server instructions fit the shortest client limit
+
+Claude Code cuts MCP server instructions off after 4096 characters by default. Control sent 14 KB, so everything about files, leases, secrets, events and the desktop never reached the model. The order of the text decided which rules it saw.
+
+The instructions now hold the rules that apply to all work and name the `control_guide` topics for the rest. A test keeps the regular and the vault server below the limit. The vault server adds its approval rules there, because `control_guide` does not answer before approval. This supersedes the unconditional summaries of [D167](#d167-on-demand-mcp-desktop-guidance). The cost is one more call per topic, and a model that skips it misses the detail. In Claude Code it never saw most of it before.

@@ -4,9 +4,12 @@ import (
 	"context"
 	"math"
 	"runtime"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/koltyakov/control/internal/model"
 	"github.com/shirou/gopsutil/v4/cpu"
 )
 
@@ -126,5 +129,33 @@ func TestStaticHostDetailsPersistAcrossSamples(t *testing.T) {
 	}
 	if second.UptimeSeconds < first.UptimeSeconds || !second.SampledAt.After(first.SampledAt) {
 		t.Fatal("uptime or sample time was not refreshed", first.UptimeSeconds, second.UptimeSeconds)
+	}
+}
+
+func TestSlowGPUProbeClearsLoadButKeepsDevices(t *testing.T) {
+	t.Parallel()
+	usage, used := 12.0, uint64(1<<30)
+	c := New(nil, time.Minute)
+	c.latest.GPUs = []model.GPUInfo{{Name: "RTX", Vendor: "NVIDIA", Kind: model.GPUDiscrete, UsagePercent: &usage, MemoryTotalBytes: 24 << 30, MemoryUsedBytes: &used}}
+	c.gpu.inventory = func(ctx context.Context) ([]gpuDevice, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	s, err := c.Refresh(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(s.GPUs) != 1 || s.GPUs[0].Name != "RTX" || s.GPUs[0].MemoryTotalBytes != 24<<30 {
+		t.Fatal("the inventory was lost", s.GPUs)
+	}
+	if s.GPUs[0].UsagePercent != nil || s.GPUs[0].MemoryUsedBytes != nil {
+		t.Fatal("an old reading was reported as current")
+	}
+	free := model.NodeSelector{MinGPUFreeMemoryBytes: 6 << 30}
+	if free.GPUMatches(s.GPUs[0]) {
+		t.Fatal("unknown free memory satisfied a constraint")
+	}
+	if !slices.ContainsFunc(s.Errors, func(e string) bool { return strings.HasPrefix(e, "GPU: ") }) {
+		t.Fatal("the slow probe was not reported", s.Errors)
 	}
 }

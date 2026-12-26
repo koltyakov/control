@@ -150,7 +150,7 @@ func openEventSubscriptions(dir, self string) *eventSubscriptions {
 	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
 			slog.Warn("event subscriptions are unreadable; no event runs an action until they are created again", "path", s.path, "error", err)
-			if err := moveAside(s.path); err != nil {
+			if err := store.MoveAside(s.path); err != nil {
 				slog.Warn("move unreadable event subscriptions aside", "path", s.path, "error", err)
 			}
 		}
@@ -175,7 +175,7 @@ func (s *eventSubscriptions) loadStates() {
 	states, err := readEventStates(s.statePath)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		slog.Warn("event subscription state is unreadable; recent events are read again and counters start at zero", "path", s.statePath, "error", err)
-		if err := moveAside(s.statePath); err != nil {
+		if err := store.MoveAside(s.statePath); err != nil {
 			slog.Warn("move unreadable event subscription state aside", "path", s.statePath, "error", err)
 		}
 	}

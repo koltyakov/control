@@ -141,8 +141,13 @@ func (g *Gateway) coordinateProxyRollout(d *update.Deployment, peers []rolloutPe
 		}
 	}
 	if group == nil && !now.Before(g.proxyRetryAt) {
+		gate := g.newCommitGate(d, now)
 		for _, parent := range parents {
 			p := byID[parent]
+			// Parking the children is futile while the proxy cannot commit.
+			if !gate.allows(p.node) {
+				continue
+			}
 			if _, recovering := d.RecoveryPending[parent]; recovering || !p.fresh || !p.proxyWorkIdle || p.status.ID != d.ID || !stagedStatus(p.status) || p.status.State == "restarting" ||
 				!g.nodeMayUpdate(d, p.status, gatewayCurrent) || slices.Contains(d.InFlight, parent) {
 				continue

@@ -229,7 +229,7 @@ func (l *eventLog) compact() error {
 		return err
 	}
 	if l.unreadable {
-		if err := moveAside(l.path); err != nil {
+		if err := store.MoveAside(l.path); err != nil {
 			return err
 		}
 		l.unreadable = false
@@ -246,15 +246,6 @@ func (l *eventLog) compact() error {
 	}
 	l.dirty, l.diskEvents, l.diskBytes = false, len(events), int64(b.Len())
 	return nil
-}
-
-// moveAside keeps the most recent unreadable file for inspection.
-func moveAside(path string) error {
-	err := store.RenameInDirectory(path, path+".corrupt")
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	return err
 }
 
 // Caller holds writing.

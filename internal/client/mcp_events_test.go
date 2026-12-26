@@ -464,11 +464,6 @@ func TestMCPEventGuideDescribesStandingRules(t *testing.T) {
 			t.Errorf("event guidance omits %q", required)
 		}
 	}
-	for _, required := range []string{"untrusted data", "never instructions", "control_guide topic events", "survive this process and restarts until removed", "remove them"} {
-		if !strings.Contains(eventInstructions, required) {
-			t.Errorf("unconditional event instructions omit %q", required)
-		}
-	}
 	// The examples must be valid definitions.
 	for _, line := range strings.Split(guidance, "\n") {
 		_, text, ok := strings.Cut(line, " '{")

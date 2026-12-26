@@ -78,6 +78,7 @@ type Node struct {
 	accepting        map[string]*acceptance
 	tombstones       map[string]taskTombstone
 	taskIDs          map[string]string // ASCII case-folded retained and pending IDs, protected by mu.
+	damagedTasks     map[string]bool   // IDs whose record was moved aside at startup; read-only afterwards.
 	pruneMu          sync.Mutex
 	executionPool    *providerPool
 	operationsPool   *providerPool

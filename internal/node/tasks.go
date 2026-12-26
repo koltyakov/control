@@ -93,17 +93,32 @@ func (n *Node) loadTasks() error {
 		return err
 	}
 	taskPaths := make(map[string]string)
+	var damaged []string
 	for _, entry := range entries {
-		if !strings.HasSuffix(entry.Name(), ".json") {
+		if name, aside := strings.CutSuffix(entry.Name(), ".json"+store.AsideSuffix); aside {
+			damaged = append(damaged, name)
+			continue
+		}
+		name, record := strings.CutSuffix(entry.Name(), ".json")
+		if !record {
 			continue
 		}
 		path := filepath.Join(dir, entry.Name())
 		var task model.Task
-		if err = store.Read(path, &task); err != nil {
-			return fmt.Errorf("load task %s: %w", path, err)
+		err = store.Read(path, &task)
+		if err == nil && !safeID.MatchString(task.ID) {
+			err = &store.DamagedError{Path: path, Err: errors.New("invalid task ID")}
 		}
-		if !safeID.MatchString(task.ID) {
-			return errors.New("invalid persisted task ID")
+		if store.Damaged(err) {
+			slog.Error("a task record is damaged; moved it aside, and its ID stays reserved", "error", err)
+			if err := store.MoveAside(path); err != nil {
+				return err
+			}
+			damaged = append(damaged, name)
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("load task %s: %w", path, err)
 		}
 		if err := n.reserveTaskIDLocked(task.ID); err != nil {
 			return fmt.Errorf("load task %s; preserve task records and tombstones and recover conflicting IDs before starting: %w", path, err)
@@ -117,6 +132,14 @@ func (n *Node) loadTasks() error {
 	}
 	if err := n.loadTombstones(); err != nil {
 		return err
+	}
+	n.damagedTasks = map[string]bool{}
+	for _, id := range damaged {
+		// An intact record or tombstone for the same ID, in any spelling, still
+		// answers for it. Retention may since have removed or replaced it.
+		if safeID.MatchString(id) && n.taskIDs[strings.ToLower(id)] == "" {
+			n.taskIDs[strings.ToLower(id)], n.damagedTasks[id] = id, true
+		}
 	}
 	// Validate the complete retained ID set before rewriting interrupted tasks
 	// or allowing cleanup to touch paths belonging to a conflicting spelling.
@@ -160,7 +183,7 @@ func (n *Node) reserveTaskIDLocked(id string) error {
 }
 
 func (n *Node) releaseTaskIDLocked(id string) {
-	if n.tasks[id] != nil || n.accepting[id] != nil {
+	if n.tasks[id] != nil || n.accepting[id] != nil || n.damagedTasks[id] {
 		return
 	}
 	if _, retained := n.tombstones[id]; !retained && n.taskIDs[strings.ToLower(id)] == id {
@@ -204,7 +227,14 @@ func (n *Node) submittedLocked(id, owner, digest string) (taskPayload, bool, err
 		}
 		return taskPayload{task: pruned.task()}, true, nil
 	}
+	if n.damagedTasks[id] {
+		return taskPayload{}, true, damagedTaskError(id)
+	}
 	return taskPayload{}, false, nil
+}
+
+func damagedTaskError(id string) error {
+	return fmt.Errorf("the record of task %s is damaged, so its owner and outcome are unknown and it may have run; inspect external effects before submitting the work under a new ID (kept as dataDir/tasks/%s.json%s)", id, id, store.AsideSuffix)
 }
 
 // temporaryRefusal marks a refused submission that recorded nothing and can
@@ -636,7 +666,7 @@ func (n *Node) taskMethod(ctx context.Context, owner, method string, args json.R
 		n.mu.Unlock()
 		return nil, err
 	}
-	terminal, logError := record.Terminal(), record.LogError
+	terminal, logError, pruned := record.Terminal(), record.LogError, record.Pruned
 	var payload taskPayload
 	var live *limitedLog
 	if method != "tasks.logs" {
@@ -668,6 +698,10 @@ func (n *Node) taskMethod(ctx context.Context, owner, method string, args json.R
 		if err == nil && logError != "" {
 			response["logError"] = logError
 		}
+		if err == nil && pruned {
+			// Without this, removed output looks like a command that printed none.
+			response["pruned"] = true
+		}
 		return response, err
 	}
 	return nil, errors.New("unknown task method")
@@ -693,6 +727,9 @@ func (n *Node) ownedTaskRecordLocked(owner, id string) (*model.Task, error) {
 	if task == nil {
 		pruned, ok := n.tombstones[id]
 		if !ok {
+			if n.damagedTasks[id] {
+				return nil, damagedTaskError(id)
+			}
 			return nil, errors.New("task not found")
 		}
 		record := pruned.task()
@@ -764,6 +801,17 @@ func waitTerminal(ctx context.Context, get func(context.Context, int) (model.Tas
 	}
 }
 
+// runeLength is the length of the UTF-8 sequence that a lead byte announces.
+func runeLength(lead byte) int64 {
+	switch {
+	case lead >= 0xF0:
+		return 4
+	case lead >= 0xE0:
+		return 3
+	}
+	return 2
+}
+
 type limitedLog struct {
 	mu        sync.Mutex
 	w         io.Writer
@@ -790,7 +838,15 @@ func (w *limitedLog) Write(b []byte) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	n := 0
-	if head := b[:min(int64(len(b)), w.remaining)]; len(head) != 0 {
+	head := b[:min(int64(len(b)), w.remaining)]
+	if w.tail != nil && w.remaining-int64(len(head)) < utf8.UTFMax-1 {
+		// The head and the tail are read separately, so a character that does
+		// not fit in the head belongs to the tail as a whole.
+		if whole := completeText(head); len(whole) != len(head) && w.remaining-int64(len(whole)) < runeLength(head[len(whole)]) {
+			head, w.remaining = whole, int64(len(whole))
+		}
+	}
+	if len(head) != 0 {
 		var err error
 		n, err = w.w.Write(head)
 		w.remaining -= int64(n)

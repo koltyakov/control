@@ -154,7 +154,7 @@ Collection errors are included in the system snapshot. The CPU field is absent u
 
 ### GPU resources
 
-Resource samples include optional `gpus`, with up to 16 GPU/NPU entries. `system.info` returns this array directly in its sample; `node.describe`, pool JSON, and owner-visible gateway health nest it under `system.gpus`. Each entry has `name`, optional `vendor`, optional `kind`, optional compute `usagePercent`, and optional dedicated `memoryTotalBytes` / `memoryUsedBytes`. `kind` is `discrete`, `integrated`, `virtual`, or `npu`; absence means unclassified. Missing readings mean unknown, not zero. Shared system RAM is not reported as dedicated GPU/NPU memory.
+Resource samples include optional `gpus`, with up to 16 GPU/NPU entries. `system.info` returns this array directly in its sample; `node.describe`, pool JSON, and owner-visible gateway health nest it under `system.gpus`. Each entry has `name`, optional `vendor`, optional `kind`, optional compute `usagePercent`, and optional dedicated `memoryTotalBytes` / `memoryUsedBytes`. `kind` is `discrete`, `integrated`, `virtual`, or `npu`; absence means unclassified. Missing readings mean unknown, not zero. When a probe takes longer than three seconds, the sample keeps the known devices without `usagePercent` and `memoryUsedBytes`. Shared system RAM is not reported as dedicated GPU/NPU memory.
 
 | Host | Available readings |
 | --- | --- |

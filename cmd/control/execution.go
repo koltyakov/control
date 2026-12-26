@@ -125,9 +125,13 @@ func execOutput(ctx context.Context, c client.Client, target string, spec model.
 	if err != nil {
 		return execFailure{fmt.Errorf("wait for task %s; it may still be running, so query this ID before proceeding: %w", spec.ID, err)}
 	}
-	raw, err := c.TaskResult(ctx, task)
-	if err != nil {
-		return execFailure{fmt.Errorf("read the result of task %s: %w", task.ID, err)}
+	// The output was already printed and success needs no exit status, so a
+	// result that cannot be read must not turn into a failure.
+	var raw json.RawMessage
+	if !follow || task.State != "succeeded" {
+		if raw, err = c.TaskResult(ctx, task); err != nil {
+			return execFailure{fmt.Errorf("task %s %s, but its result could not be read: %w", task.ID, task.State, err)}
+		}
 	}
 	var result struct {
 		ExitCode  *int   `json:"exitCode"`
@@ -147,6 +151,10 @@ func execOutput(ctx context.Context, c client.Client, target string, spec model.
 		_, _ = io.WriteString(stderr, result.Stderr)
 	}
 	switch {
+	case task.Pruned:
+		_, _ = fmt.Fprintf(stderr, prunedOutput, task.ID)
+	case omitted == client.OmittedUnknown:
+		_, _ = fmt.Fprintf(stderr, "control: could not check whether all output was shown; compare with: control task logs %s %s --tail\n", target, task.ID)
 	case omitted > 0:
 		_, _ = fmt.Fprintf(stderr, "control: %d more bytes of output were not shown; read the end with: control task logs %s %s --tail\n", omitted, target, task.ID)
 	case !follow && result.Truncated:
@@ -212,15 +220,63 @@ func logsCLI(ctx context.Context, c client.Client, target string, args []string)
 		return errors.New("usage: control task logs NODE ID [--follow | --tail] [--offset BYTES]")
 	}
 	if *follow {
-		return c.FollowLogs(ctx, target, args[0], *offset, os.Stdout)
+		return followLogs(ctx, c, target, args[0], *offset, os.Stdout, os.Stderr)
 	}
 	params := map[string]any{"id": args[0], "offset": *offset}
 	if *tail {
 		// Older workers ignore this field and return an ordinary head read.
 		params["tail"] = true
 	}
-	return callPrint(ctx, c, target, "tasks.logs", params)
+	var logs json.RawMessage
+	if err := c.Call(ctx, target, "tasks.logs", params, &logs); err != nil {
+		return err
+	}
+	printJSON(logs)
+	warnPrunedLog(logs, args[0], os.Stderr)
+	return nil
 }
+
+// logReader is what reading task logs needs from a client or a vault.
+type logReader interface {
+	Call(ctx context.Context, target, method string, params, result any) error
+	FollowLogs(ctx context.Context, target, id string, offset int64, dest io.Writer) error
+}
+
+// followLogs streams a task's log. When nothing arrives it asks whether the
+// worker has already removed the output, which the stream does not say.
+func followLogs(ctx context.Context, c logReader, target, id string, offset int64, stdout, stderr io.Writer) error {
+	out := &countingWriter{w: stdout}
+	if err := c.FollowLogs(ctx, target, id, offset, out); err != nil || out.n != 0 {
+		return err
+	}
+	var logs json.RawMessage
+	if err := c.Call(ctx, target, "tasks.logs", map[string]any{"id": id, "offset": offset}, &logs); err == nil {
+		warnPrunedLog(logs, id, stderr)
+	}
+	return nil
+}
+
+type countingWriter struct {
+	w io.Writer
+	n int64
+}
+
+func (w *countingWriter) Write(b []byte) (int, error) {
+	n, err := w.w.Write(b)
+	w.n += int64(n)
+	return n, err
+}
+
+func warnPrunedLog(logs json.RawMessage, id string, stderr io.Writer) {
+	var read struct {
+		Pruned bool `json:"pruned"`
+	}
+	if json.Unmarshal(logs, &read) == nil && read.Pruned {
+		_, _ = fmt.Fprintf(stderr, prunedOutput, id)
+	}
+}
+
+const prunedOutput = "control: task %s ended earlier and its output is no longer kept\n"
 
 func tunnelCLI(ctx context.Context, c client.Client, args []string) error {
 	if len(args) > 0 {

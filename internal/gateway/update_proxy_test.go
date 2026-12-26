@@ -141,6 +141,9 @@ func TestProxyRolloutReservesDrainsProxyFirstThenResumesChildren(t *testing.T) {
 	}
 	s.Software, s.State = f.info, "applied"
 	f.g.updateStatus[f.parent] = s
+	restarted := f.g.nodes[f.parent]
+	restarted.Software = f.info
+	f.g.nodes[f.parent] = restarted
 	f.tick(t)
 	if !f.has(f.parent, "update.resume") || f.has(f.children[0], "update.resume") {
 		t.Fatal("proxy must leave maintenance before its children resume", f.sent)

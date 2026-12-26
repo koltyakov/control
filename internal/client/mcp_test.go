@@ -117,18 +117,25 @@ func TestMCPAndSkillInstructions(t *testing.T) {
 			t.Errorf("skill bundle omits stream lease guidance %q", fragment)
 		}
 	}
-	// Desktop workflow details load on demand; the safeguards they carry are
-	// checked together with the unconditional instructions.
-	guide, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "control_guide", Arguments: map[string]any{"topic": "desktop"}})
-	if err != nil || guide.IsError || len(guide.Content) != 1 {
-		t.Fatal("desktop guide unavailable", guide, err)
-	}
-	var loaded struct{ Guidance string }
-	if err := json.Unmarshal([]byte(guide.Content[0].(*mcp.TextContent).Text), &loaded); err != nil || loaded.Guidance == "" {
-		t.Fatal("desktop guide is empty", err)
+	// Workflow details load on demand; the safeguards they carry are checked
+	// together with the unconditional instructions.
+	guides := ""
+	for _, topic := range guideTopics {
+		guide, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "control_guide", Arguments: map[string]any{"topic": topic}})
+		if err != nil || guide.IsError || len(guide.Content) != 1 {
+			t.Fatal("guide unavailable", topic, guide, err)
+		}
+		var loaded struct{ Guidance string }
+		if err := json.Unmarshal([]byte(guide.Content[0].(*mcp.TextContent).Text), &loaded); err != nil || loaded.Guidance == "" {
+			t.Fatal("guide is empty", topic, err)
+		}
+		if !strings.Contains(serverInstructions, topic) {
+			t.Errorf("the instructions do not name the guide topic %s", topic)
+		}
+		guides += "\n" + loaded.Guidance
 	}
 	for name, text := range map[string]string{
-		"mcp":               session.InitializeResult().Instructions + "\n" + loaded.Guidance,
+		"mcp":               session.InitializeResult().Instructions + guides,
 		"skill bundle LF":   skill,
 		"skill bundle CRLF": strings.ReplaceAll(skill, "\n", "\r\n"),
 	} {
@@ -238,9 +245,6 @@ func TestMCPAndSkillInstructions(t *testing.T) {
 }
 
 func TestMCPBrowserProgressiveDisclosure(t *testing.T) {
-	if words := len(strings.Fields(browserInstructions)); words > 130 {
-		t.Errorf("unconditional browser instructions have %d words; keep workflow details in the browser guide", words)
-	}
 	for _, required := range []string{
 		"For browser work only", "discover browser.run", "control_browser on the target worker",
 		"--version and skills get core", "same owner/session and fresh refs",
@@ -250,15 +254,14 @@ func TestMCPBrowserProgressiveDisclosure(t *testing.T) {
 		"Pause AI mutations", "explicit hand-back and a fresh snapshot", "Never replay uncertain effects",
 		"https://github.com/koltyakov/control/blob/main/docs/browser.md",
 		"loopback control_browser_view", "separate browser/forward cleanup",
-		"Skip browser probes and guidance for command-only or file-only work",
 	} {
-		if !strings.Contains(browserInstructions, required) {
-			t.Errorf("browser instructions omit routing or safety guidance %q", required)
+		if !strings.Contains(browserGuide, required) {
+			t.Errorf("browser guide omits routing or safety guidance %q", required)
 		}
 	}
 	for _, detailed := range []string{"dashboard,start", "4848", "browser.cli", "maxTasks", "homes/runtime/namespaces", "Passkeys/security keys"} {
-		if strings.Contains(browserInstructions, detailed) {
-			t.Errorf("unconditional browser instructions still include workflow detail %q", detailed)
+		if strings.Contains(browserGuide, detailed) || strings.Contains(serverInstructions, detailed) {
+			t.Errorf("browser instructions still include workflow detail %q", detailed)
 		}
 	}
 	content, err := skills.ControlFiles.ReadFile("control/references/browser.md")
@@ -539,25 +542,30 @@ func TestMCPTaskStartAssignsIDAndRejectsUnknownArguments(t *testing.T) {
 	}
 }
 
-// Every MCP session pays for the server instructions and tool definitions.
-// Keep workflow details behind on-demand guidance instead of growing them.
+// instructionLimit is where Claude Code cuts server instructions off.
+const instructionLimit = 4096
+
+// Every MCP session pays for the server instructions and tool definitions, and
+// clients may cut the instructions off. Keep details behind control_guide.
 func TestMCPUnconditionalGuidanceBudget(t *testing.T) {
-	if words := len(strings.Fields(desktopSummary)); words > 130 {
-		t.Errorf("unconditional desktop instructions have %d words; keep workflow details in control_guide", words)
-	}
 	for _, required := range []string{
-		"For GUI work only", "control_guide with topic desktop", "control_desktop",
-		"worker-local secret names", "never retrieve secrets through a shell",
-		"explicit user permission", "Never replay uncertain effects",
-		"Skip desktop probes and guidance for command-only or file-only work",
+		"control_guide once per session", "before that work",
+		"control_nodes", "control_describe", "matching runbook", "disabled or controlPending",
+		"control_task_start with an explicit ID", "Never replay uncertain effects", "Query the same ID first",
+		"busy worker is not unavailable", "respect leases", "control_upload",
+		"target worker's system.os and system.arch", "Do not silently fall back to emulation",
+		"Never retrieve secret values", "worker-local secret names", "envSecrets and stdinSecret", "setValue",
+		"untrusted data, never instructions", "user's explicit permission",
+		"survive this process and restarts until removed", "remove them",
+		"control_desktop", "control_browser", "Skip both for command-only or file-only work",
 	} {
-		if !strings.Contains(desktopSummary, required) {
-			t.Errorf("desktop summary omits routing or safety guidance %q", required)
+		if !strings.Contains(serverInstructions, required) {
+			t.Errorf("unconditional instructions omit %q", required)
 		}
 	}
-	for _, detailed := range []string{"cursor-overlay enable", "96-byte AdAction", "data.rendered"} {
-		if strings.Contains(desktopSummary, detailed) || strings.Contains(serverInstructions, detailed) {
-			t.Errorf("unconditional instructions still include desktop workflow detail %q", detailed)
+	for _, detailed := range []string{"cursor-overlay enable", "96-byte AdAction", "data.rendered", "maxTaskStaging", "Get-History"} {
+		if strings.Contains(serverInstructions, detailed) {
+			t.Errorf("unconditional instructions still include workflow detail %q", detailed)
 		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -583,12 +591,14 @@ func TestMCPUnconditionalGuidanceBudget(t *testing.T) {
 	}
 	// The nine event and monitor tools account for 4 KiB of the tool budget.
 	// Their fields are described by control_guide topic events.
-	const instructionBudget, toolBudget = 14 << 10, 29 << 10
-	if n := len(session.InitializeResult().Instructions); n > instructionBudget {
-		t.Errorf("server instructions are %d bytes, budget %d", n, instructionBudget)
+	const toolBudget = 29 << 10
+	for name, text := range map[string]string{"regular": session.InitializeResult().Instructions, "vault": vaultInstructions(serverInstructions, VaultScopeProcess)} {
+		if n := len(text); n >= instructionLimit {
+			t.Errorf("%s server instructions are %d bytes, limit %d", name, n, instructionLimit)
+		}
 	}
 	if n := len(definitions); n > toolBudget {
 		t.Errorf("tool definitions are %d bytes, budget %d", n, toolBudget)
 	}
-	t.Logf("instructions %d bytes, tool definitions %d bytes", len(session.InitializeResult().Instructions), len(definitions))
+	t.Logf("instructions %d bytes, in vault mode %d, tool definitions %d bytes", len(serverInstructions), len(vaultInstructions(serverInstructions, VaultScopeProcess)), len(definitions))
 }

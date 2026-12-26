@@ -6,7 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"sort"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/koltyakov/control/internal/browser"
@@ -145,7 +146,7 @@ var vaultLocalTools = map[string]vaultLocalTool{
 		return v.Runbooks(ctx, q)
 	},
 	"control_guide": func(_ *Vault, _ context.Context, raw json.RawMessage, _ VaultScope) (any, error) {
-		return loadGuide(raw)
+		return loadVaultGuide(raw)
 	},
 	"control_session": func(v *Vault, ctx context.Context, _ json.RawMessage, scope VaultScope) (any, error) {
 		return v.Session(ctx, scope)
@@ -252,16 +253,25 @@ func vaultCatalog(ctx context.Context) ([]*mcp.Tool, string, error) {
 	return tools, instructions, nil
 }
 
-// vaultInstructions append the vault scope and limits to the original server
-// instructions, without claiming per-chat or per-subagent attribution.
+// vaultInstructions append the vault scope and approval rules to the original
+// server instructions, without claiming per-chat or per-subagent attribution.
+// They have to work before approval, when control_guide is not available yet.
 func vaultInstructions(original string, scope VaultScope) string {
-	unsupported := make([]string, 0, len(vaultUnsupportedTools))
-	for name := range vaultUnsupportedTools {
-		unsupported = append(unsupported, name)
+	return original + `
+
+Vault mode: this MCP server holds no Control credentials. A vault broker performs every request over this process's connection. Approval scope: ` + string(scope) + `. One approval covers every request from this MCP server process, including any chat or subagent the host routes through it. Control cannot attribute calls to an individual chat or subagent. Until the user approves the connection, every tool call returns approval_required with an approval code and does nothing else. Ask the user to approve it, and call again only after they confirm. Nothing is replayed automatically. The tasks, network and runbooks guides list what vault mode changes. Not available, use the regular control CLI: ` + strings.Join(slices.Sorted(maps.Keys(vaultUnsupportedTools)), ", ") + "."
+}
+
+// vaultGuide is added to the guides whose tools behave differently here.
+const vaultGuide = `
+Vault mode: control_describe runbook catalogs contain worker stores only, because the broker never reads its host's project or global stores. control_runbooks adds project and global stores from this MCP server's own host and working directory. control_upload_status and control_upload_abort query single-file staging on the worker as the broker's account owner; directory transfers are not tracked. control_workflow_reconcile never infers notStarted through the broker. Forwards and retained tunnels are created and held by the vault broker, not this MCP server; tunnel traffic itself does not pass through approval.`
+
+func loadVaultGuide(args json.RawMessage) (any, error) {
+	result, err := loadGuide(args)
+	if guide, ok := result.(map[string]string); ok && (guide["topic"] == "tasks" || guide["topic"] == "network" || guide["topic"] == "runbooks") {
+		guide["guidance"] += vaultGuide
 	}
-	sort.Strings(unsupported)
-	return original + " Vault mode: this MCP server holds no Control credentials; a vault broker performs every account-client request over this process's connection. Approval scope: " + string(scope) +
-		". One approval covers every request from this MCP server process, including any chat or subagent the host routes through it; Control cannot attribute calls to an individual chat or subagent. Only initialize and listing tools need no approval. Until the user approves the connection, every tool call, including locally answered tools and invalid input, returns approval_required with an approval code and does nothing else; ask the user to approve it, and call again only after they confirm. Nothing is replayed automatically. control_describe runbook catalogs contain worker stores only, because the broker never reads its host's project or global stores; control_runbooks adds project and global stores from this MCP server's own host and working directory. control_upload_status and control_upload_abort query single-file staging on the worker as the broker's account owner; directory transfers are not tracked in vault mode. control_workflow_reconcile never infers notStarted through the broker. Forwards and retained tunnels are created and held by the vault broker, not this MCP server; tunnel traffic itself does not pass through approval. Unavailable in vault mode, use the regular control CLI instead: " + strings.Join(unsupported, ", ") + "."
+	return result, err
 }
 
 // vaultToolError reports broker and validation failures with the same JSON

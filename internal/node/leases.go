@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sync"
@@ -15,12 +16,55 @@ import (
 	"github.com/koltyakov/control/internal/store"
 )
 
+const maxLeaseTTL = 24 * time.Hour
+
 func (n *Node) loadLease() error {
-	err := store.Read(filepath.Join(n.Config.DataDir, "lease.json"), &n.lease)
+	path := filepath.Join(n.Config.DataDir, "lease.json")
+	var lease *model.Lease
+	err := store.Read(path, &lease)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
-	return err
+	if err == nil && lease != nil && (lease.ID == "" || lease.Owner == "" || lease.Expires.IsZero()) {
+		err = &store.DamagedError{Path: path, Err: errors.New("lease without an ID, owner or expiry")}
+	}
+	if store.Damaged(err) {
+		return n.replaceDamagedLease(path, err)
+	}
+	if err != nil {
+		return err
+	}
+	n.lease = lease
+	return nil
+}
+
+// replaceDamagedLease keeps the node reserved for as long as the lost lease can
+// have lasted, because its holder may count on exclusive use. This node's own
+// identity holds the replacement, so it can be released on this machine.
+func (n *Node) replaceDamagedLease(path string, damage error) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	written := info.ModTime()
+	if now := time.Now(); written.After(now) {
+		written = now
+	}
+	if err := store.MoveAside(path); err != nil {
+		return err
+	}
+	expires := written.Add(maxLeaseTTL).UTC()
+	if !time.Now().Before(expires) {
+		slog.Warn("the lease record is damaged; moved it aside, and any lease in it has expired", "error", damage)
+		return nil
+	}
+	lease := &model.Lease{ID: identity.NewID(), Owner: n.Identity.ID, Expires: expires}
+	if err := store.Write(path, lease); err != nil {
+		return err
+	}
+	n.lease = lease
+	slog.Error("the lease record is damaged; moved it aside and keeping this node leased until the lost lease must have expired", "error", damage, "leaseId", lease.ID, "expires", expires)
+	return nil
 }
 
 // Called with n.mu held. Expiry never permits overlapping a still-running task,
@@ -125,7 +169,7 @@ func (n *Node) leaseMethod(owner, method string, args json.RawMessage) (any, err
 	if q.TTLSeconds == 0 {
 		q.TTLSeconds = 300
 	}
-	if q.TTLSeconds < 1 || q.TTLSeconds > 86400 {
+	if q.TTLSeconds < 1 || q.TTLSeconds > int(maxLeaseTTL/time.Second) {
 		return nil, errors.New("lease TTL must be 1..86400 seconds")
 	}
 	if method == "leases.get" {

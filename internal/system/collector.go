@@ -191,8 +191,9 @@ func (c *Collector) Refresh(ctx context.Context) (model.SystemInfo, error) {
 	if err := ctx.Err(); err != nil {
 		return c.Snapshot(), err
 	}
-	// Optional GPU probes get their own budget. A slow probe keeps the previous
-	// GPU readings and never discards the CPU, RAM, and disk sample.
+	// Optional GPU probes get their own budget and never discard the CPU, RAM,
+	// and disk sample. After a slow probe the devices stay listed, but their
+	// load is unknown: worker selection would take an old reading for new.
 	gpuCtx, cancelGPU := context.WithTimeout(parent, gpuSampleTimeout)
 	gpus := c.gpu.sample(gpuCtx)
 	gpuErr := gpuCtx.Err()
@@ -203,6 +204,9 @@ func (c *Collector) Refresh(ctx context.Context) (model.SystemInfo, error) {
 	if gpuErr == nil {
 		s.GPUs = gpus
 	} else {
+		for i := range s.GPUs { // Snapshot returned a copy.
+			s.GPUs[i].UsagePercent, s.GPUs[i].MemoryUsedBytes = nil, nil
+		}
 		report("GPU", gpuErr)
 	}
 	s.SampledAt = time.Now().UTC()

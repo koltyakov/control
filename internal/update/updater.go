@@ -73,7 +73,16 @@ func NewUpdater(options UpdaterOptions) (*Updater, error) {
 	a := &Updater{options: options, commands: make(chan queuedCommand, 32), status: Status{Software: options.Software, State: "idle"}}
 	a.status.ProxyDrain = options.ParkGateway != nil && ValidDigest(options.ProxyWorker) && options.ProxyURL != ""
 	var saved Command
-	if err := store.Read(a.marker(), &saved); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := store.Read(a.marker(), &saved); store.Damaged(err) {
+		// The marker only keeps a reservation across a restart. Without it the
+		// node accepts work, as after the reservation's expiry, and the gateway
+		// offers the update again.
+		slog.Warn("the update reservation record is damaged; moved it aside and starting without a reservation", "error", err)
+		if err := store.MoveAside(a.marker()); err != nil {
+			return nil, err
+		}
+		saved = Command{}
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
 	if saved.ID != "" && (saved.ProxyFor == "" || a.validProxy(saved)) && time.Now().Before(saved.LeaseUntil) && options.Pause() {

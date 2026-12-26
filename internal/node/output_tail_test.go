@@ -72,6 +72,7 @@ type tailLogResponse struct {
 	Omitted    *int64 `json:"omitted"`
 	TailOffset int64  `json:"tailOffset"`
 	Size       int64  `json:"size"`
+	Pruned     bool   `json:"pruned"`
 }
 
 func readTailLog(t *testing.T, n *Node, id string, offset int64, tail bool) tailLogResponse {
@@ -260,6 +261,10 @@ func TestTaskLogTailPersistsAndPrunes(t *testing.T) {
 	if len(first.Text) != transport.MaxLogChunk || first.Offset != transport.MaxLogChunk || first.Omitted != nil || first.Tail {
 		t.Fatal("first head chunk changed", first.Offset, first.Omitted)
 	}
+	// A full last chunk reports the tail like a shorter one.
+	if full := readTailLog(t, n, task.ID, taskLogHead-transport.MaxLogChunk, false); full.Offset != taskLogHead || full.Omitted == nil || *full.Omitted != wantOmitted || full.Pruned {
+		t.Fatal("a full last head chunk did not report the tail", full.Offset, full.Omitted)
+	}
 	last := readTailLog(t, n, task.ID, taskLogHead-10, false)
 	if len(last.Text) != 10 || last.Offset != taskLogHead || !last.Terminal || last.Tail || last.Omitted == nil || *last.Omitted != wantOmitted || last.TailOffset != taskLogHead+wantOmitted || last.Size != total {
 		t.Fatal("end of head did not report the tail", last.Offset, last.Omitted, last.TailOffset, last.Size)
@@ -311,8 +316,10 @@ func TestTaskLogTailPersistsAndPrunes(t *testing.T) {
 			t.Fatal("pruned task left", path, err)
 		}
 	}
-	if pruned := readTailLog(t, n, task.ID, 0, true); pruned.Tail || pruned.Text != "" || !pruned.Terminal || pruned.Omitted != nil {
-		t.Fatal("pruned task served a tail", pruned)
+	for _, tail := range []bool{false, true} {
+		if pruned := readTailLog(t, n, task.ID, 0, tail); !pruned.Pruned || pruned.Tail || pruned.Text != "" || !pruned.Terminal || pruned.Omitted != nil {
+			t.Fatal("pruned task did not report its removed log", tail, pruned)
+		}
 	}
 }
 
@@ -351,6 +358,38 @@ func TestTaskLogTailWhileRunning(t *testing.T) {
 	}
 	if _, err := n.taskMethod(t.Context(), "other", "tasks.logs", model.JSON(map[string]any{"id": task.ID, "tail": true})); err == nil {
 		t.Fatal("another owner read the tail")
+	}
+}
+
+// The head and the tail are read separately, so neither may hold half of a
+// character that crosses the head limit.
+func TestLogHeadLimitKeepsCharacters(t *testing.T) {
+	t.Parallel()
+	const limit = 64
+	for _, character := range []string{"é", "€", "😀"} {
+		for prefix := range len(character) {
+			data := strings.Repeat("x", prefix) + strings.Repeat(character, 2*limit/len(character))
+			for _, chunk := range []int{1, 3, limit, len(data)} {
+				var head bytes.Buffer
+				w := &limitedLog{w: &head, remaining: limit, tail: &logTail{}}
+				writeChunks(t, w, []byte(data), chunk)
+				state, tail, ok := w.tailView(0, taskLogTail)
+				if !ok || head.String()+string(tail) != data || state.head != int64(head.Len()) || state.start != state.head {
+					t.Fatalf("%s after %d bytes in writes of %d: output changed", character, prefix, chunk)
+				}
+				if !utf8.Valid(head.Bytes()) || !utf8.Valid(tail) || head.Len() != limit-(limit-prefix)%len(character) {
+					t.Fatalf("%s after %d bytes in writes of %d: cut at %d", character, prefix, chunk, head.Len())
+				}
+			}
+		}
+	}
+	// Bytes that are not UTF-8 are all kept too.
+	var head bytes.Buffer
+	w := &limitedLog{w: &head, remaining: limit, tail: &logTail{}}
+	data := bytes.Repeat([]byte{0xF0}, 2*limit)
+	writeChunks(t, w, data, 5)
+	if _, tail, _ := w.tailView(0, taskLogTail); !bytes.Equal(append(head.Bytes(), tail...), data) {
+		t.Fatal("binary output changed", head.Len(), len(tail))
 	}
 }
 

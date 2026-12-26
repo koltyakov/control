@@ -2,9 +2,11 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
@@ -217,5 +219,89 @@ func TestTaskPageFilters(t *testing.T) {
 		if err := filterTaskPage(map[string]any{}, bad[0], bad[1], now); err == nil {
 			t.Errorf("accepted %q", bad)
 		}
+	}
+}
+
+// The task has ended, so what cannot be read afterwards may cost a note about
+// the output but never change the outcome.
+func TestFollowedCommandKeepsItsKnownOutcome(t *testing.T) {
+	for _, tc := range []struct {
+		name, state   string
+		pruned        bool
+		drops         int  // Final log reads that lose their connection.
+		refuse        bool // The worker refuses the final log read.
+		artifact      bool // The result is an artifact that cannot be read.
+		failure, note string
+	}{
+		{name: "healthy", state: "succeeded"},
+		{name: "dropped log read", state: "succeeded", drops: 2},
+		{name: "refused log read", state: "succeeded", refuse: true, note: "could not check whether all output was shown"},
+		{name: "unreadable result", state: "succeeded", artifact: true},
+		{name: "unreadable result of a failure", state: "failed", artifact: true, failure: "task job failed, but its result could not be read"},
+		{name: "removed output", state: "succeeded", pruned: true, note: "its output is no longer kept"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			drops := tc.drops
+			api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/v1/logs":
+					offset := int64(0)
+					if !tc.pruned {
+						offset = 5
+						_ = json.NewEncoder(w).Encode(model.TaskLogChunk{Data: []byte("done\n"), Offset: offset})
+					}
+					_ = json.NewEncoder(w).Encode(model.TaskLogChunk{Offset: offset, Terminal: true})
+				case "/v1/call":
+					var call model.APICall
+					_ = json.NewDecoder(r.Body).Decode(&call)
+					task := map[string]any{"id": "job", "state": tc.state, "pruned": tc.pruned, "result": map[string]any{"exitCode": 0}}
+					if tc.artifact {
+						delete(task, "result")
+						task["resultArtifact"] = map[string]any{"id": strings.Repeat("a", 64), "size": 9}
+					}
+					response := model.Response{Result: model.JSON(task)}
+					if call.Method == "tasks.logs" {
+						if drops > 0 {
+							drops--
+							conn, _, _ := w.(http.Hijacker).Hijack()
+							_ = conn.Close()
+							return
+						}
+						response = model.Response{Result: model.JSON(map[string]any{"text": "", "offset": 5, "terminal": true, "pruned": tc.pruned})}
+						if tc.refuse {
+							response = model.Response{Error: "log unavailable"}
+						}
+					}
+					_ = json.NewEncoder(w).Encode(response)
+				default:
+					http.Error(w, "unavailable", http.StatusServiceUnavailable)
+				}
+			}))
+			defer api.Close()
+			c := client.Client{URL: api.URL, Token: "x"}
+			spec := model.TaskSpec{ID: "job", Capability: "exec.run", Args: json.RawMessage(`{"command":"true"}`)}
+			var stdout, stderr bytes.Buffer
+			err := execOutput(t.Context(), c, "worker", spec, true, &stdout, &stderr)
+			if tc.failure == "" && err != nil || tc.failure != "" && (err == nil || !strings.Contains(err.Error(), tc.failure)) {
+				t.Fatalf("outcome %v, want %q", err, tc.failure)
+			}
+			if stdout.String() != "done\n" && !tc.pruned || drops != 0 {
+				t.Fatalf("output %q, %d drops left", stdout.String(), drops)
+			}
+			if notes := strings.TrimPrefix(stderr.String(), "task job\n"); tc.note == "" && notes != "" || !strings.Contains(notes, tc.note) {
+				t.Fatalf("notes %q, want %q", notes, tc.note)
+			}
+			if tc.failure != "" || tc.refuse {
+				return
+			}
+			stdout.Reset()
+			stderr.Reset()
+			if err := followLogs(t.Context(), c, "worker", "job", 0, &stdout, &stderr); err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Contains(stderr.String(), "no longer kept"); got != tc.pruned {
+				t.Fatalf("task logs --follow noted %q", stderr.String())
+			}
+		})
 	}
 }

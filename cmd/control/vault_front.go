@@ -549,7 +549,7 @@ func (cli vaultFront) logs(ctx context.Context, target string, args []string) er
 		return errors.New("usage: control task logs NODE ID [--follow | --tail] [--offset BYTES]")
 	}
 	if *follow {
-		return cli.v.FollowLogs(ctx, target, args[0], *offset, cli.stdout)
+		return followLogs(ctx, cli.v, target, args[0], *offset, cli.stdout, cli.stderr)
 	}
 	params := map[string]any{"id": args[0], "offset": *offset}
 	if *tail {

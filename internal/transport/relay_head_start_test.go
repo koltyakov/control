@@ -105,7 +105,8 @@ func TestBlockedDirectPathDoesNotDelayControlRequests(t *testing.T) {
 // up to relaySetupTimeout behind the data of a slow path.
 func TestSlowRelaySetupDoesNotDelayADirectSession(t *testing.T) {
 	t.Parallel()
-	caller, receiver := headStartPair(t, 10*time.Second, nil)
+	// Windows refuses packets from other interfaces to the receiver's loopback.
+	caller, receiver := headStartPair(t, 10*time.Second, loopbackOnly(nil))
 	// Only a relay link takes this lock while it is set up.
 	receiver.relayShares.mu.Lock()
 	defer receiver.relayShares.mu.Unlock()

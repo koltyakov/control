@@ -73,7 +73,7 @@ function updateAlerts(result) {
     }
   }
   if (failure) messages.push(`<strong>Release check failed at ${esc(date(failure.at))}.</strong> ${esc(failure.error)}`);
-  if (d?.error) messages.push(`<strong>Rollout ${d.phase === "blocked" ? "blocked" : "error"}.</strong> ${esc(d.error)}`);
+  if (d?.error) messages.push(`<strong>Rollout ${d.phase === "error" ? "error" : "blocked"}.</strong> ${esc(d.error)}`);
   if (phase === "waiting-recovery") messages.push("Gateway restart blocked. An interrupted update may leave a machine unable to connect to the new gateway protocol. Reconnect the machines marked for recovery first.");
   if (phase === "waiting-proxy") messages.push("Gateway restart pending while a proxy and its connected machines finish maintenance.");
   if (phase === "waiting-compatibility") messages.push("Gateway restart blocked. A connected machine must update first to support the new gateway protocol.");

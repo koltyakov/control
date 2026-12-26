@@ -2,7 +2,7 @@
 
 [README](../README.md) · [Architecture](architecture.md) · [Protocol](protocol.md) · [Testing](testing.md)
 
-The gateway accepts development bundles and can poll GitHub Releases. It stages verified binaries, switches itself first, and then updates idle nodes independently across all user fleets, with at most two live node commits at once. Busy nodes remain pending. Gateway restarts separately drain relay traffic. Nodes that cannot connect to the new gateway epoch update before it. Offline nodes check the selected deployment on startup and catch up when connected. Publication and global rollout status are restricted to the gateway superuser; user-account and common keys cannot access them.
+The gateway accepts development bundles and can poll GitHub Releases. It stages verified binaries, switches itself first, and then updates idle nodes independently across all user fleets, with at most two live node commits at once. A release that does not start again [stops after two machines per platform](#stopping-a-release-that-does-not-start). Busy nodes remain pending. Gateway restarts separately drain relay traffic. Nodes that cannot connect to the new gateway epoch update before it. Offline nodes check the selected deployment on startup and catch up when connected. Publication and global rollout status are restricted to the gateway superuser; user-account and common keys cannot access them.
 
 Valid web-console logins survive the gateway restart. Sessions expire after 24 hours idle or 7 days total, measured from their retained last-activity and creation timestamps. Cookies issued by older gateways keep their shorter browser expiry until the next sign-in. The first upgrade from a memory-only session version requires signing in once more; later updates retain sessions. CLI saved credentials are unchanged. See [browser sessions](console.md#credentials-sessions-and-limits).
 
@@ -272,6 +272,20 @@ The gateway persists a node's commit intent in `deployment.inFlight` before disp
 After five continuous minutes offline, the gateway moves the intent into `deployment.recoveryPending` in one durable write. New publications and compatible gateway restarts can proceed, even if that VM never returns. A stale report on a live connection does not start the clock. The clock survives a gateway restart. An older deployment without reliable disconnect evidence starts its clock when the gateway first observes the absence. A gateway protocol change waits unless both possible runtimes support the new epoch.
 
 Recovery follows the node ID across releases. On return, the gateway requires fresh, unpaused evidence from that connection. It checks the running version and checksum against registration and the interrupted or current target. The previous runtime can also recover by staging a different verified selection. An explicit failure for the interrupted deployment with maintenance released settles it as failed. Ambiguous reports leave that node pending. The gateway never replays a commit based on elapsed time. Normal idle admission still applies to the next update. Permanent unregistration retires the recovery record.
+
+### Stopping a release that does not start
+
+The gateway limits commits for each platform (OS and architecture). The first node updates alone. Once a node has come back with the release, two can update at the same time, within the two slots for the whole gateway.
+
+A machine counts as missing when it stays offline for two minutes after its commit, or when it stays connected for five minutes without confirming the update. One missing machine does not hold up the others. After two, no other machine of that platform gets the release. The deployment then keeps the phase `installing` with an `error` that names the platform and the machines, for example:
+
+```text
+linux/amd64 stopped: build-1 and build-2 did not come back after updating to v1.4.0. Other machines on a stopped platform keep their version until one of these returns or a newer release is published
+```
+
+`control update status`, the console's Updates page and the gateway log show it. Other platforms continue. The rollout continues by itself when one of the machines returns, or when it is unregistered. Otherwise publish a fixed release. That is possible once the missing machines have been offline for five minutes, and they do not count against it. Publishing the same version again changes nothing. The two contexts of a Hybrid machine count as one machine.
+
+A release that starts, connects and fails later is not detected.
 
 Gateway maintenance is independent of local node work. It refuses new relay carriers for a 30-second drain attempt while existing carriers keep forwarding. Signed handshake negotiation enables `gateway.drain` and `gateway.resume` for both nodes and standalone clients. Outgoing session owners stop opening new streams on cached relay sessions and retire them only after stream/FIN bookkeeping drains. Incoming sides never infer safety from an empty receive queue. Legacy carriers remain blockers until closed naturally or disconnected. Relay tracking includes pending setups, both authenticated endpoint connection generations, and two-sided closure. Per-connection carrier counts are bounded to 256.
 

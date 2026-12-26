@@ -133,12 +133,20 @@ func (n *Node) discoverMCP(ctx context.Context, args json.RawMessage) (any, erro
 
 func (n *Node) mcpCall(ctx context.Context, args json.RawMessage, e Execution) (any, error) {
 	var q struct {
-		Server    string         `json:"server"`
-		Tool      string         `json:"tool"`
-		Arguments map[string]any `json:"arguments"`
+		Server    string          `json:"server"`
+		Tool      string          `json:"tool"`
+		Arguments json.RawMessage `json:"arguments"`
 	}
 	if err := json.Unmarshal(args, &q); err != nil {
 		return nil, err
+	}
+	// Forward the caller's own bytes. Decoding numbers would round integers
+	// beyond 2^53, which often identify the record to act on.
+	switch {
+	case len(q.Arguments) == 0 || string(q.Arguments) == "null":
+		q.Arguments = json.RawMessage(`{}`)
+	case q.Arguments[0] != '{':
+		return nil, errors.New("arguments must be a JSON object")
 	}
 	session, err := n.mcpSession(ctx, q.Server)
 	if err != nil {
