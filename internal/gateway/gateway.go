@@ -110,7 +110,8 @@ type connection struct {
 	out               chan *protocol.Packet
 	outData           chan *protocol.Packet
 	relay             *relayScheduler
-	writeBuffer       []byte       // Owned exclusively by writePackets.
+	writeBuffer       []byte // Owned exclusively by writePackets.
+	writing           socketWrite
 	queued            atomic.Int64 // Relay payload bytes waiting in out.
 	queues            *packetQueues
 	keyID             string
@@ -135,12 +136,14 @@ type connection struct {
 	consoleBucket   eventHintBucket // Owned by servePackets.
 }
 
-// requestProbe asks the writer to check liveness promptly. It never blocks.
+// requestProbe asks the writer to check liveness promptly, and ends a write that
+// has already been blocked for as long as such a check may take. It never blocks.
 func (c *connection) requestProbe() {
 	select {
 	case c.probe <- struct{}{}:
 	default:
 	}
+	c.judgeWrite()
 }
 
 // Gateway manages fleet membership and connectivity for nodes and clients.
@@ -929,12 +932,8 @@ func (g *Gateway) servePackets(ctx context.Context, ws *websocket.Conn, c *conne
 			if !c.heartbeat || len(p.Session) != 32 || len(p.Data) != 0 {
 				return
 			}
-			select {
-			case c.pong <- p.Session:
-			default:
-			}
 			// Only the echo of the outstanding challenge confirms telemetry.
-			if want := c.challenge.Load(); !client && want != nil && *want == p.Session && c.challenge.CompareAndSwap(want, nil) {
+			if c.echoed(p.Session) && !client {
 				g.refreshTelemetry(n.ID, c)
 			}
 			continue

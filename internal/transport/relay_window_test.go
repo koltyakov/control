@@ -1,6 +1,7 @@
 package transport
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -309,6 +310,73 @@ func TestRelayTransferSurvivesASuddenSlowdown(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// smallSendBuffer keeps the gateway's sockets from absorbing what the test needs
+// to block. Linux would otherwise buffer up to 4 MiB.
+type smallSendBuffer struct{ http.ResponseWriter }
+
+func (w smallSendBuffer) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	conn, buffered, err := w.ResponseWriter.(http.Hijacker).Hijack()
+	if err == nil {
+		_ = conn.(*net.TCPConn).SetWriteBuffer(128 << 10)
+	}
+	return conn, buffered, err
+}
+
+// copyInSteps delivers at bitsPerSecond and makes room for more data only in
+// large steps. Linux wakes a blocked writer like that: once a good part of its
+// send buffer of up to 4 MiB has drained.
+func copyInSteps(to, from net.Conn, bitsPerSecond *atomic.Int64) {
+	defer func() { _ = to.Close() }()
+	_ = from.(*net.TCPConn).SetReadBuffer(128 << 10)
+	step := make([]byte, 2<<20)
+	for {
+		n, err := io.ReadAtLeast(from, step, 1)
+		if err != nil {
+			return
+		}
+		// Collect what is already waiting, up to a full step.
+		_ = from.SetReadDeadline(time.Now().Add(20 * time.Millisecond))
+		more, _ := io.ReadFull(from, step[n:])
+		_ = from.SetReadDeadline(time.Time{})
+		next := time.Now()
+		for b := step[:n+more]; len(b) > 0; {
+			part := b[:min(len(b), 16<<10)]
+			b = b[len(part):]
+			next = next.Add(time.Duration(len(part)) * 8 * time.Second / time.Duration(bitsPerSecond.Load()))
+			time.Sleep(time.Until(next))
+			if _, err := to.Write(part); err != nil {
+				return
+			}
+		}
+	}
+}
+
+// Several senders keep more data waiting for a receiver than one does, so the
+// gateway's write to it can block for longer than 10 seconds.
+func TestSeveralRelayTransfersSurviveASlowdown(t *testing.T) {
+	t.Parallel()
+	fleet := newRelayFleet(t, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { next.ServeHTTP(smallSendBuffer{w}, r) })
+	})
+	targets := []string{"a", "b", "c", "d"}
+	peers := []*Peer{}
+	for _, name := range targets {
+		peers = append(peers, fleet.peer(name, 0, sendForever))
+	}
+	var rate atomic.Int64
+	rate.Store(50_000_000)
+	client := fleet.peerAt("client", pathTo(t, fleet.server.Listener.Addr().String(),
+		func(to, from net.Conn) { copyInSteps(to, from, &rate) },
+		func(to, from net.Conn) { copyAt(to, from, 0) }), nil)
+	time.AfterFunc(3*time.Second, func() { rate.Store(1_000_000) })
+	download(t, client, targets, BulkLane, 45*time.Second)
+	for _, peer := range append(peers, client) {
+		if stats := peer.Stats(); len(stats.SessionCloses) != 0 || stats.GatewayReconnects != 0 {
+			t.Errorf("a connection was lost: %+v", stats)
+		}
 	}
 }
 

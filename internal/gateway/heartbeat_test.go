@@ -134,10 +134,11 @@ func TestApplicationHeartbeatRetiresEndpointDespiteWebSocketPongs(t *testing.T) 
 	}
 }
 
-// heartbeatWriter runs the gateway's writer for an endpoint that receives every
-// challenge and answers none. It must be called in a synctest bubble. ended
-// receives the time after which the writer gave the endpoint up.
-func heartbeatWriter(t *testing.T) (c *connection, ended <-chan time.Duration) {
+// heartbeatWriter runs the gateway's writer in a synctest bubble. The endpoint
+// receives packets while read returns true and does not answer by itself. A
+// packet it does not receive blocks the writer. ended receives the time after
+// which the writer gave the endpoint up.
+func heartbeatWriter(t *testing.T, read func(received int) bool) (c *connection, ended <-chan time.Duration) {
 	t.Helper()
 	accepted := make(chan *websocket.Conn, 1)
 	dial := pipeServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -151,13 +152,13 @@ func heartbeatWriter(t *testing.T) (c *connection, ended <-chan time.Duration) {
 		t.Fatal(err)
 	}
 	go func() {
-		for {
+		for received := 0; read(received); received++ {
 			if _, _, err := endpoint.Read(context.Background()); err != nil {
 				return
 			}
 		}
 	}()
-	c = &connection{ws: <-accepted, heartbeat: true, pong: make(chan string, 1), probe: make(chan struct{}, 1), out: make(chan *protocol.Packet)}
+	c = &connection{ws: <-accepted, heartbeat: true, pong: make(chan string, 1), probe: make(chan struct{}, 1), out: make(chan *protocol.Packet, 1)}
 	c.markReceived() // The handshake.
 	ctx, cancel := context.WithCancel(context.Background())
 	result, started := make(chan time.Duration, 1), time.Now()
@@ -168,6 +169,25 @@ func heartbeatWriter(t *testing.T) (c *connection, ended <-chan time.Duration) {
 		transport.CloseIdleConnections()
 	})
 	return c, result
+}
+
+func readAll(int) bool { return true }
+
+// dropped checks when the writer gave the endpoint up.
+func dropped(t *testing.T, ended <-chan time.Duration, want time.Duration) {
+	t.Helper()
+	if at := <-ended; at < want || at > want+100*time.Millisecond {
+		t.Fatalf("the connection was dropped after %v, want %v", at, want)
+	}
+}
+
+func notDropped(t *testing.T, ended <-chan time.Duration) {
+	t.Helper()
+	select {
+	case at := <-ended:
+		t.Fatalf("the connection was dropped after %v", at)
+	default:
+	}
 }
 
 // packetsUntil receives a packet from the endpoint every second until the given time.
@@ -184,18 +204,11 @@ func TestPacketsExtendAnOrdinaryHeartbeat(t *testing.T) {
 	for _, active := range []time.Duration{0, 2 * time.Second, 14 * time.Second, 2 * time.Minute} {
 		t.Run(active.String(), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				c, ended := heartbeatWriter(t)
+				c, ended := heartbeatWriter(t, readAll)
 				packetsUntil(c, active)
-				select {
-				case at := <-ended:
-					t.Fatalf("an active endpoint was dropped after %v", at)
-				default:
-				}
+				notDropped(t, ended)
 				// The first challenge is due after 5 seconds.
-				want := max(gatewayHeartbeatInterval, active) + gatewayHeartbeatTimeout
-				if at := <-ended; at < want || at > want+100*time.Millisecond {
-					t.Fatalf("a silent endpoint was dropped after %v, want %v", at, want)
-				}
+				dropped(t, ended, max(gatewayHeartbeatInterval, active)+gatewayHeartbeatTimeout)
 			})
 		})
 	}
@@ -212,27 +225,183 @@ func TestPacketsDoNotExtendAReconnectCheck(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				c, ended := heartbeatWriter(t)
+				c, ended := heartbeatWriter(t, readAll)
 				time.AfterFunc(test.probe, c.requestProbe)
 				go packetsUntil(c, time.Minute)
-				if at := <-ended; at < test.want || at > test.want+100*time.Millisecond {
-					t.Fatalf("the old connection was dropped after %v, want %v", at, test.want)
-				}
+				dropped(t, ended, test.want)
 				time.Sleep(time.Minute) // Lets packetsUntil finish.
 			})
 		})
 	}
 	// A connection that answers keeps its registration, and later checks are ordinary.
 	synctest.Test(t, func(t *testing.T) {
-		c, ended := heartbeatWriter(t)
+		c, ended := heartbeatWriter(t, readAll)
 		time.AfterFunc(2*time.Second, c.requestProbe)
-		time.AfterFunc(3*time.Second, func() { c.pong <- *c.challenge.Load() })
+		time.AfterFunc(3*time.Second, func() { c.echoed(*c.challenge.Load()) })
 		packetsUntil(c, time.Minute)
-		select {
-		case at := <-ended:
-			t.Fatalf("an answering connection was dropped after %v", at)
-		default:
+		notDropped(t, ended)
+	})
+}
+
+// A slow endpoint can take longer than the timeout to make room in the socket.
+// Only one that also sends nothing is dropped, or one that never reads.
+func TestPacketsExtendABlockedWrite(t *testing.T) {
+	for active, want := range map[time.Duration]time.Duration{
+		0:                gatewayWriteTimeout,
+		5 * time.Second:  15 * time.Second,
+		30 * time.Second: 40 * time.Second,
+		2 * time.Minute:  gatewayWriteMaximum,
+	} {
+		t.Run(active.String(), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c, ended := heartbeatWriter(t, func(int) bool { return false })
+				c.out <- &protocol.Packet{Kind: "data"}
+				go packetsUntil(c, active)
+				dropped(t, ended, want)
+				time.Sleep(active) // Lets packetsUntil finish.
+			})
+		})
+	}
+	// The connection continues once the endpoint reads again.
+	synctest.Test(t, func(t *testing.T) {
+		resume := make(chan struct{})
+		c, ended := heartbeatWriter(t, func(int) bool { <-resume; return true })
+		c.out <- &protocol.Packet{Kind: "data"}
+		time.AfterFunc(40*time.Second, func() { close(resume) })
+		packetsUntil(c, 2*time.Minute)
+		notDropped(t, ended)
+	})
+}
+
+// A blocked write must not hold up a reconnecting identity, even while packets
+// arrive from the old connection.
+func TestReconnectCheckEndsABlockedWrite(t *testing.T) {
+	for name, test := range map[string]struct {
+		read              int // Packets the endpoint reads before it stops.
+		data, probe, echo time.Duration
+		want              time.Duration
+	}{
+		"blocked for longer than a check":     {data: 0, probe: 30 * time.Second, want: 30 * time.Second},
+		"blocked for as long as a check":      {data: 0, probe: 3 * time.Second, want: 3 * time.Second},
+		"just blocked":                        {data: 0, probe: time.Second, want: 3 * time.Second},
+		"blocked during the check":            {read: 1, probe: 2 * time.Second, data: 4 * time.Second, want: 5 * time.Second},
+		"blocked after an answered check":     {read: 1, probe: 2 * time.Second, echo: 3 * time.Second, data: 4 * time.Second, want: 64 * time.Second},
+		"answered while the write is blocked": {read: 1, probe: 2 * time.Second, data: 3 * time.Second, echo: 4 * time.Second, want: 63 * time.Second},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c, ended := heartbeatWriter(t, func(received int) bool { return received < test.read })
+				time.AfterFunc(test.data, func() { c.out <- &protocol.Packet{Kind: "data"} })
+				time.AfterFunc(test.probe, c.requestProbe)
+				if test.echo > 0 {
+					time.AfterFunc(test.echo, func() { c.echoed(*c.challenge.Load()) })
+				}
+				go packetsUntil(c, 2*time.Minute)
+				dropped(t, ended, test.want)
+				time.Sleep(2 * time.Minute) // Lets packetsUntil finish.
+			})
+		})
+	}
+}
+
+// An echo that arrived during a write, before the request, does not answer it.
+func TestReconnectCheckIgnoresAnEarlierEcho(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, ended := heartbeatWriter(t, func(received int) bool {
+			if received == 1 {
+				time.Sleep(3500 * time.Millisecond)
+			}
+			return received < 2
+		})
+		time.AfterFunc(time.Second, c.requestProbe)
+		time.AfterFunc(2*time.Second, func() { c.out <- &protocol.Packet{Kind: "data"} })
+		time.AfterFunc(3*time.Second, func() { c.echoed(*c.challenge.Load()) })
+		time.AfterFunc(4*time.Second, c.requestProbe)
+		go packetsUntil(c, 2*time.Minute)
+		// The write ends after 4.5 seconds, and a new challenge gets 3 more.
+		dropped(t, ended, 7500*time.Millisecond)
+		time.Sleep(2 * time.Minute) // Lets packetsUntil finish.
+	})
+}
+
+// The same through real sockets. The old connection still sends, as packets do
+// that were on their way when a machine moved to another network.
+func TestReconnectReplacesAConnectionWithABlockedWrite(t *testing.T) {
+	g, server := installationFixture(t)
+	user, key := createTestUser(t, server, "blocked-write-user")
+	id, err := identity.Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := rawPeer(t, server.URL, key.Key, "worker", user.ID, id)
+	if old == nil {
+		t.Fatal("registration failed")
+	}
+	go func() {
+		packet, _ := proto.Marshal(&protocol.Packet{Kind: "data", To: "nobody", Session: strings.Repeat("1", 32)})
+		for old.Write(context.Background(), websocket.MessageBinary, packet) == nil {
+			time.Sleep(50 * time.Millisecond)
 		}
+	}()
+	g.mu.Lock()
+	c := g.peers[id.ID]
+	g.mu.Unlock()
+	blocked := func() time.Duration {
+		c.writing.mu.Lock()
+		defer c.writing.mu.Unlock()
+		if c.writing.cancel == nil {
+			return 0
+		}
+		return time.Since(c.writing.started)
+	}
+	// The endpoint does not read, so this fills the socket and then the queue.
+	for limit := time.Now().Add(20 * time.Second); blocked() < gatewayProbeTimeout+500*time.Millisecond; {
+		if time.Now().After(limit) {
+			t.Fatal("the write did not block")
+		}
+		if !c.enqueue(&protocol.Packet{Kind: "data", From: "peer", Session: strings.Repeat("2", 32), Data: make([]byte, 32<<10)}) {
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
+	began := time.Now()
+	if rawPeer(t, server.URL, key.Key, "worker", user.ID, id) != nil {
+		t.Fatal("the registered connection was replaced without a check")
+	}
+	waitSessionClosed(t, g, id.ID)
+	if took := time.Since(began); took > 2*time.Second {
+		t.Fatalf("the blocked write held up the reconnect for %v", took)
+	}
+	if rawPeer(t, server.URL, key.Key, "worker", user.ID, id) == nil {
+		t.Fatal("the identity could not reconnect")
+	}
+}
+
+// Almost every moment of a transfer to a slow endpoint falls into some write. A
+// duplicate connection attempt must not end a live one for that.
+func TestReconnectCheckKeepsABusyConnection(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, ended := heartbeatWriter(t, func(int) bool { time.Sleep(900 * time.Millisecond); return true })
+		stop := time.Now().Add(time.Minute)
+		go func() {
+			for time.Now().Before(stop) {
+				select {
+				case c.out <- &protocol.Packet{Kind: "data"}:
+				case <-time.After(5 * time.Second): // The writer ended.
+					return
+				}
+			}
+		}()
+		var answered *string
+		for time.Now().Before(stop) {
+			time.Sleep(700 * time.Millisecond)
+			c.requestProbe()
+			if nonce := c.challenge.Load(); nonce != nil && nonce != answered {
+				answered = nonce
+				time.AfterFunc(2*time.Second, func() { c.echoed(*nonce) })
+			}
+		}
+		notDropped(t, ended)
+		time.Sleep(10 * time.Second) // Lets the sender finish.
 	})
 }
 

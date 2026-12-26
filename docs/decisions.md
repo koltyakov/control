@@ -2048,4 +2048,14 @@ Any packet from an endpoint other than an echo now moves the deadline of an outs
 
 The three-second check for a reconnecting identity does not move. Its purpose is to clear a connection on an abandoned path, and packets that were already on their way from there would delay the new one. A connection that can send but no longer receives is closed by its endpoint after 30 seconds without a gateway packet ([D067](#d067-network-switch-recovery-and-end-to-end-gateway-liveness)).
 
-The ten-second limit for one write to a socket is unchanged. It can still end a connection when several senders fill the socket of a receiver that slowed to less than about 1.5 Mbps.
+The ten-second limit for one write to a socket was left as it was. It could still end a connection when several senders filled the socket of a receiver that slowed to less than about 1.5 Mbps. [D237](#d237-packets-extend-a-blocked-gateway-write) changes that.
+
+## D237: Packets extend a blocked gateway write
+
+[D236](#d236-packets-extend-an-ordinary-heartbeat) kept the ten-second limit for one write to a socket. A blocked writer is only woken once a good part of the socket buffer has drained. On Linux that buffer grows to 4 MiB, so with four senders to one receiver at 1 Mbps a single write took up to 13 seconds, and the gateway closed a connection that was receiving all the time.
+
+Packets from the endpoint now extend a write as they extend a heartbeat: it fails once the endpoint was silent for ten seconds. A write also fails after one minute in any case. Nothing else would stop an endpoint that sends but never reads, since the writer cannot send a challenge while it is blocked. The nodes' own sessions give up after one minute as well.
+
+A blocked write must not hold up a reconnecting identity. A reconnect request limits the write to the three seconds that the check itself allows, counted from the start of the write. One that has been blocked for longer ends at once. If a challenge for a reconnect is already outstanding, a write that starts later ends at its deadline unless the echo has arrived. An echo from before the request does not answer it.
+
+Ending any write as soon as a request arrives was rejected. A socket write cannot be resumed, so ending it closes the connection. During a transfer to a slow endpoint almost every moment falls into some write, and a duplicate connection attempt would then end a live registration without a check. The cost is that a reconnect can wait up to three seconds for the write and three more for the check.
