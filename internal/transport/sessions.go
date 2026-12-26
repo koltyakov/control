@@ -565,22 +565,40 @@ func (p *Peer) awaitLateDirect(ctx context.Context, remote string) {
 // maxControlReads leaves most of a control session's streams to requests.
 const maxControlReads = 32
 
-// readsOnControl reports whether a task observer should use the control lane.
-// The interactive lane would wait for a direct attempt that is still running,
-// which delayed the result of every first command by the rest of DirectTimeout.
-// An observer carries little data and a wait ends within a minute, so unlike a
-// tunnel it does not need the better path.
-func (p *Peer) readsOnControl(target string) bool {
+// taskReadLane returns the lane for a read that a worker may hold. That is the
+// interactive lane, unless it would wait for a direct attempt that is still
+// running, which delayed the result of every first command by the rest of
+// DirectTimeout. A task observer carries little data and a wait ends within a
+// minute, so unlike a tunnel it does not need the better path.
+func (p *Peer) taskReadLane(ctx context.Context, target string) (Lane, error) {
+	if p.cfg.RelayOnly || p.usableSession(target, InteractiveLane) != nil {
+		return InteractiveLane, nil
+	}
+	// The interactive lane needs this session anyway. Its setup tells whether a
+	// direct attempt goes on.
+	control, err := p.session(ctx, target, ControlLane)
+	if err != nil {
+		return "", err
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.lateDirect[control.remote] != nil && len(control.outgoing) < maxControlReads {
+		return ControlLane, nil
+	}
+	return InteractiveLane, nil
+}
+
+func (p *Peer) usableSession(target string, lane Lane) *peerSession {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	id := p.resolved[target]
 	if id == "" {
 		id = target
 	}
-	usable := func(s *peerSession) bool { return s != nil && !s.draining && s.usableLocked() }
-	control := p.sessions[sessionKey{id, ControlLane}]
-	return p.lateDirect[id] != nil && !usable(p.sessions[sessionKey{id, InteractiveLane}]) &&
-		usable(control) && len(control.outgoing) < maxControlReads
+	if s := p.sessions[sessionKey{id, lane}]; s != nil && !s.draining && s.usableLocked() {
+		return s
+	}
+	return nil
 }
 
 // finishLateDirect moves new control streams to a direct session that was set

@@ -53,7 +53,14 @@ func (r Redactor) Text(text string) string {
 // JSON redacts decoded strings, preserving JSON syntax even for short values.
 // A document with nothing to redact is returned as it is, sharing data's memory;
 // otherwise the result is encoded again, without its original formatting.
-func (r Redactor) JSON(data []byte) ([]byte, error) {
+// Numbers keep their value, even one that equals a secret; see JSONNumbers.
+func (r Redactor) JSON(data []byte) ([]byte, error) { return r.json(data, false) }
+
+// JSONNumbers is JSON for documents of unknown origin, where a number can be a
+// numeric secret. A number that contains one becomes a string.
+func (r Redactor) JSONNumbers(data []byte) ([]byte, error) { return r.json(data, true) }
+
+func (r Redactor) json(data []byte, numbers bool) ([]byte, error) {
 	if r.unchanged(data) {
 		return data, nil
 	}
@@ -68,6 +75,10 @@ func (r Redactor) JSON(data []byte) ([]byte, error) {
 		switch v := v.(type) {
 		case string:
 			return r.Text(v)
+		case json.Number:
+			if text := r.Text(v.String()); numbers && text != v.String() {
+				return text
+			}
 		case []any:
 			for i := range v {
 				v[i] = clean(v[i])

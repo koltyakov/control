@@ -119,7 +119,6 @@ func TestBlockedDirectPathDoesNotDelayTaskReads(t *testing.T) {
 		return conn.(*sessionStream), nil
 	}
 	started := time.Now()
-	openEcho(t, caller, ControlLane)
 	wait := map[string]any{"id": "task", "waitSeconds": 30}
 	for method, params := range map[string]map[string]any{"tasks.get": wait, "tasks.logs": {"id": "task", "follow": true}} {
 		conn, err := read(t.Context(), method, params)
@@ -130,7 +129,7 @@ func TestBlockedDirectPathDoesNotDelayTaskReads(t *testing.T) {
 			t.Fatalf("%s answered after %v on the %s lane", method, elapsed, conn.session.lane)
 		}
 	}
-	for len(caller.sessionFor(t, "receiver", ControlLane).outgoing) < maxControlReads {
+	for len(caller.usableSession("receiver", ControlLane).outgoing) < maxControlReads {
 		if _, err := read(t.Context(), "tasks.get", wait); err != nil {
 			t.Fatal(err)
 		}
@@ -150,17 +149,6 @@ func TestBlockedDirectPathDoesNotDelayTaskReads(t *testing.T) {
 	if elapsed := time.Since(started); conn.session.lane != InteractiveLane || elapsed < direct*3/4 {
 		t.Fatalf("read used the %s lane after %v", conn.session.lane, elapsed)
 	}
-}
-
-func (p *Peer) sessionFor(t *testing.T, target string, lane Lane) *peerSession {
-	t.Helper()
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	s := p.sessions[sessionKey{p.resolved[target], lane}]
-	if s == nil {
-		t.Fatalf("no %s session", lane)
-	}
-	return s
 }
 
 func TestLateDirectSessionTakesOverNewStreams(t *testing.T) {

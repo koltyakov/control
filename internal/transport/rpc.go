@@ -51,8 +51,11 @@ func (p *Peer) OpenRPCWithReceipt(ctx context.Context, target, method string, pa
 		}
 		if json.Unmarshal(raw, &q) == nil && (q.Follow || q.WaitSeconds > 0) {
 			lane = InteractiveLane
-			if method != model.EventsRead && p.readsOnControl(target) {
-				lane = ControlLane
+			if method != model.EventsRead {
+				var err error
+				if lane, err = p.taskReadLane(ctx, target); err != nil {
+					return nil, nil, nil, model.OperationError(err, "not_sent")
+				}
 			}
 		}
 	}

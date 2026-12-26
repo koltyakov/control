@@ -2025,3 +2025,17 @@ Scraping required the superuser key, so a monitoring host could administer the g
 ## D233: Release only commits that passed CI
 
 Three releases in this repository were published from commits whose CI had failed, because the release workflow tested only Linux. Require a successful CI run for the tagged commit. Timing failures made CI fail often enough to be ignored, so repeat a few failed tests once and list them as flaky. Data races still fail, since a second run that happens to pass does not disprove one.
+
+## D234: Limit relay data in flight by what arrived recently
+
+The windows of [D225](#d225-receiver-limits-for-relay-sessions) fit the gateway's queue but ignored the speed of the path. At 2 Mbps a full window takes 18 seconds, and the gateway closes a connection that does not answer its heartbeat within ten. Every such transfer failed after about 25 seconds.
+
+A receiver now allows no more bytes in flight than arrived within the last three seconds, per session and for all of its sessions together, and always a small starting window. The per-session limit protects a slow sender, whose heartbeat answer waits behind its own data. Counting recent bytes needs no bandwidth estimate: a new transfer doubles its window each round trip, and a burst after a stall counts only as the bytes it brought.
+
+A longer heartbeat timeout was rejected because it delays the detection of every dead connection. A path that suddenly becomes several times slower can still exceed the timeout with data that was already sent.
+
+## D235: Task reads do not wait for a direct path
+
+[D227](#d227-start-the-relay-early-on-first-contact) sped up single requests, but waiting for a command's result uses the interactive lane, which still waited for the direct attempt. The first `control exec` therefore took as long as before. Blocking task reads and followed logs now use the control lane while that attempt runs. At most 32 streams may be open on the lane when one is added, so that requests keep most of its capacity. Tunnels, shells and transfers still wait, because they stay on the path they start with.
+
+`control task wait` first sends a read that returns at once. The worker's answer proves the task exists, so the reconnection of [D229](#d229-reconnect-task-observers-never-submissions) covers the whole wait and a wrong name still fails immediately.

@@ -169,5 +169,24 @@ func FuzzRedactorJSON(f *testing.F) {
 		// exec.run applies text masking to the re-encoded document so numeric
 		// tokens are also covered.
 		checkMasked(t, "command output", redactor.Text(string(clean)), first, second)
+		// http.request returns the document itself, so its numbers must be masked.
+		clean, err = redactor.JSONNumbers([]byte(document))
+		if err != nil || !json.Valid(clean) {
+			t.Fatalf("masking numbers produced %q, %v", clean, err)
+		}
+		tokens = json.NewDecoder(bytes.NewReader(clean))
+		tokens.UseNumber()
+		for {
+			token, err := tokens.Token()
+			if err != nil {
+				break
+			}
+			switch v := token.(type) {
+			case string:
+				checkMasked(t, "string beside numbers", v, first, second)
+			case json.Number:
+				checkMasked(t, "number", v.String(), first, second)
+			}
+		}
 	})
 }

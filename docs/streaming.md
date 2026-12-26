@@ -20,6 +20,7 @@
 | Reach a peer when a STUN server is unreachable | Candidate gathering could consume the whole direct-connection budget, forcing the relay | Compatible peers trickle candidates while connectivity checks run; legacy full-SDP gathering remains capped |
 | Send to a peer with a slower downlink over the relay | A full gateway queue closed the receiver's whole gateway connection | The receiver limits what its senders may have outstanding, so the queue does not fill. With an older peer or gateway, only the relay session that overflowed closes |
 | Transfer over a link slower than 3.5 Mbps | Yamux closed the session when a queued frame waited more than ten seconds | Bulk and interactive sessions allow 60 seconds, enough to drain a full queue at 0.6 Mbps |
+| Relay transfer over a link slower than about 3 Mbps | The gateway heartbeat waited behind more than ten seconds of data and closed the connection | The receiver allows only as much in flight as arrived within the last three seconds. Tested at 1 Mbps. A link that suddenly becomes several times slower can still lose its connection. A slow sender is protected by its receiver, so both need this version |
 | Lose the connection in the middle of a stream | The reader saw a normal end of stream | The reader gets an error that names the cause |
 | Open a second lane, such as a new forward, on a busy carrier | The receiver bound an added data channel asynchronously, so Pion could drop the dialer's TLS ClientHello; setup stalled for the five-second direct timeout, then used the relay | Added channels are bound before Pion starts delivering their messages; only the handshake runs asynchronously |
 
@@ -29,7 +30,7 @@ The orchestrator remains a client. These features do not enroll it, grant execut
 
 Each outgoing peer has lazily created lanes:
 
-- `control` carries ordinary RPCs, task submission, status, and cancellation.
+- `control` carries ordinary RPCs, task submission, status, and cancellation. While a first direct attempt is still running, it also carries task waits and followed logs.
 - `bulk` carries streamed artifacts. Its caller-side receive window is 4 MiB instead of the default 256 KiB, allowing more bytes in flight on higher-latency links.
 - `interactive` carries TCP tunnels, remote shells, followed task logs, and blocking task waits. Its caller-side receive window is 1 MiB.
 

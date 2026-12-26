@@ -12,6 +12,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -218,43 +219,120 @@ func TestUnsupportedNodeDoesNotHideStartupBlockers(t *testing.T) {
 	}
 }
 
-// A proxy still waits for its child's hold when the bundle cannot update that
-// child. The child accepts one only for the selection it already knows.
-func TestProxyRolloutHoldsUnsupportedChild(t *testing.T) {
-	f := newProxyRolloutFixture(t)
-	child := f.children[0]
-	node, status := f.g.nodes[child], f.g.updateStatus[child]
-	node.OS, node.Software.OS = "windows", "windows"
-	status.Software.OS, status.ID, status.State = "windows", "earlier", "applied"
-	f.g.nodes[child], f.g.updateStatus[child] = node, status
-	command := func(kind string) string {
-		for _, s := range f.sent {
-			if s.id == child && s.kind == kind {
-				return s.command.ID
+// A proxy can restart only while its children hold still, and a child holds only
+// for a selection it knows. A bundle without a binary for the child must not
+// leave the proxy waiting forever, whatever the child still knows.
+func TestProxyRolloutFinishesWithUnsupportedChild(t *testing.T) {
+	// It has no binaries, so the earlier update can only fail.
+	downloads := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/blobs/"+strings.Repeat("0", 64)) {
+			t.Error("unsupported child downloaded the software it already runs")
+		}
+		http.NotFound(w, r)
+	}))
+	defer downloads.Close()
+	for name, earlier := range map[string]*update.Asset{
+		"restarted child":            nil, // It keeps no selection across a restart.
+		"child on earlier selection": {OS: "windows", Arch: "amd64", File: "control_windows_amd64.exe", Size: 1, SHA256: strings.Repeat("0", 64)},
+		"child that failed earlier":  {OS: "windows", Arch: "amd64", File: "control_windows_amd64.exe", Size: 1, SHA256: strings.Repeat("9", 64)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newProxyRolloutFixture(t)
+			child, supported := f.children[0], f.children[1]
+			node := f.g.nodes[child]
+			node.OS, node.Software.OS = "windows", "windows"
+			f.g.nodes[child] = node
+
+			// The child runs the actual node updater; the fixture plays the others.
+			var parked atomic.Bool
+			reports := make(chan update.Status, 256)
+			updater, err := update.NewUpdater(update.UpdaterOptions{
+				Gateway: downloads.URL, Dir: t.TempDir(), CacheDir: t.TempDir(), Software: node.Software, ProxyWorker: f.parent, ProxyURL: "http://10.0.0.1:3128",
+				Busy: func() bool { return false }, Pause: func() bool { return true }, Resume: func() {},
+				ParkGateway: func(time.Time) bool { parked.Store(true); return true }, ResumeGateway: func() {},
+				Apply:  func(string) error { t.Error("replaced the software of an unsupported child"); return nil },
+				Report: func(_ context.Context, s update.Status) error { reports <- s; return nil },
+			})
+			if err != nil {
+				t.Fatal(err)
 			}
-		}
-		return "not sent"
-	}
-	f.tick(t)
-	if id := command("update.proxy-prepare"); id != "earlier" {
-		t.Fatal("child cannot accept the proxy hold", id)
-	}
-	f.reserveChildren()
-	f.tick(t)
-	if id := command("update.proxy-park"); id != "earlier" {
-		t.Fatal("child cannot accept the proxy park", id)
-	}
-	// The proxy finishes its own update; the child must then be released.
-	parent := f.g.updateStatus[f.parent]
-	parent.Busy, parent.Software, parent.State = false, f.info, "applied"
-	f.g.updateStatus[f.parent] = parent
-	f.tick(t)
-	if id := command("update.resume"); id != "earlier" {
-		t.Fatal("child stayed reserved after its proxy updated", id)
-	}
-	for _, kind := range []string{"update.offer", "update.prepare", "update.commit"} {
-		if f.has(child, kind) {
-			t.Fatal("unsupported child received", kind)
-		}
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			done := make(chan struct{})
+			go func() { defer close(done); updater.Run(ctx) }()
+			defer func() { cancel(); <-done }()
+			if earlier != nil {
+				version := "earlier"
+				if earlier.SHA256 == node.Software.SHA256 {
+					version = node.Software.Version
+				}
+				updater.Receive("update.offer", model.JSON(update.Command{ID: strings.Repeat("e", 64), Version: version, Asset: *earlier}))
+			}
+			status := func(id string, change func(*update.Status)) {
+				s := f.g.updateStatus[id]
+				change(&s)
+				f.g.updateStatus[id] = s
+			}
+			applied := false
+			for !applied {
+				if ctx.Err() != nil {
+					t.Fatalf("rollout did not finish: proxy %+v, child %+v", f.g.updateStatus[f.parent], f.g.updateStatus[child])
+				}
+				time.Sleep(10 * time.Millisecond)
+				f.now = time.Now()
+				for len(reports) > 0 {
+					f.g.updateStatus[child] = <-reports
+				}
+				for _, id := range []string{f.parent, child, supported} {
+					status(id, func(s *update.Status) { s.SeenAt = f.now })
+				}
+				f.g.peers[f.parent].healthAt = f.now
+				f.sent = nil
+				send := func(id, kind string, c update.Command) { f.sent = append(f.sent, sentUpdate{id, kind, c}) }
+				peers := f.snapshot()
+				f.g.coordinateProxyRollout(f.g.updates.Current(), peers, true, f.now, send)
+				if applied, err = f.g.advanceNodes(f.g.updates.Current(), peers, true, false, send); err != nil {
+					t.Fatal(err)
+				}
+				for _, sent := range f.sent {
+					if sent.id == child {
+						if sent.kind == "update.prepare" || sent.kind == "update.commit" {
+							t.Fatal("unsupported child received", sent.kind)
+						}
+						updater.Receive(sent.kind, model.JSON(sent.command))
+						continue
+					}
+					status(sent.id, func(s *update.Status) {
+						switch sent.kind {
+						case "update.prepare", "update.proxy-prepare":
+							s.Paused, s.State, s.LeaseUntil, s.ProxyFor = true, "ready", sent.command.LeaseUntil, sent.command.ProxyFor
+						case "update.commit":
+							if sent.id == f.parent && !parked.Load() {
+								t.Error("the proxy restarted under a connected child")
+							}
+							s.Software, s.State = f.info, "applied"
+						case "update.resume":
+							s.Paused, s.ProxyFor = false, ""
+							if s.State != "applied" {
+								s.State = "staged"
+							}
+						}
+					})
+				}
+				// The proxy stays busy until the child's connection is closed.
+				status(f.parent, func(s *update.Status) { s.Busy = !parked.Load() })
+			}
+			for _, id := range []string{f.parent, supported} {
+				if s := f.g.updateStatus[id]; s.Software != f.info || s.Paused {
+					t.Fatalf("supported node was not updated: %+v", s)
+				}
+			}
+			// The last release may still be on its way to the child.
+			for s := updater.Snapshot(); s.Paused || s.Software != node.Software; s = updater.Snapshot() {
+				if ctx.Err() != nil {
+					t.Fatalf("child was not released unchanged: %+v", s)
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+		})
 	}
 }

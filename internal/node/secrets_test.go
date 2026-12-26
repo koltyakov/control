@@ -79,6 +79,49 @@ func TestHTTPSecretInjection(t *testing.T) {
 	}
 }
 
+// An API that takes a numeric credential can return it as a JSON number.
+func TestHTTPResponseMasksNumericSecrets(t *testing.T) {
+	n := localNode(t, nil)
+	const pin = "48151623"
+	setTestSecret(t, n, "api.pin", pin)
+	var body, contentType string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Pin") != pin {
+			t.Error("numeric secret was not sent")
+		}
+		w.Header().Set("Content-Type", contentType)
+		w.Header().Set("X-Echo", pin)
+		_, _ = fmt.Fprint(w, body)
+	}))
+	defer server.Close()
+	for _, tc := range []struct{ name, contentType, body, want string }{
+		{"number", "application/json", `{"pin": 48151623, "id": 9007199254740993}`, `{"id":9007199254740993,"pin":"[REDACTED]"}`},
+		{"nested number", "application/json", `[{"pins": [1, 48151623]}]`, `[{"pins":[1,"[REDACTED]"]}]`},
+		{"string", "application/json", `{"pin": "48151623", "n": 1.50}`, `{"n":1.50,"pin":"[REDACTED]"}`},
+		{"no secret", "application/json", "{ \"id\": 4815162, \"n\": 1.50 }\n", "{ \"id\": 4815162, \"n\": 1.50 }\n"},
+		{"JSON lines", "application/x-ndjson", "{\"pin\":48151623}\n{\"pin\":1}\n", "{\"pin\":[REDACTED]}\n{\"pin\":1}\n"},
+		{"text", "text/plain", "pin 48151623", "pin [REDACTED]"},
+	} {
+		body, contentType = tc.body, tc.contentType
+		for _, encoding := range []string{"text", "base64"} {
+			value, err := n.httpRequest(t.Context(), model.JSON(map[string]any{"url": server.URL, "encoding": encoding,
+				"headerSecrets": map[string]any{"X-Pin": map[string]any{"secret": "api.pin"}}}), Execution{Log: io.Discard})
+			if err != nil {
+				t.Fatal(err)
+			}
+			result := value.(map[string]any)
+			got := result["body"].(string)
+			if encoding == "base64" {
+				decoded, _ := base64.StdEncoding.DecodeString(got)
+				got = string(decoded)
+			}
+			if got != tc.want || result["encoding"] != encoding || strings.Contains(string(model.JSON(value)), pin) {
+				t.Errorf("%s as %s: %s", tc.name, encoding, model.JSON(value))
+			}
+		}
+	}
+}
+
 func TestSecretPeerTaskRetention(t *testing.T) {
 	t.Parallel()
 	for _, relay := range []bool{true, false} {

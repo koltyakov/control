@@ -336,7 +336,7 @@ func (n *Node) httpRequest(ctx context.Context, args json.RawMessage, e Executio
 	}
 	if len(values) != 0 && json.Valid(b) {
 		// An API may JSON-escape Unicode credentials when echoing input.
-		b, err = redactor.JSON(b)
+		b, err = redactor.JSONNumbers(b)
 		if err != nil {
 			return nil, errors.New("cannot sanitize HTTP response")
 		}

@@ -34,9 +34,30 @@ func TestRedactorJSONReturnsUnchangedDocuments(t *testing.T) {
 		"shadowed number":           {`{ "k": 12345678, "k": 0 }`, `{"k":0}`},
 		"after the first document":  {`{ "k": 1 } "hunter2"`, `{"k":1}`},
 		"invalid UTF-8":             {"{ \"k\": \"\xff\" }", `{"k":"` + "\ufffd" + `"}`},
-		"number stays, as reported": {`{ "k": 12345678 }`, `{"k":12345678}`},
+		"number stays, as reported": {`{ "k": 12345678 }`, `{"k":12345678}`}, // Unlike JSONNumbers.
 	} {
 		if clean, err := r.JSON([]byte(tc.document)); err != nil || string(clean) != tc.want {
+			t.Errorf("%s: got %q, %v", name, clean, err)
+		}
+	}
+}
+
+func TestRedactorJSONNumbers(t *testing.T) {
+	r := NewRedactor(map[string]string{"pin": "12345678", "amount": "1.5e3", "token": "hunter2"})
+	for name, tc := range map[string]struct{ document, want string }{
+		"value":            {`{ "k": 12345678 }`, `{"k":"[REDACTED]"}`},
+		"document":         {`12345678`, `"[REDACTED]"`},
+		"nested":           {`{"a": [{"b": [0, 12345678]}]}`, `{"a":[{"b":[0,"[REDACTED]"]}]}`},
+		"negative":         {`[-12345678]`, `["-[REDACTED]"]`},
+		"fraction":         {`[12345678.0]`, `["[REDACTED].0"]`},
+		"part of a number": {`[9912345678]`, `["99[REDACTED]"]`},
+		"exponent":         {`[1.5e3]`, `["[REDACTED]"]`},
+		"text and number":  {`{"hunter2": "hunter2", "k": 12345678}`, `{"[REDACTED]":"[REDACTED]","k":"[REDACTED]"}`},
+		// Other numbers keep their type and every digit.
+		"other numbers": {`["hunter2", 9007199254740993, 1.50, 1E+2, -0]`, `["[REDACTED]",9007199254740993,1.50,1E+2,-0]`},
+		"no secret":     {"{ \"k\": 1234567 }\n", "{ \"k\": 1234567 }\n"},
+	} {
+		if clean, err := r.JSONNumbers([]byte(tc.document)); err != nil || string(clean) != tc.want {
 			t.Errorf("%s: got %q, %v", name, clean, err)
 		}
 	}
