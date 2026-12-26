@@ -1496,30 +1496,30 @@ async function assertAccessLockFixtures(browser) {
     await page.locator("#lock-enforcement").filter({ hasText: /^Unlocked$/ }).waitFor();
     assert.match(await lockSummary(page), /^Unlocked Keys that can run work .* Allowances apply only while locked\. This fleet's lock is paused\. Enforcement resumes automatically .*\(in 1h 2\dm\)/);
 
-    // An active operator minimum keeps the paused fleet locked.
+    // An active gateway minimum keeps the paused fleet locked.
     server.fleet.globalEnabled = true;
     await refreshPage(page);
     summary = await lockSummary(page);
-    assert.match(summary, /^Locked New work .* Enforced by the operator minimum, which only a gateway administrator can change\. This fleet's own lock is paused until .*\(in 1h 2\dm\)\.$/);
+    assert.match(summary, /^Locked New work .* Enforced by the gateway minimum, which only a gateway administrator can change\. This fleet's own lock is paused until .*\(in 1h 2\dm\)\.$/);
     await page.locator('[data-action="lock-enable"][data-id="fleet"]').filter({ hasText: "Lock this fleet" }).click();
     await submitModal(page);
     await page.locator("#dialog").waitFor({ state: "hidden" });
     assert.deepEqual(server.writes.at(-1).body, { revision: 8, enabled: true }, "Lock now must clear the pause without a duration");
     await page.locator("#lock-enforcement").filter({ hasText: /^Locked$/ }).waitFor();
-    await until(async () => /Enforced by the operator minimum and this fleet's lock/.test(await lockSummary(page)), "Both enforcement sources were not shown");
+    await until(async () => /Enforced by the gateway minimum and this fleet's lock/.test(await lockSummary(page)), "Both enforcement sources were not shown");
     await page.locator('[data-action="lock-disable"][data-id="fleet"]').click();
-    await page.getByText("The operator minimum is active and still locks this fleet.", { exact: false }).waitFor();
+    await page.getByText("The gateway minimum is active and still locks this fleet.", { exact: false }).waitFor();
     await submitModal(page);
     await page.locator("#dialog").waitFor({ state: "hidden" });
     assert.deepEqual(server.writes.at(-1).body, { revision: 9, enabled: false });
     await until(async () => /This fleet's own lock is off\.$/.test(await lockSummary(page)), "The inherited lock did not show the fleet switch as off");
     await page.locator('[data-action="lock-enable"][data-id="fleet"]').filter({ hasText: "Lock this fleet" }).waitFor();
 
-    // An unreported operator minimum is never presented as unlocked.
+    // An unreported gateway minimum is never presented as unlocked.
     server.fleet.globalEnabled = undefined;
     await refreshPage(page);
     await page.locator("#lock-enforcement").filter({ hasText: /^Not confirmed$/ }).waitFor();
-    assert.match(await lockSummary(page), /may still need an allowance\. The gateway did not report the operator minimum\.$/);
+    assert.match(await lockSummary(page), /may still need an allowance\. The gateway did not report the gateway minimum\.$/);
 
     // An elapsed pause is enforced even before the gateway reports it.
     Object.assign(server.fleet, { enabled: true, globalEnabled: false, pausedUntil: new Date(Date.now() - 1000).toISOString() });
@@ -1706,19 +1706,19 @@ async function assertOperatorLockFixtures(browser) {
   const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
   const page = await context.newPage();
   const server = lockServer(
-    lockFixture({ enabled: true, globalEnabled: true, revision: 2, keys: [{ id: "superuser", name: "Gateway operator key", role: "superuser" }] }),
+    lockFixture({ enabled: true, globalEnabled: true, revision: 2, keys: [{ id: "superuser", name: "Gateway admin key", role: "superuser" }] }),
     { enabled: true, revision: 3 },
   );
   const unroute = await routeLock(page, server);
   try {
-    await login(page, "@operator");
+    await login(page, "admin");
     await pageLink(page, "keys");
-    const operatorKey = page.locator("tr").filter({hasText: "Gateway operator key"});
+    const operatorKey = page.locator("tr").filter({hasText: "Gateway admin key"});
     await operatorKey.getByText("superuser", {exact: true}).waitFor();
     assert.equal(await operatorKey.getByRole("button").count(), 0);
     await pageLink(page, "lock");
     await page.locator("#lock-enforcement").filter({ hasText: /^Locked$/ }).waitFor();
-    assert.match(await lockSummary(page), /Enforced by the operator minimum and this fleet's lock/);
+    assert.match(await lockSummary(page), /Enforced by the gateway minimum and this fleet's lock/);
     assert.equal(await page.locator(".lock-summary .lock-actions").count(), 0, "Two switches keep their actions in labelled rows");
     for (const width of [1440, 390]) {
       await page.setViewportSize({ width, height: 900 });
@@ -1733,7 +1733,7 @@ async function assertOperatorLockFixtures(browser) {
     await submitModal(page);
     await page.locator("#dialog").waitFor({ state: "hidden" });
     assert.deepEqual(server.writes.at(-1), { method: "PUT", path: "/console/api/admin/vault", body: { revision: 3, enabled: true, pauseSeconds: 900 } });
-    await until(async () => /Enforced by this fleet's lock\. The operator minimum is paused until .*\(in 1\dm\)\.$/.test(await lockSummary(page)), "Operator pause bypassed the fleet lock");
+    await until(async () => /Enforced by this fleet's lock\. The gateway minimum is paused until .*\(in 1\dm\)\.$/.test(await lockSummary(page)), "Operator pause bypassed the fleet lock");
     assert.match(await lockSummary(page), /^Locked New work /);
     const globalRow = page.locator('[data-lock-scope="global"]');
     await globalRow.getByText("Paused", { exact: true }).waitFor();
@@ -1752,7 +1752,7 @@ async function assertOperatorLockFixtures(browser) {
     // A failed operator read keeps the fleet view and withholds its controls.
     server.failGlobal = "Operator lock unavailable";
     await refreshPage(page);
-    await until(async () => /Operator settings could not be read: Operator lock unavailable\. Showing the operator minimum as reported for this fleet\./.test(await lockSummary(page)), "Operator read failure was not shown");
+    await until(async () => /Gateway lock settings could not be read: Operator lock unavailable\. Showing the gateway minimum as reported for this fleet\./.test(await lockSummary(page)), "Operator read failure was not shown");
     assert.equal(await page.locator('[data-id="global"]').count(), 0);
     assert.equal(await page.locator(".lock-scopes").count(), 0, "A failed operator read leaves no read-only operator row");
     await page.locator('.lock-summary [data-action="lock-pause"][data-id="fleet"]').waitFor();
@@ -1784,7 +1784,7 @@ async function assertPageBoundsAndLastUsed() {
   // Every key starts active and unused, so the first use and the first
   // revocation each introduce the widest value their column has shown.
   const keys = [
-    { id: "superuser", name: "Gateway operator key", role: "superuser", permissions: ["discover", "enroll", "run", "manage-fleet", "manage-gateway"], createdAt, gatewayConfigured: true },
+    { id: "superuser", name: "Gateway admin key", role: "superuser", permissions: ["discover", "enroll", "run", "manage-fleet", "manage-gateway"], createdAt, gatewayConfigured: true },
     { id: "f".repeat(32), name: "First use fixture", role: "orchestrator", permissions: ["discover", "run"], createdAt },
     { id: "e".repeat(48), name: "L".repeat(96), role: "discovery", permissions: ["discover"], createdAt },
   ];
@@ -1822,7 +1822,7 @@ async function assertPageBoundsAndLastUsed() {
     };
   });
   try {
-    await login(page, "@operator");
+    await login(page, "admin");
     // The operator sees all nine links. A native gutter used to push the
     // collapsed icons left and cover the phone menu's rounded corners.
     await page.setViewportSize({ width: 1280, height: 530 });
@@ -1871,7 +1871,7 @@ async function assertPageBoundsAndLastUsed() {
     const firstUse = table.locator("tr").filter({ hasText: "First use fixture" });
     const lastUsed = firstUse.locator('td[data-label="Last used"]');
     assert.equal(await lastUsed.innerText(), "No record");
-    const operator = table.locator("tr").filter({ hasText: "Gateway operator key" });
+    const operator = table.locator("tr").filter({ hasText: "Gateway admin key" });
     assert.equal(await operator.locator('td[data-label="Last used"]').innerText(), "No record");
     assert.equal(await operator.getByRole("button").count(), 0, "Gateway-configured keys have no menu");
     for (const width of [1440, 1024, 768, 390]) {
@@ -1906,7 +1906,7 @@ async function assertAccessLockGateway(page) {
   await pageLink(page, "keys");
   const accountRow = page.locator("tr").filter({hasText: "Fleet account key"});
   const accountId = await accountRow.locator("td.mono").innerText();
-  assert.equal(await page.getByText("Gateway operator key", {exact: true}).count(), 0);
+  assert.equal(await page.getByText("Gateway admin key", {exact: true}).count(), 0);
   await page.getByRole("button", { name: "Create key", exact: false }).click();
   await page.locator("#modal-form input[name=name]").fill("Lock orchestrator");
   assert.ok(await page.getByLabel("Enroll machines", {exact:true}).isChecked());
@@ -2083,6 +2083,12 @@ async function assertBackgrounds(page) {
   assert.equal(await input.inputValue(), "unfinished");
   const keycaps = await image();
   assert.ok(keycaps.includes("data:image/svg+xml") && keycaps !== drift);
+  await pageLink(page, "machines");
+  assert.equal(await image(), keycaps, "Key positions and legends stay fixed across pages");
+  await page.locator("#account-button").click();
+  await page.locator('#account-menu a[href="#account"]').click();
+  await page.locator("#account-form").waitFor();
+  assert.equal(await selected("#content"), "keycaps");
   await choose("#content", "plain");
   assert.equal(await image(), "none");
   await choose("#content", "relay");
@@ -2093,10 +2099,9 @@ async function assertBackgrounds(page) {
   assert.equal(await selected("#content"), "relay");
   assert.equal(await image(), relay, "Reload restores the same composition");
   await pageLink(page, "machines");
-  const machines = await image();
-  assert.ok(machines.includes("data:image/svg+xml") && machines !== relay);
+  assert.equal(await image(), relay, "Navigation keeps the selected scene");
   await refreshPage(page);
-  assert.equal(await image(), machines, "Data refresh keeps the artwork in place");
+  assert.equal(await image(), relay, "Data refresh keeps the artwork in place");
   await page.locator("#account-button").click();
   await page.locator('#account-menu a[href="#account"]').click();
   await page.locator("#account-form").waitFor();
@@ -2163,7 +2168,7 @@ async function assertAccountPictures(page, admin) {
     await admin.locator("#avatar-settings").waitFor();
   };
   // The fallback comes from the listed account, not from who is signed in.
-  assert.equal(await page.locator("#avatar").textContent(), "O");
+  assert.equal(await page.locator("#avatar").textContent(), "A");
   assert.equal(await avatar(page).textContent(), "B");
   assert.equal(await avatar(page).locator("svg").count(), 0);
   assert.equal(await avatar(page).getAttribute("aria-hidden"), "true", "The name beside it already identifies the account");
@@ -2177,7 +2182,7 @@ async function assertAccountPictures(page, admin) {
   await refreshPage(page);
   assert.equal(await avatar(page).innerHTML(), picture, "Accounts must draw the picture the account chose");
   assert.deepEqual(await size(), [32, 32]);
-  assert.equal(await page.locator("#avatar").textContent(), "O", "Another account's picture must not replace your own");
+  assert.equal(await page.locator("#avatar").textContent(), "A", "Another account's picture must not replace your own");
   await pageLink(admin, "users");
   await avatar(admin).waitFor();
   assert.equal(await avatar(admin).innerHTML(), picture, "Your own row must match the sidebar");
@@ -4643,7 +4648,7 @@ try {
       fullPage: true,
     });
 
-  await login(page, "@operator");
+  await login(page, "admin");
   await pageLink(page, "users");
   assert.equal(await page.locator(".content-scroll").evaluate((el) => getComputedStyle(el).backgroundImage), "none",
     "The operator does not inherit the fleet owner's background");

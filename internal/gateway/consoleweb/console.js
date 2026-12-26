@@ -11,7 +11,7 @@ import { closeDialog, formDialog, closeRowMenu, syncRowMenu, toggleRowMenu } fro
 import { lockActionsByName, loadLockView, renderLock } from "./access-lock.js";
 import { activityActions, auditPath, mergeAudit, activityPageActions, renderActivityPage } from "./activity.js";
 import { avatarActions, showAvatar } from "./avatar.js";
-import { applyBackground, chooseBackground, loadBackground } from "./backgrounds.js";
+import { applyBackground, chooseBackground, loadBackground, updateBackgroundChoices } from "./backgrounds.js";
 import { accountActions, keyPageActions, renderAccount, renderKeys, renderUpdates, renderUsers, updatePageActions, userPageActions } from "./accounts.js";
 import { machineActions, refreshMachineDetails, machineDetails } from "./machine-details.js";
 import { secretActions } from "./secrets.js";
@@ -151,7 +151,7 @@ function showApp(session) {
   $("#profile-name").textContent = session.username;
   $("#menu-name").textContent = session.username;
   $("#menu-role").textContent =
-    session.role === "superuser" ? "Gateway operator" : administers(session) ? "Administrator" : "Fleet owner";
+    session.role === "superuser" ? "Gateway admin" : administers(session) ? "Administrator" : "Fleet owner";
   $("#profile-role").textContent = $("#menu-role").textContent;
   $("#gateway-host").textContent = location.host;
   showAvatar();
@@ -261,7 +261,10 @@ export function render() {
   if (state.page === "machines") renderMachinesPage(content);
   if (state.page === "activity") renderActivityPage(content);
   if (state.page === "events") renderEventsPage(content);
-  if (state.page === "account") content.innerHTML = renderAccount();
+  if (state.page === "account") {
+    content.innerHTML = renderAccount();
+    updateBackgroundChoices();
+  }
   if (["invitations", "keys", "users", "updates", "lock"].includes(state.page)) {
     const auxiliary = state.auxiliary;
     if (!auxiliary || auxiliary.page !== state.page)
@@ -422,7 +425,6 @@ function navigate() {
   });
   $(".content-scroll").scrollTop = 0;
   render();
-  applyBackground();
   // A previous page's request cannot prevent the new page fetching its data.
   if (state.busy) pendingRefresh = true;
   else refresh();

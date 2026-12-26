@@ -2207,3 +2207,13 @@ The role applies to browser sessions, not to the account's keys. Account keys ar
 An administrator can change every lock. The gateway already keeps bearer keys from [obtaining a login that can change a configured lock](console.md#lock-worker-access), so granting the role with the superuser key is refused while a lock is configured. An administrator's browser session can still grant it. Withdrawing the role is never refused for that reason, except that nobody can remove their own.
 
 The flag is part of the account's JSON record, so the database schema is unchanged. An older gateway ignores it and drops it when it next writes that account.
+
+## D257: The superuser key's login is shown as admin
+
+The console listed the superuser key's own fleet as an account called `legacy`, with none of the actions an account has, and named its browser login `@operator`. Neither name told an administrator what it was.
+
+The login is now `admin`, and activity uses that name for its actions and fleet. The fleet is listed with the accounts only while it has machines. Its record stays, because the superuser key and its login belong to it.
+
+New accounts cannot be called `admin`. Where an account already has that name, it keeps it, and the superuser login stays `@operator` on that gateway. Letting the superuser login take the name would send the account's owner to a different login.
+
+Only the displayed name changed. The database keeps `@operator` and the `legacy` ID, so no migration is needed and an older gateway can still open it. Clients may send either name. A newer client cannot select `admin` by name on an older gateway, but omitting the name still works there.

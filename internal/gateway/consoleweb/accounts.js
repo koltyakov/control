@@ -56,7 +56,7 @@ export function renderUsers(items) {
       ["Account", "Status", "Created", ""],
       items.map(
         (u) =>
-          `<tr><td><div class="account-cell">${accountAvatar(u)}<div><strong>${esc(u.name)}</strong>${u.admin && !u.disabled ? '<small class="muted cell-detail">Administrator</small>' : ""}</div></div></td><td>${badge(u.disabled ? "Disabled" : "Enabled")}</td><td>${when(u.createdAt)}</td><td class="action-column">${u.id === state.session?.userId && u.id !== "legacy" ? '<span class="muted">Your account</span>' : !u.disabled && u.id !== "legacy" ? `<div class="row-actions"><button class="secondary compact" data-action="${u.admin ? "remove-admin" : "make-admin"}" data-id="${esc(u.id)}" data-name="${esc(u.name)}">${u.admin ? "Remove administrator" : "Make administrator"}</button><button class="secondary compact" data-action="reset-password" data-name="${esc(u.name)}">Set browser password</button><button class="secondary compact" data-action="disable-user" data-id="${esc(u.id)}" data-name="${esc(u.name)}">Disable</button></div>` : u.id === "legacy" ? '<span class="muted">Operator fleet</span>' : ""}</td></tr>`,
+          `<tr><td><div class="account-cell">${accountAvatar(u)}<div><strong>${esc(u.name)}</strong>${u.admin && !u.disabled ? '<small class="muted cell-detail">Administrator</small>' : ""}</div></div></td><td>${badge(u.disabled ? "Disabled" : "Enabled")}</td><td>${when(u.createdAt)}</td><td class="action-column">${u.id === state.session?.userId && u.id !== "legacy" ? '<span class="muted">Your account</span>' : !u.disabled && u.id !== "legacy" ? `<div class="row-actions"><button class="secondary compact" data-action="${u.admin ? "remove-admin" : "make-admin"}" data-id="${esc(u.id)}" data-name="${esc(u.name)}">${u.admin ? "Remove administrator" : "Make administrator"}</button><button class="secondary compact" data-action="reset-password" data-name="${esc(u.name)}">Set browser password</button><button class="secondary compact" data-action="disable-user" data-id="${esc(u.id)}" data-name="${esc(u.name)}">Disable</button></div>` : u.id === "legacy" ? '<span class="muted">Superuser key’s fleet</span>' : ""}</td></tr>`,
       ),
     )}</section>`;
 }
@@ -190,7 +190,7 @@ export function renderUpdates(result) {
 export function renderAccount() {
   if (!state.session) return "";
   return `${renderAvatarSettings()}
-    <section class="panel content-card"><h2>Background</h2><p>Saved for this account in this browser. The artwork varies by page.</p>${backgroundChoices()}</section>
+    <section class="panel content-card"><h2>Background</h2><p>Saved for this account in this browser.</p>${backgroundChoices()}</section>
     <section class="panel content-card"><h2>Browser password</h2><p>Signed in as ${esc(state.session.username)}. Changing your password signs out every browser session for this login. CLI keys stay unchanged.</p><form id="account-form"><label>Current password<input name="currentPassword" type="password" autocomplete="current-password" required maxlength="1024"></label><label>New password<input name="password" type="password" autocomplete="new-password" required minlength="12" maxlength="1024"></label><label>Confirm new password<input name="confirm" type="password" autocomplete="new-password" required minlength="12" maxlength="1024"></label><p class="field-help">Use at least 12 characters. Spaces and password managers are supported.</p><p class="form-error" role="alert"></p><button class="primary" type="submit">Change password</button></form></section>`;
 }
 

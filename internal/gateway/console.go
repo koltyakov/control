@@ -290,9 +290,9 @@ func (g *Gateway) consoleWhoami(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	g.mu.Lock()
-	avatar := g.users[c.UserID].Avatar
+	avatar, username := g.users[c.UserID].Avatar, g.shownLoginLocked(c.Username)
 	g.mu.Unlock()
-	consoleJSON(w, map[string]any{"username": c.Username, "role": c.Role, "admin": c.administers(), "userId": c.UserID, "avatar": avatar, "csrf": s.CSRF})
+	consoleJSON(w, map[string]any{"username": username, "role": c.Role, "admin": c.administers(), "userId": c.UserID, "avatar": avatar, "csrf": s.CSRF})
 }
 
 // validAvatar matches the random seed that browsers draw a picture from. The
@@ -413,6 +413,9 @@ func (g *Gateway) consoleLogin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid login request", http.StatusBadRequest)
 		return
 	}
+	g.mu.Lock()
+	q.Username = g.storedLoginLocked(q.Username)
+	g.mu.Unlock()
 	if !g.consoleLoginAllowed(r, q.Username) {
 		w.Header().Set("Retry-After", "900")
 		http.Error(w, "too many login attempts; try again later", http.StatusTooManyRequests)
@@ -503,13 +506,13 @@ func (g *Gateway) consoleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	clear(removed)
 	g.consoleSetCookie(w, r, secret, int(consoleSessionTTL/time.Second))
-	consoleJSON(w, map[string]any{"username": q.Username, "role": p.Role, "admin": p.Role == roleSuperuser || g.accountAdministersLocked(p.UserID), "userId": p.UserID, "avatar": g.users[p.UserID].Avatar, "csrf": s.CSRF})
+	consoleJSON(w, map[string]any{"username": g.shownLoginLocked(q.Username), "role": p.Role, "admin": p.Role == roleSuperuser || g.accountAdministersLocked(p.UserID), "userId": p.UserID, "avatar": g.users[p.UserID].Avatar, "csrf": s.CSRF})
 }
 
 func (g *Gateway) consolePasswordHTTP(w http.ResponseWriter, r *http.Request) {
 	p := g.requestPrincipal(r)
 	if p.Role != roleUser && p.Role != roleSuperuser {
-		http.Error(w, "browser passwords require the account or operator credential", http.StatusForbidden)
+		http.Error(w, "browser passwords require the account or superuser key", http.StatusForbidden)
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 4096)
@@ -523,9 +526,10 @@ func (g *Gateway) consolePasswordHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	defer func() { <-g.console.verify }()
 	g.mu.Lock()
+	q.Username = g.storedLoginLocked(q.Username)
 	own := g.users[p.UserID].Name
 	if p.Role == "superuser" {
-		own = "@operator"
+		own = storedAdminLogin
 	}
 	username := own
 	if q.Username != "" {

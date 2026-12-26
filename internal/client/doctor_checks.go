@@ -146,7 +146,7 @@ func (d *doctorRun) gatewayUpgradeHint() string {
 	if d.role() == "superuser" {
 		return "upgrade the gateway (docs/gateway.md#maintenance)"
 	}
-	return "ask the gateway operator to upgrade the gateway"
+	return "ask the gateway admin to upgrade the gateway"
 }
 
 func (d *doctorRun) workerUpgradeHint() string {
@@ -155,7 +155,7 @@ func (d *doctorRun) workerUpgradeHint() string {
 		return "control update status shows rollout progress; managed nodes follow the gateway's selected release (docs/updates.md)"
 	case d.manages():
 		// Release publication is superuser-only, including for fleet managers.
-		return "managed nodes follow the gateway's selected release; ask the gateway operator to publish a newer one (docs/updates.md)"
+		return "managed nodes follow the gateway's selected release; ask the gateway admin to publish a newer one (docs/updates.md)"
 	}
 	return "ask the fleet owner to update this machine (docs/updates.md)"
 }

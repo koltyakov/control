@@ -49,7 +49,7 @@ Alice reloads the console and gets the **Administration** pages: Accounts and Up
 
 The role belongs to browser sessions only. Alice's CLI keys keep their fleet scope, so publishing a bundle with `control update push` still needs the superuser key. Because an administrator can manage every account, her account key can no longer reset her browser password. Change it on the Account page, or with the superuser key. If a copy of the account key may exist, set a new browser password after granting the role.
 
-While a fleet or gateway lock is configured, only an administrator's browser session can grant the role. Turn the lock off first to use the command. An administrator cannot remove their own role or disable their own account. The role needs a configured `CONTROL_SUPERUSER_KEY`, as the `@operator` login does.
+While a fleet or gateway lock is configured, only an administrator's browser session can grant the role. Turn the lock off first to use the command. An administrator cannot remove their own role or disable their own account. The role needs a configured `CONTROL_SUPERUSER_KEY`, as the `admin` login does.
 
 ## Credential roles
 
@@ -131,7 +131,7 @@ To split an old shared pool into new accounts, enroll fresh node identities unde
 | Endpoint | Permission | Result |
 | --- | --- | --- |
 | `POST /v1/admin/users` | Administrator | JSON `name`; returns `user` and one-time `token` |
-| `GET /v1/admin/users` | Administrator | Registered users, without credentials; the legacy operator fleet only while it has machines |
+| `GET /v1/admin/users` | Administrator | Registered users, without credentials; the superuser key's own fleet, ID `legacy`, appears as `admin` only while it has machines |
 | `PATCH /v1/admin/users/{id}` | Administrator | JSON `admin`; grant or withdraw the [administrator role](#make-an-account-an-administrator) |
 | `DELETE /v1/admin/users/{id}` | Administrator | Disable that account and its credentials |
 | `GET /v1/auth` | Authenticated | `role`, `userId`, management capabilities, and features such as `machineLabels` |
@@ -148,6 +148,6 @@ To split an old shared pool into new accounts, enroll fresh node identities unde
 | `PATCH /v1/fleet/nodes/{id}` | Fleet owner | Enable/disable with JSON `disabled`, rename with JSON `name`, or change owner labels with JSON `labels` |
 | `DELETE /v1/fleet/nodes/{id}?stop=true` | Fleet owner | Unregister own machine regardless of online state or lifecycle support |
 
-Administrator means the superuser key, the `@operator` login, or an administrator account's browser session.
+Administrator means the superuser key, the `admin` login, or an administrator account's browser session.
 
 The older `/v1/admin/keys`, `/v1/admin/installations`, and `/v1/admin/nodes/{id}` aliases remain superuser-only and operate on the legacy fleet. They do not provide a cross-user route. Account IDs cannot be reassigned or deleted; `users revoke` disables the account. The legacy operator fleet cannot be disabled through this endpoint.

@@ -18,6 +18,44 @@ import (
 
 const legacyUser = "legacy"
 
+// The superuser key's browser login is shown and typed as admin. Databases
+// from earlier gateways hold it as @operator, which stays the stored form and
+// is still accepted from clients.
+const (
+	adminLogin       = "admin"
+	storedAdminLogin = "@operator"
+)
+
+// adminLoginLocked returns the displayed name of the superuser key's login.
+// New accounts cannot be called admin. Where one already is, that account
+// keeps the name and the superuser login its earlier one. Caller holds g.mu.
+func (g *Gateway) adminLoginLocked() string {
+	for _, u := range g.users {
+		if u.Name == adminLogin {
+			return storedAdminLogin
+		}
+	}
+	return adminLogin
+}
+
+// storedLoginLocked returns the stored form of a username a client sent.
+// Caller holds g.mu.
+func (g *Gateway) storedLoginLocked(name string) string {
+	if name == adminLogin && g.adminLoginLocked() == adminLogin {
+		return storedAdminLogin
+	}
+	return name
+}
+
+// shownLoginLocked returns the displayed form of a stored username. Caller
+// holds g.mu.
+func (g *Gateway) shownLoginLocked(name string) string {
+	if name == storedAdminLogin {
+		return g.adminLoginLocked()
+	}
+	return name
+}
+
 // SQLite is authoritative. Maps are a process-local cache protected by g.mu;
 // each mutation commits before its HTTP/registration acknowledgement.
 const databasePragmas = "_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)"

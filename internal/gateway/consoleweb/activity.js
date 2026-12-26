@@ -49,7 +49,7 @@ const auditActions = {
   "vault.allow": "Added lock allowance",
   "vault.revoke": "Revoked lock allowance",
   "vault.profile_label": "Changed saved client name",
-  "vault.gateway": "Changed operator lock",
+  "vault.gateway": "Changed gateway lock",
 };
 /** @param {number} [before] @returns {`audit?${string}`} */
 export function auditPath(before = 0) {

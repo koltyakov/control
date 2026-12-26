@@ -22,6 +22,7 @@ export function loadBackground(session) {
   } catch {
     /* Browser storage is optional. */
   }
+  applyBackground();
 }
 
 /** @param {string} id @returns {void} */
@@ -46,36 +47,40 @@ export function backgroundChoices() {
   ).join("")}</div>`;
 }
 
-/** @type {Map<Background, string>} */
-const previews = new Map();
-let previewTheme = "";
+// The picker and the page use the same SVG for each style and color scheme.
+/** @type {Map<string, string>} */
+const images = new Map();
+
+/** @param {Background} choice @returns {string} */
+function imageFor(choice) {
+  const light = document.documentElement.dataset.theme === "light";
+  const key = `${choice}:${light}`;
+  const cached = images.get(key);
+  if (cached) return cached;
+  const image = backgroundImage(choice, light);
+  images.set(key, image);
+  return image;
+}
 
 /** @returns {void} */
-function updateChoices() {
-  const theme = document.documentElement.dataset.theme || "dark";
-  if (theme !== previewTheme) {
-    previews.clear();
-    previewTheme = theme;
-  }
+export function updateBackgroundChoices() {
   for (const button of document.querySelectorAll("button[data-action=background]")) {
     const id = button.getAttribute("data-id");
     if (!isBackground(id)) continue;
     button.setAttribute("aria-pressed", String(selected === id));
     if (button.closest("#account-menu:not(:popover-open)")) continue;
-    if (!previews.has(id)) previews.set(id, backgroundImage(id, "users", theme === "light"));
-    $("span", button).style.backgroundImage = previews.get(id) || "none";
+    $("span", button).style.backgroundImage = imageFor(id);
   }
 }
 
 /** @returns {void} */
 export function applyBackground() {
   if (!state.session) return;
-  const light = document.documentElement.dataset.theme === "light";
-  $(".content-scroll").style.backgroundImage = backgroundImage(selected, state.page, light);
-  updateChoices();
+  $(".content-scroll").style.backgroundImage = imageFor(selected);
+  updateBackgroundChoices();
 }
 
 $("#menu-background").innerHTML = backgroundChoices();
 $("#account-menu").addEventListener("toggle", () => {
-  if ($("#account-menu").matches(":popover-open")) updateChoices();
+  if ($("#account-menu").matches(":popover-open")) updateBackgroundChoices();
 });

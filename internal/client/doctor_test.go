@@ -452,7 +452,7 @@ func TestDoctorHintsFollowRoleScopedHelp(t *testing.T) {
 		if !runs[role] && !strings.Contains(joined, "check the Control service on that machine") {
 			t.Errorf("%s lacks the offline service hint:\n%s", role, joined)
 		}
-		if manages[role] && role != "superuser" && !strings.Contains(joined, "ask the gateway operator to publish") {
+		if manages[role] && role != "superuser" && !strings.Contains(joined, "ask the gateway admin to publish") {
 			t.Errorf("%s lacks the release publication hint:\n%s", role, joined)
 		}
 		switch role {

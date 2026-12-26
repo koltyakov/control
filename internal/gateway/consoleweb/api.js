@@ -104,7 +104,7 @@ import { state, changes } from "./state.js";
  * @property {boolean} enabled
  * @property {string} [pausedUntil]
  * @property {number} revision
- * @property {boolean} [globalEnabled] Operator minimum; unknown when an older gateway omits it.
+ * @property {boolean} [globalEnabled] Gateway minimum; unknown when an older gateway omits it.
  * @property {string} [globalPausedUntil]
  * @property {LockAllowance[]} allowances
  * @property {LockCredential[]} keys

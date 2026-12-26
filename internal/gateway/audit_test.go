@@ -90,7 +90,7 @@ func TestAuditLogAttributesScopesAndSurvivesRestart(t *testing.T) {
 	var unknown, bobCreated bool
 	for _, e := range all.Events {
 		unknown = unknown || (e.Action == "session.signin_failed" && e.Actor == "nobody" && e.UserID == legacyUser)
-		bobCreated = bobCreated || (e.Action == "account.create" && e.UserID == bobUser.ID && e.Fleet == "bob" && e.Actor == "@operator" && e.Via == "superuser key")
+		bobCreated = bobCreated || (e.Action == "account.create" && e.UserID == bobUser.ID && e.Fleet == "bob" && e.Actor == adminLogin && e.Via == "superuser key")
 	}
 	if !unknown || !bobCreated {
 		t.Fatal("operator history incomplete", all.Events)
@@ -251,7 +251,7 @@ func TestClearAuditLeavesARecordInEachFleet(t *testing.T) {
 	}
 	fleets := map[string]bool{}
 	for _, e := range readAudit(t, operator, "").Events {
-		if e.Action != "audit.clear" || e.Actor != "@operator" || fleets[e.UserID] {
+		if e.Action != "audit.clear" || e.Actor != adminLogin || fleets[e.UserID] {
 			t.Fatalf("unexpected event after operator clear: %+v", e)
 		}
 		fleets[e.UserID] = true

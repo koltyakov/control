@@ -115,7 +115,7 @@ Environment: CONTROL_GATEWAY, CONTROL_SUPERUSER_KEY
 
 const fleetUsage = `
 Your fleet:
-  console password [USER] [--password-stdin] Account key required; operators may select a user
+  console password [USER] [--password-stdin] Account key required; the superuser key may select a user
   machines add [NAME|auto] --platform macos|windows|linux  Create install command; default uses target hostname
     --service user|system|hybrid         Choose User, System, or paired contexts
     --extend-system NAME_OR_ID           Keep an installed Linux or macOS System worker and add a named Hybrid User

@@ -259,7 +259,7 @@ func recordBackup(ctx context.Context, db *sql.DB, info BackupInfo) error {
 	if sudo := os.Getenv("SUDO_USER"); sudo != "" && sudo != account {
 		account += " via sudo from " + sudo
 	}
-	e := AuditEvent{At: info.CreatedAt, UserID: legacyUser, Actor: "@operator", Via: "local backup", Action: backupAuditAction,
+	e := AuditEvent{At: info.CreatedAt, UserID: legacyUser, Actor: storedAdminLogin, Via: "local backup", Action: backupAuditAction,
 		Target: "gateway database", TargetID: info.SHA256,
 		Detail: clip(fmt.Sprintf("schema %d, %d bytes, host account %s", info.SchemaVersion, info.Bytes, account), 256)}
 	_, err := db.ExecContext(ctx, `INSERT INTO audit_events(user_id,action,data) VALUES(?,?,?)`, e.UserID, e.Action, model.JSON(e))

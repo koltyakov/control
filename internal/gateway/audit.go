@@ -23,7 +23,7 @@ type AuditEvent struct {
 	UserID string    `json:"userId"`
 	// Fleet is the account name for UserID, resolved when events are listed.
 	Fleet string `json:"fleet,omitempty"`
-	// Actor is a browser login, an account name for its key, or "@operator".
+	// Actor is a browser login, an account name for its key, or the stored admin login.
 	Actor    string `json:"actor"`
 	Via      string `json:"via"`
 	KeyID    string `json:"keyId,omitempty"`
@@ -128,7 +128,7 @@ func (g *Gateway) auditEventLocked(r *http.Request, fleet, action, target, targe
 	e.KeyID = p.KeyID
 	switch p.Role {
 	case "superuser":
-		e.Actor, e.Via = "@operator", "superuser key"
+		e.Actor, e.Via = storedAdminLogin, "superuser key"
 	case "user":
 		e.Actor, e.Via = g.users[p.UserID].Name, "account key"
 	default:
@@ -189,13 +189,24 @@ func (g *Gateway) listAudit(w http.ResponseWriter, r *http.Request) {
 		events = events[:limit]
 		next = events[limit-1].ID
 	}
-	if p.administers() {
-		g.mu.Lock()
-		for i := range events {
-			events[i].Fleet = g.users[events[i].UserID].Name
+	g.mu.Lock()
+	admin := g.adminLoginLocked()
+	for i := range events {
+		e := &events[i]
+		if e.Actor == storedAdminLogin {
+			e.Actor = admin
 		}
-		g.mu.Unlock()
+		if e.Target == storedAdminLogin {
+			e.Target = admin
+		}
+		if p.administers() {
+			e.Fleet = g.users[e.UserID].Name
+			if e.UserID == legacyUser {
+				e.Fleet = admin
+			}
+		}
 	}
+	g.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	_ = json.NewEncoder(w).Encode(map[string]any{"events": events, "next": next})

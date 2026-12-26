@@ -16,7 +16,7 @@ export async function loadLockView(session) {
   let global = null;
   let globalError = "";
   if (administers(session)) {
-    // The operator minimum is optional to this page; a failed read must not
+    // The gateway minimum is optional to this page; a failed read must not
     // hide the fleet's own enforcement state.
     try {
       global = await api("admin/vault");
@@ -140,23 +140,23 @@ export function renderLock(view) {
     effect = `Keys that can run work may start it on this fleet's workers, within each worker's allow rules.${fleet.allowances.length ? " Allowances apply only while locked." : ""}`;
   /** @type {string[]} */
   const notes = [];
-  if (fleetStatus.active && globalStatus.active) notes.push("Enforced by the operator minimum and this fleet's lock.");
+  if (fleetStatus.active && globalStatus.active) notes.push("Enforced by the gateway minimum and this fleet's lock.");
   else if (fleetStatus.active)
-    notes.push(`Enforced by this fleet's lock.${globalStatus.paused && global?.pausedUntil ? ` The operator minimum is ${pausedUntil(global.pausedUntil)}.` : ""}`);
+    notes.push(`Enforced by this fleet's lock.${globalStatus.paused && global?.pausedUntil ? ` The gateway minimum is ${pausedUntil(global.pausedUntil)}.` : ""}`);
   else if (globalStatus.active) {
     const own = fleetStatus.paused && fleet.pausedUntil ? pausedUntil(fleet.pausedUntil) : fleetStatus.known ? "off" : "";
-    notes.push(`Enforced by the operator minimum${operator ? "" : ", which only a gateway administrator can change"}.${own ? ` This fleet's own lock is ${own}.` : ""}`);
+    notes.push(`Enforced by the gateway minimum${operator ? "" : ", which only a gateway administrator can change"}.${own ? ` This fleet's own lock is ${own}.` : ""}`);
   } else {
     const resumes = [fleetStatus.paused && fleet.pausedUntil, globalStatus.paused && global?.pausedUntil]
       .filter((value) => typeof value === "string")
       .sort((a, b) => Date.parse(a) - Date.parse(b))[0];
-    const which = fleetStatus.paused && globalStatus.paused ? "Both locks are" : fleetStatus.paused ? "This fleet's lock is" : "The operator minimum is";
+    const which = fleetStatus.paused && globalStatus.paused ? "Both locks are" : fleetStatus.paused ? "This fleet's lock is" : "The gateway minimum is";
     if (resumes) notes.push(`${which} paused. Enforcement resumes automatically ${date(resumes)} (${timeLeft(resumes)}).`);
   }
   if (!fleetStatus.known) notes.push("The gateway did not report this fleet's lock.");
   if (view.globalError)
-    notes.push(`Operator settings could not be read: ${view.globalError.replace(/\.?$/, ".")}${globalStatus.known ? " Showing the operator minimum as reported for this fleet." : ""}`);
-  else if (!globalStatus.known) notes.push("The gateway did not report the operator minimum.");
+    notes.push(`Gateway lock settings could not be read: ${view.globalError.replace(/\.?$/, ".")}${globalStatus.known ? " Showing the gateway minimum as reported for this fleet." : ""}`);
+  else if (!globalStatus.known) notes.push("The gateway did not report the gateway minimum.");
   // Two switches get labelled rows; a single switch puts its actions beside
   // the status. Controls stay outside the live status region.
   const rows = operator && view.global;
@@ -167,7 +167,7 @@ export function renderLock(view) {
   const scopeRow = (scope, name, reach, status) =>
     `<li class="lock-scope" data-lock-scope="${scope}"><div class="lock-scope-name"><strong id="lock-scope-${scope}">${name}</strong><small class="muted">${reach}</small></div><div class="lock-scope-state">${toneBadge(status.label, status.tone)}${status.detail ? `<small class="muted">${esc(status.detail)}</small>` : ""}</div>${lockActions(scope, status)}</li>`;
   const switches = rows
-    ? `<ul class="lock-scopes" aria-label="Lock switches">${scopeRow("fleet", "This fleet", plural(fleet.machines.length, "worker"), fleetStatus)}${scopeRow("global", "Every fleet on this gateway", "Operator minimum, on top of each fleet's own lock", globalStatus)}</ul>`
+    ? `<ul class="lock-scopes" aria-label="Lock switches">${scopeRow("fleet", "This fleet", plural(fleet.machines.length, "worker"), fleetStatus)}${scopeRow("global", "Every fleet on this gateway", "Gateway minimum, on top of each fleet's own lock", globalStatus)}</ul>`
     : "";
   const allowanceRows = fleet.allowances.map((a) =>
     `<tr${allowanceExpired(a) ? ' class="expired"' : ""} data-allowance="${esc(a.id)}"><td>${allowanceCaller(a.keyId, fleet)}</td><td>${allowanceWorkers(a, fleet)}</td><td>${allowanceExpiry(a)}</td><td class="action-column"><button class="secondary compact" data-action="allowance-revoke" data-id="${esc(a.id)}">Revoke allowance</button></td></tr>`);
@@ -260,17 +260,17 @@ function changeLock(scope, mode) {
   if (!view) throw new Error("The access lock is still loading.");
   const operatorScope = scope === "global";
   if (operatorScope && (!view.global || !administers(state.session)))
-    throw new Error("Only a gateway administrator can change the operator minimum.");
+    throw new Error("Only a gateway administrator can change the gateway minimum.");
   const setting = operatorScope && view.global ? view.global : view.fleet,
     revision = setting.revision,
     path = operatorScope ? "admin/vault" : "fleet/vault",
-    subject = operatorScope ? "the operator minimum" : "this fleet's lock",
+    subject = operatorScope ? "the gateway minimum" : "this fleet's lock",
     other = operatorScope ? lockStatus(view.fleet) : lockStatus(globalSetting(view)),
     guard = mutationGuard();
   const otherNote = operatorScope
     ? "Fleets that enabled their own lock stay locked."
     : other.active
-      ? "The operator minimum is active and still locks this fleet."
+      ? "The gateway minimum is active and still locks this fleet."
       : "";
   const scopeText = operatorScope ? "every fleet on this gateway" : "this fleet's workers";
   /** @type {Record<typeof mode, [string, string, string]>} */
@@ -281,12 +281,12 @@ function changeLock(scope, mode) {
       "Lock now",
     ],
     pause: [
-      operatorScope ? "Pause the operator minimum" : "Pause this fleet's lock",
+      operatorScope ? "Pause the gateway minimum" : "Pause this fleet's lock",
       `Pausing lifts ${subject} until the selected time, then it is enforced again automatically. ${otherNote}`,
       "Pause lock",
     ],
     disable: [
-      operatorScope ? "Turn off the operator minimum?" : "Turn off this fleet's lock?",
+      operatorScope ? "Turn off the gateway minimum?" : "Turn off this fleet's lock?",
       `${subject[0].toUpperCase() + subject.slice(1)} stays off until someone turns it on again. ${otherNote}`,
       "Turn off lock",
     ],

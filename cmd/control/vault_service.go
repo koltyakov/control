@@ -184,7 +184,7 @@ func provisionVault(ctx context.Context, layout vaultstore.Layout, args []string
 		return err
 	}
 	if role == "superuser" || !client.ExecutionRole(role) {
-		return errors.New("provision Vault with a fleet account or orchestrator key, not an operator or worker key")
+		return errors.New("provision Vault with a fleet account or orchestrator key, not a superuser or worker key")
 	}
 	pass, err := readVaultSecret("New Vault approval passphrase: ")
 	if err != nil {

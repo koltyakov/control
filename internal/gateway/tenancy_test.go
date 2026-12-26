@@ -29,7 +29,7 @@ func createTestUser(t *testing.T, server *httptest.Server, name string) (User, t
 	return issued.User, testAdmin{URL: server.URL, Key: issued.Token}
 }
 
-// The operator fleet cannot be managed as an account, so an unused one is not
+// The superuser key's fleet cannot be managed as an account, so an unused one is not
 // listed. Its superuser key keeps working, and machines in it stay discoverable.
 func TestUnusedOperatorFleetIsNotListed(t *testing.T) {
 	g, s := installationFixture(t)
@@ -42,6 +42,9 @@ func TestUnusedOperatorFleetIsNotListed(t *testing.T) {
 		}
 		ids := ""
 		for _, u := range users {
+			if u.ID == legacyUser && u.Name != adminLogin {
+				t.Fatalf("superuser fleet shown as %q", u.Name)
+			}
 			ids += u.ID + " "
 		}
 		return ids
@@ -52,8 +55,58 @@ func TestUnusedOperatorFleetIsNotListed(t *testing.T) {
 	g.mu.Lock()
 	g.nodes["machine"] = model.Node{ID: "machine", UserID: legacyUser, Name: "old"}
 	g.mu.Unlock()
-	if got := list(); got != alice.ID+" "+legacyUser+" " {
+	if got := list(); got != legacyUser+" "+alice.ID+" " {
 		t.Fatalf("listed accounts with an operator machine %q", got)
+	}
+}
+
+// Databases, scripts and saved passwords from earlier gateways use @operator.
+func TestAdminLoginAcceptsItsEarlierName(t *testing.T) {
+	_, s := installationFixture(t)
+	super := testAdmin{URL: s.URL, Key: superKey}
+	var auth struct{ Username string }
+	if err := super.JSON(t.Context(), "GET", "/v1/auth", nil, &auth); err != nil || auth.Username != adminLogin {
+		t.Fatalf("superuser login %q: %v", auth.Username, err)
+	}
+	for _, name := range []string{adminLogin, storedAdminLogin} {
+		provisionBrowser(t, super, name)
+		for _, typed := range []string{adminLogin, storedAdminLogin} {
+			b := browserLogin(t, s.URL, typed, browserPassword)
+			if data, _ := b.request(t, "GET", "/console/api/session", nil, 200); !strings.Contains(string(data), `"username":"admin"`) {
+				t.Fatalf("session for %s: %s", typed, data)
+			}
+			data, _ := b.request(t, "GET", "/console/api/audit", nil, 200)
+			if !strings.Contains(string(data), `"fleet":"admin"`) || strings.Contains(string(data), storedAdminLogin) {
+				t.Fatalf("activity names: %s", data)
+			}
+		}
+	}
+}
+
+// An account called admin from before the name was reserved keeps it, so its
+// owner and the superuser login never swap sessions or passwords.
+func TestExistingAdminAccountKeepsItsName(t *testing.T) {
+	g, s := installationFixture(t)
+	super := testAdmin{URL: s.URL, Key: superKey}
+	if err := super.JSON(t.Context(), "POST", "/v1/admin/users", map[string]string{"name": "admin"}, nil); err == nil {
+		t.Fatal("created an account with the superuser login's name")
+	}
+	user, key := createTestUser(t, s, "renamed")
+	g.mu.Lock()
+	user.Name = "admin"
+	g.users[user.ID] = user
+	err := g.commit(change{users: []string{user.ID}})
+	g.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	provisionBrowser(t, key, "admin")
+	provisionBrowser(t, super, "@operator")
+	for typed, want := range map[string]string{"admin": `"role":"user"`, "@operator": `"role":"superuser"`} {
+		data, _ := browserLogin(t, s.URL, typed, browserPassword).request(t, "GET", "/console/api/session", nil, 200)
+		if !strings.Contains(string(data), want) || !strings.Contains(string(data), `"username":"`+typed+`"`) {
+			t.Fatalf("session for %s: %s", typed, data)
+		}
 	}
 }
 

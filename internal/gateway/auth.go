@@ -338,7 +338,9 @@ func (g *Gateway) authRoutes(mux *http.ServeMux) {
 		username := ""
 		switch p.Role {
 		case "superuser":
-			username = "@operator"
+			g.mu.Lock()
+			username = g.adminLoginLocked()
+			g.mu.Unlock()
 		case "user":
 			username = p.Username
 		}
@@ -508,5 +510,5 @@ func (g *Gateway) authRoutes(mux *http.ServeMux) {
 }
 
 func operatorAPIKey() APIKey {
-	return APIKey{ID: superuserKeyID, Name: "Gateway operator key", Role: roleSuperuser, UserID: legacyUser}
+	return APIKey{ID: superuserKeyID, Name: "Gateway admin key", Role: roleSuperuser, UserID: legacyUser}
 }

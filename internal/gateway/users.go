@@ -85,11 +85,15 @@ func (g *Gateway) userRoutes(mux *http.ServeMux) {
 		g.mu.Lock()
 		users := []User{}
 		for _, u := range g.users {
-			// The operator fleet's record anchors the superuser key and cannot be
+			// The superuser key's own fleet record anchors that key and cannot be
 			// managed as an account, so it is listed only while it has machines.
-			if u.ID != legacyUser || g.fleetHasMachinesLocked(u.ID) {
-				users = append(users, u)
+			if u.ID == legacyUser {
+				if !g.fleetHasMachinesLocked(u.ID) {
+					continue
+				}
+				u.Name = g.adminLoginLocked()
 			}
+			users = append(users, u)
 		}
 		g.mu.Unlock()
 		sort.Slice(users, func(i, j int) bool { return users[i].Name < users[j].Name })
@@ -112,7 +116,7 @@ func (g *Gateway) userRoutes(mux *http.ServeMux) {
 		}
 		if u.ID == legacyUser {
 			g.mu.Unlock()
-			http.Error(w, "the legacy operator fleet cannot be disabled", http.StatusConflict)
+			http.Error(w, "the superuser key's own fleet cannot be disabled", http.StatusConflict)
 			return
 		}
 		if u.ID == g.requestPrincipal(r).UserID {
@@ -165,6 +169,10 @@ func (g *Gateway) createUser(w http.ResponseWriter, r *http.Request) {
 	defer g.mu.Unlock()
 	if !g.administersLocked(r) {
 		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	if q.Name == adminLogin {
+		http.Error(w, "admin is the superuser key's login; choose another name", http.StatusConflict)
 		return
 	}
 	for _, existing := range g.users {
@@ -226,7 +234,7 @@ func (g *Gateway) setUserAdmin(w http.ResponseWriter, r *http.Request) {
 	_, browser := r.Context().Value(consoleContextKey{}).(consoleContext)
 	switch {
 	case u.ID == legacyUser:
-		http.Error(w, "the operator already administers the gateway", http.StatusConflict)
+		http.Error(w, "the superuser key already administers the gateway", http.StatusConflict)
 		return
 	case *q.Admin && u.Disabled:
 		http.Error(w, "this account is disabled", http.StatusConflict)

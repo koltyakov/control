@@ -86,7 +86,7 @@ func authorizeUpdateCLI(ctx context.Context, c client.Admin, args []string, allo
 		}
 	} else if allowPrompt && term.IsTerminal(int(os.Stdin.Fd())) {
 		prompt = func() (string, error) {
-			fmt.Fprintf(os.Stderr, "Gateway-wide updates need one-time operator authorization for %s. Your dashboard login will not change.\nGateway superuser key: ", c.URL)
+			fmt.Fprintf(os.Stderr, "Gateway-wide updates need one-time admin authorization for %s. Your dashboard login will not change.\nGateway superuser key: ", c.URL)
 			data, err := term.ReadPassword(int(os.Stdin.Fd()))
 			fmt.Fprintln(os.Stderr)
 			return string(data), err
