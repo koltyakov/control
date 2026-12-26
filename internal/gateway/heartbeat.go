@@ -19,6 +19,15 @@ const (
 	gatewayProbeTimeout = 3 * time.Second
 )
 
+var heartbeatEpoch = time.Now()
+
+// markReceived records a packet from the endpoint, other than a heartbeat echo.
+func (c *connection) markReceived() { c.received.Store(int64(time.Since(heartbeatEpoch))) }
+
+func (c *connection) sinceReceived() time.Duration {
+	return time.Since(heartbeatEpoch) - time.Duration(c.received.Load())
+}
+
 // WebSocket proxies can answer transport-level pings without reaching a node.
 // Application challenges must reach its packet reader. Waiting for their echo
 // must not pause relay traffic on this socket.
@@ -35,6 +44,7 @@ func (c *connection) writePackets(ctx context.Context) {
 	var deadline <-chan time.Time
 	var pending string
 	var timerDeadline time.Time
+	strict := false // Only the echo answers a check for a reconnecting identity.
 	priorityBurst := 0
 	var relayReady <-chan struct{}
 	if c.relay != nil {
@@ -58,15 +68,33 @@ func (c *connection) writePackets(ctx context.Context) {
 			}
 		}
 	}
+	arm := func(timeout time.Duration) {
+		timer.Reset(timeout)
+		timerDeadline = time.Now().Add(timeout)
+		deadline = timer.C
+	}
+	// The challenge waits behind data already on its way to a slow endpoint,
+	// and the echo behind data the endpoint sends. When a path slows sharply,
+	// that can outlast the timeout although packets still arrive, so an
+	// ordinary check fails only after the endpoint was silent for that long.
+	expired := func() bool {
+		if drainPongs(); pending == "" {
+			return false
+		}
+		left := gatewayHeartbeatTimeout - c.sinceReceived()
+		if strict || left <= 0 {
+			return true
+		}
+		arm(left)
+		return false
+	}
 	for {
 		if ctx.Err() != nil {
 			return
 		}
 		// Liveness must not starve behind a continuous signaling backlog.
-		if pending != "" && !timerDeadline.IsZero() && !time.Now().Before(timerDeadline) {
-			if drainPongs(); pending != "" {
-				return
-			}
+		if pending != "" && !timerDeadline.IsZero() && !time.Now().Before(timerDeadline) && expired() {
+			return
 		}
 		// Ready signaling always writes before further bulk relay data.
 		if priorityBurst < 8 {
@@ -85,7 +113,7 @@ func (c *connection) writePackets(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-deadline:
-			if drainPongs(); pending != "" {
+			if expired() {
 				return
 			}
 		case pong := <-c.pong:
@@ -113,12 +141,12 @@ func (c *connection) writePackets(ctx context.Context) {
 			if !c.checkLiveness(ctx, &pending, gatewayHeartbeatTimeout) {
 				return
 			}
+			strict = false
 			if pending != "" {
-				timer.Reset(gatewayHeartbeatTimeout)
-				timerDeadline = time.Now().Add(gatewayHeartbeatTimeout)
-				deadline = timer.C
+				arm(gatewayHeartbeatTimeout)
 			}
 		case <-c.probe:
+			strict = true
 			if pending == "" {
 				if !c.checkLiveness(ctx, &pending, gatewayProbeTimeout) {
 					return
@@ -128,9 +156,7 @@ func (c *connection) writePackets(ctx context.Context) {
 			}
 			// An outstanding challenge also proves liveness; only shorten its wait.
 			if pending != "" {
-				timer.Reset(gatewayProbeTimeout)
-				timerDeadline = time.Now().Add(gatewayProbeTimeout)
-				deadline = timer.C
+				arm(gatewayProbeTimeout)
 			}
 		}
 	}

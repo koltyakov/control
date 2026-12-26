@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -55,14 +56,21 @@ func (f *relayFleet) peer(name string, bitsPerSecond int, handler func(string, n
 // peerOver limits what the peer receives and sends, in bits per second.
 func (f *relayFleet) peerOver(name string, down, up int, handler func(string, net.Conn)) *Peer {
 	f.t.Helper()
+	address := f.server.Listener.Addr().String()
+	if down > 0 || up > 0 {
+		address = slowPath(f.t, address, down, up)
+	}
+	return f.peerAt(name, address, handler)
+}
+
+// peerAt connects to the gateway through the given address.
+func (f *relayFleet) peerAt(name, address string, handler func(string, net.Conn)) *Peer {
+	f.t.Helper()
 	id, err := identity.Generate()
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	url := f.server.URL
-	if down > 0 || up > 0 {
-		url = "http://" + slowPath(f.t, f.server.Listener.Addr().String(), down, up)
-	}
+	url := "http://" + address
 	p := New(Config{Gateway: url, Token: relayFleetToken, Identity: id, RelayOnly: true, Node: model.Node{ID: id.ID, Name: name, PublicKey: id.Public}}, handler)
 	p.networkSnapshot = func() (string, error) { return "unchanged", nil }
 	if err := p.Start(f.t.Context()); err != nil {
@@ -75,6 +83,13 @@ func (f *relayFleet) peerOver(name string, down, up int, handler func(string, ne
 // slowPath forwards TCP and limits what the connecting side receives and sends.
 // Zero does not limit.
 func slowPath(t *testing.T, target string, downRate, upRate int) string {
+	t.Helper()
+	return pathTo(t, target, func(to, from net.Conn) { copyAt(to, from, downRate) }, func(to, from net.Conn) { copyAt(to, from, upRate) })
+}
+
+// pathTo forwards TCP with a copy function for each direction, named from the
+// connecting side.
+func pathTo(t *testing.T, target string, copyDown, copyUp func(to, from net.Conn)) string {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -92,8 +107,8 @@ func slowPath(t *testing.T, target string, downRate, upRate int) string {
 				_ = down.Close()
 				continue
 			}
-			go copyAt(up, down, upRate)
-			go copyAt(down, up, downRate)
+			go copyUp(up, down)
+			go copyDown(down, up)
 		}
 	}()
 	return listener.Addr().String()
@@ -120,6 +135,35 @@ func copyAt(to, from net.Conn, bitsPerSecond int) {
 		if _, err := to.Write(b[:n]); err != nil {
 			return
 		}
+	}
+}
+
+// copyBuffered delivers at a rate that may change, but accepts data at once, as
+// the buffers of a slow path do. Whatever is in flight then waits in the path.
+func copyBuffered(to, from net.Conn, bitsPerSecond *atomic.Int64) {
+	path := make(chan []byte, 4096)
+	go func() {
+		defer func() { _ = to.Close() }()
+		next := time.Now()
+		for b := range path {
+			if now := time.Now(); next.Before(now) {
+				next = now
+			}
+			next = next.Add(time.Duration(len(b)) * 8 * time.Second / time.Duration(bitsPerSecond.Load()))
+			time.Sleep(time.Until(next))
+			if _, err := to.Write(b); err != nil {
+				_ = from.Close()
+			}
+		}
+	}()
+	defer close(path)
+	for {
+		b := make([]byte, 16<<10)
+		n, err := from.Read(b)
+		if err != nil {
+			return
+		}
+		path <- b[:n]
 	}
 }
 
@@ -221,6 +265,44 @@ func TestSlowRelayTransfersKeepTheHeartbeat(t *testing.T) {
 			}
 			// The first challenge is due after 5 seconds.
 			download(t, peers[0], test.targets, BulkLane, 18*time.Second)
+			for _, p := range peers {
+				if stats := p.Stats(); len(stats.SessionCloses) != 0 || stats.GatewayReconnects != 0 {
+					t.Errorf("%s lost its gateway or session: %+v", p.cfg.Node.Name, stats)
+				}
+			}
+		})
+	}
+}
+
+// When a path slows sharply, the heartbeat waits behind everything that was sent
+// at the old rate. The gateway must not take that for a dead connection.
+func TestRelayTransferSurvivesASuddenSlowdown(t *testing.T) {
+	t.Parallel()
+	const fast = 50_000_000
+	for _, test := range []struct {
+		slow   string
+		sender bool
+		rate   int64
+	}{
+		{"receiver", false, 2_000_000}, {"receiver", false, 1_000_000},
+		{"sender", true, 2_000_000}, {"sender", true, 1_000_000},
+	} {
+		t.Run(fmt.Sprintf("%s to %d Mbps", test.slow, test.rate/1_000_000), func(t *testing.T) {
+			t.Parallel()
+			fleet := newRelayFleet(t, nil)
+			var down, up atomic.Int64
+			down.Store(fast)
+			up.Store(fast)
+			direct := fleet.server.Listener.Addr().String()
+			changing := pathTo(t, direct, func(to, from net.Conn) { copyBuffered(to, from, &down) }, func(to, from net.Conn) { copyBuffered(to, from, &up) })
+			clientPath, workerPath, rate := changing, direct, &down
+			if test.sender {
+				clientPath, workerPath, rate = direct, changing, &up
+			}
+			peers := []*Peer{fleet.peerAt("client", clientPath, nil), fleet.peerAt("worker", workerPath, sendForever)}
+			time.AfterFunc(5*time.Second, func() { rate.Store(test.rate) })
+			// The next challenge is due within 5 seconds, and used to fail 10 later.
+			download(t, peers[0], []string{"worker"}, BulkLane, 28*time.Second)
 			for _, p := range peers {
 				if stats := p.Stats(); len(stats.SessionCloses) != 0 || stats.GatewayReconnects != 0 {
 					t.Errorf("%s lost its gateway or session: %+v", p.cfg.Node.Name, stats)

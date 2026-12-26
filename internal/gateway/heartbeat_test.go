@@ -5,10 +5,12 @@ import (
 	"context"
 	"crypto/ed25519"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/coder/websocket"
@@ -87,12 +89,13 @@ func TestApplicationHeartbeatRetiresEndpointDespiteWebSocketPongs(t *testing.T) 
 				read <- errors.New("unexpected heartbeat packet")
 				return
 			}
-			// A wrong application nonce must not refresh liveness.
+			// Wrong application nonces must not refresh liveness, however many arrive.
 			wrong, _ := proto.Marshal(&protocol.Packet{Kind: "gateway.pong", Session: strings.Repeat("0", 32)})
-			if err := ws.Write(ctx, websocket.MessageBinary, wrong); err != nil {
-				read <- err
-				return
-			}
+			go func() {
+				for ws.Write(ctx, websocket.MessageBinary, wrong) == nil {
+					time.Sleep(time.Second)
+				}
+			}()
 			challenged <- struct{}{}
 		}
 	}()
@@ -129,6 +132,108 @@ func TestApplicationHeartbeatRetiresEndpointDespiteWebSocketPongs(t *testing.T) 
 	if replacement := rawPeer(t, server.URL, admin.Key, "worker", user.ID, id); replacement == nil {
 		t.Fatal("stale identity blocked reconnection after heartbeat expiry")
 	}
+}
+
+// heartbeatWriter runs the gateway's writer for an endpoint that receives every
+// challenge and answers none. It must be called in a synctest bubble. ended
+// receives the time after which the writer gave the endpoint up.
+func heartbeatWriter(t *testing.T) (c *connection, ended <-chan time.Duration) {
+	t.Helper()
+	accepted := make(chan *websocket.Conn, 1)
+	dial := pipeServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if ws, err := websocket.Accept(w, r, nil); err == nil {
+			accepted <- ws
+		}
+	}))
+	transport := &http.Transport{DialContext: func(context.Context, string, string) (net.Conn, error) { return dial(), nil }}
+	endpoint, _, err := websocket.Dial(t.Context(), "ws://gateway", &websocket.DialOptions{HTTPClient: &http.Client{Transport: transport}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		for {
+			if _, _, err := endpoint.Read(context.Background()); err != nil {
+				return
+			}
+		}
+	}()
+	c = &connection{ws: <-accepted, heartbeat: true, pong: make(chan string, 1), probe: make(chan struct{}, 1), out: make(chan *protocol.Packet)}
+	c.markReceived() // The handshake.
+	ctx, cancel := context.WithCancel(context.Background())
+	result, started := make(chan time.Duration, 1), time.Now()
+	go func() { c.writePackets(ctx); result <- time.Since(started) }()
+	t.Cleanup(func() {
+		cancel()
+		_, _ = endpoint.CloseNow(), c.ws.CloseNow()
+		transport.CloseIdleConnections()
+	})
+	return c, result
+}
+
+// packetsUntil receives a packet from the endpoint every second until the given time.
+func packetsUntil(c *connection, end time.Duration) {
+	for range int(end / time.Second) {
+		time.Sleep(time.Second)
+		c.markReceived()
+	}
+}
+
+// Data on a path that slowed down can delay the echo for longer than the
+// timeout, but only while packets still arrive.
+func TestPacketsExtendAnOrdinaryHeartbeat(t *testing.T) {
+	for _, active := range []time.Duration{0, 2 * time.Second, 14 * time.Second, 2 * time.Minute} {
+		t.Run(active.String(), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c, ended := heartbeatWriter(t)
+				packetsUntil(c, active)
+				select {
+				case at := <-ended:
+					t.Fatalf("an active endpoint was dropped after %v", at)
+				default:
+				}
+				// The first challenge is due after 5 seconds.
+				want := max(gatewayHeartbeatInterval, active) + gatewayHeartbeatTimeout
+				if at := <-ended; at < want || at > want+100*time.Millisecond {
+					t.Fatalf("a silent endpoint was dropped after %v, want %v", at, want)
+				}
+			})
+		})
+	}
+}
+
+// A reconnecting identity waits for the old connection to clear. Packets that
+// were still on their way from it must not delay that.
+func TestPacketsDoNotExtendAReconnectCheck(t *testing.T) {
+	for name, test := range map[string]struct{ probe, want time.Duration }{
+		"no challenge outstanding":       {2 * time.Second, 5 * time.Second},
+		"shortens an ordinary challenge": {7 * time.Second, 10 * time.Second},
+		"ordinary challenge almost due":  {13500 * time.Millisecond, 15 * time.Second},
+		"extended ordinary challenge":    {26500 * time.Millisecond, 29500 * time.Millisecond},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c, ended := heartbeatWriter(t)
+				time.AfterFunc(test.probe, c.requestProbe)
+				go packetsUntil(c, time.Minute)
+				if at := <-ended; at < test.want || at > test.want+100*time.Millisecond {
+					t.Fatalf("the old connection was dropped after %v, want %v", at, test.want)
+				}
+				time.Sleep(time.Minute) // Lets packetsUntil finish.
+			})
+		})
+	}
+	// A connection that answers keeps its registration, and later checks are ordinary.
+	synctest.Test(t, func(t *testing.T) {
+		c, ended := heartbeatWriter(t)
+		time.AfterFunc(2*time.Second, c.requestProbe)
+		time.AfterFunc(3*time.Second, func() { c.pong <- *c.challenge.Load() })
+		packetsUntil(c, time.Minute)
+		select {
+		case at := <-ended:
+			t.Fatalf("an answering connection was dropped after %v", at)
+		default:
+		}
+	})
 }
 
 func TestWriterReleasesOversizedMarshalStorageAfterWrite(t *testing.T) {

@@ -2039,3 +2039,13 @@ A longer heartbeat timeout was rejected because it delays the detection of every
 [D227](#d227-start-the-relay-early-on-first-contact) sped up single requests, but waiting for a command's result uses the interactive lane, which still waited for the direct attempt. The first `control exec` therefore took as long as before. Blocking task reads and followed logs now use the control lane while that attempt runs. At most 32 streams may be open on the lane when one is added, so that requests keep most of its capacity. Tunnels, shells and transfers still wait, because they stay on the path they start with.
 
 `control task wait` first sends a read that returns at once. The worker's answer proves the task exists, so the reconnection of [D229](#d229-reconnect-task-observers-never-submissions) covers the whole wait and a wrong name still fails immediately.
+
+## D236: Packets extend an ordinary heartbeat
+
+[D234](#d234-limit-relay-data-in-flight-by-what-arrived-recently) left one case open. When a path suddenly slows, up to 4.5 MiB sent at the old speed is still in flight, and the challenge or its echo waits behind it. Transfers were lost 12 to 13 seconds after a drop from 50 to 2 Mbps, although data was arriving all the time.
+
+Any packet from an endpoint other than an echo now moves the deadline of an outstanding challenge to ten seconds after that packet. An endpoint that falls silent is dropped as before, at most ten seconds after its last packet. This needs no change in nodes: a slow sender's data keeps arriving, and a slow receiver keeps announcing its windows. Echoes with a wrong nonce do not count.
+
+The three-second check for a reconnecting identity does not move. Its purpose is to clear a connection on an abandoned path, and packets that were already on their way from there would delay the new one. A connection that can send but no longer receives is closed by its endpoint after 30 seconds without a gateway packet ([D067](#d067-network-switch-recovery-and-end-to-end-gateway-liveness)).
+
+The ten-second limit for one write to a socket is unchanged. It can still end a connection when several senders fill the socket of a receiver that slowed to less than about 1.5 Mbps.

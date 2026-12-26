@@ -119,6 +119,7 @@ type connection struct {
 	healthReceived    time.Time // Last health report on this connection.
 	statusAt          time.Time // Last update status on this connection; protected by mu.
 	challenge         atomic.Pointer[string]
+	received          atomic.Int64 // Last packet other than an echo, since heartbeatEpoch.
 	lifecycleAt       time.Time
 	lifecycleRevision uint64
 	machineStatePush  bool
@@ -938,6 +939,7 @@ func (g *Gateway) servePackets(ctx context.Context, ws *websocket.Conn, c *conne
 			}
 			continue
 		}
+		c.markReceived()
 		if p.Kind == "node.health" && p.To == "" {
 			if client || !g.receiveHealth(n, c, p.Data) {
 				return
