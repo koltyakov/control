@@ -326,7 +326,7 @@ func TestArtifactBudgetPinsAndStagingCleanup(t *testing.T) {
 	if err = os.WriteFile(orphan, []byte("stale"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	n.artifactUsed += 5
+	n.chargeArtifact(orphan, 5)
 	old := time.Now().Add(-2 * time.Hour)
 	if err = os.Chtimes(orphan, old, old); err != nil {
 		t.Fatal(err)
@@ -349,31 +349,70 @@ func TestArtifactBudgetPinsAndStagingCleanup(t *testing.T) {
 	}
 }
 
+// Something removes a staged file while it is written, another transfer releases
+// its charge, and then the write fails. That must not add to the budget.
+func TestArtifactWriteFailsAfterItsChargeWasReleased(t *testing.T) {
+	n := localNode(t, func(c *Config) { c.MaxArtifactBytes = 1024 })
+	name := strings.Repeat("a", 64) + ".partial"
+	w := &artifactBudgetWriter{node: n, name: name, writer: writerFunc(func([]byte) (int, error) {
+		n.artifactBudgetMu.Lock()
+		defer n.artifactBudgetMu.Unlock()
+		n.artifactBudgetLocked(1024)
+		return 0, errors.New("quota exceeded")
+	})}
+	if _, err := w.Write(make([]byte, 512)); err == nil || n.artifactUsed != 0 || len(n.artifactCharged) != 0 {
+		t.Fatal(err, n.artifactUsed, n.artifactCharged)
+	}
+}
+
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(b []byte) (int, error) { return f(b) }
+
 func TestArtifactCleanupReclaimsRedundantPartialOnly(t *testing.T) {
-	n := localNode(t, func(c *Config) { c.PartialRetentionHours = 1 })
-	a, err := n.importArtifact(t.Context(), strings.NewReader("retained"), "output")
-	if err != nil {
-		t.Fatal(err)
-	}
-	task := recentTask("retained-task", time.Now())
-	task.Artifacts = []model.Artifact{a}
-	n.tasks[task.ID] = task
-	path := n.artifactPath(a.ID) + ".partial"
-	if err = os.WriteFile(path, []byte("partial"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	n.artifactUsed += 7
-	old := time.Now().Add(-2 * time.Hour)
-	if err = os.Chtimes(path, old, old); err != nil {
-		t.Fatal(err)
-	}
-	if err = n.pruneArtifacts(t.Context(), time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = os.Stat(path); !os.IsNotExist(err) {
-		t.Fatal("redundant staging retained", err)
-	}
-	if _, err = os.Stat(n.artifactPath(a.ID)); err != nil || n.artifactUsed != a.Size {
-		t.Fatal("published blob lost", err, n.artifactUsed)
+	// Without its content, a recorded artifact has the partial from a repair.
+	for _, lost := range []bool{false, true} {
+		n := localNode(t, func(c *Config) { c.PartialRetentionHours = 1 })
+		a, err := n.importArtifact(t.Context(), strings.NewReader("retained"), "output")
+		if err != nil {
+			t.Fatal(err)
+		}
+		task := recentTask("retained-task", time.Now())
+		task.Artifacts = []model.Artifact{a}
+		n.tasks[task.ID] = task
+		want := a.Size
+		if lost {
+			if err = n.removeArtifactData(n.artifactPath(a.ID)); err != nil {
+				t.Fatal(err)
+			}
+			want = 0
+		}
+		path := n.artifactPath(a.ID) + ".partial"
+		if err = os.WriteFile(path, []byte("partial"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		n.chargeArtifact(path, 7)
+		if err = n.pruneArtifacts(t.Context(), time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = os.Stat(path); err != nil {
+			t.Fatal("a recent partial was removed", err)
+		}
+		old := time.Now().Add(-2 * time.Hour)
+		if err = os.Chtimes(path, old, old); err != nil {
+			t.Fatal(err)
+		}
+		if err = n.pruneArtifacts(t.Context(), time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = os.Stat(path); !os.IsNotExist(err) {
+			t.Fatal("redundant staging retained", err)
+		}
+		if _, err = os.Stat(n.artifactPath(a.ID)); os.IsNotExist(err) != lost || n.artifactUsed != want {
+			t.Fatal("published blob lost", err, n.artifactUsed)
+		}
+		if _, err = n.storedArtifact(a.ID); err != nil {
+			t.Fatal("record lost", err)
+		}
 	}
 }

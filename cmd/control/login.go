@@ -30,7 +30,8 @@ func loginCLI(ctx context.Context, args []string, config string) error {
 	}
 	f := flag.NewFlagSet("login", flag.ContinueOnError)
 	base := f.String("gateway", env("CONTROL_GATEWAY", defaultGateway), "gateway URL")
-	key := f.String("api-key", env("CONTROL_USER_KEY", env("CONTROL_SUPERUSER_KEY", os.Getenv("CONTROL_TOKEN"))), "gateway API key; omit to prompt securely")
+	// Usage text prints flag defaults, so a credential must never be one.
+	key := f.String("api-key", "", "gateway API key; default: CONTROL_USER_KEY, CONTROL_SUPERUSER_KEY or CONTROL_TOKEN, then a secure prompt")
 	stdin := f.Bool("key-stdin", false, "read the API key from standard input")
 	if err := f.Parse(args); err != nil {
 		return err
@@ -56,6 +57,9 @@ func loginCLI(ctx context.Context, args []string, config string) error {
 			explicitKey = true
 		}
 	})
+	if !explicitKey {
+		*key = env("CONTROL_USER_KEY", env("CONTROL_SUPERUSER_KEY", os.Getenv("CONTROL_TOKEN")))
+	}
 	if !*stdin && !explicitKey && *key == "" && gatewayURL == strings.TrimRight(saved.Gateway, "/") {
 		*key = saved.Key
 	}
@@ -73,7 +77,7 @@ func loginCLI(ctx context.Context, args []string, config string) error {
 		*key = string(data)
 	} else if *key == "" && term.IsTerminal(int(os.Stdin.Fd())) {
 		fmt.Fprint(os.Stderr, "Gateway API key: ")
-		data, err := term.ReadPassword(int(os.Stdin.Fd()))
+		data, err := readHidden(ctx, os.Stdin)
 		fmt.Fprintln(os.Stderr)
 		if err != nil {
 			return err

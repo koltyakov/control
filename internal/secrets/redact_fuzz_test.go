@@ -4,28 +4,57 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/url"
 	"strings"
 	"testing"
+	"unicode/utf16"
 	"unicode/utf8"
 )
 
 const redactionMarker = "[REDACTED]"
 
 // claimedEncodings lists, independently of the redactor, the forms its
-// documentation promises to mask: exact text, JSON string escaping, URL query
-// and path escaping, and padded/unpadded standard and URL-safe base64.
+// documentation promises to mask: exact text, JSON string escaping, URL
+// escaping, and padded/unpadded standard and URL-safe base64. Encoders differ
+// in what they escape, so several styles of JSON and URL escaping are listed.
 func claimedEncodings(value string) []string {
 	if value == "" {
 		return nil
 	}
 	quoted, _ := json.Marshal(value)
 	raw := []byte(value)
-	return []string{
-		value, string(quoted[1 : len(quoted)-1]), url.QueryEscape(value), url.PathEscape(value),
+	var literal bytes.Buffer
+	encoder := json.NewEncoder(&literal)
+	encoder.SetEscapeHTML(false)
+	_ = encoder.Encode(value)
+	plain := strings.TrimSuffix(literal.String(), "\n")
+	plain = plain[1 : len(plain)-1]
+	var ascii strings.Builder
+	for _, r := range plain {
+		if r < utf8.RuneSelf {
+			_, _ = ascii.WriteRune(r)
+			continue
+		}
+		for _, unit := range utf16.Encode([]rune{r}) {
+			_, _ = fmt.Fprintf(&ascii, "\\u%04x", unit)
+		}
+	}
+	// JavaScript's encodeURIComponent leaves these characters alone.
+	component := strings.NewReplacer("+", "%20", "%21", "!", "%27", "'", "%28", "(", "%29", ")", "%2A", "*").Replace(url.QueryEscape(value))
+	var everything strings.Builder
+	for _, b := range raw {
+		_, _ = fmt.Fprintf(&everything, "%%%02x", b)
+	}
+	encodings := []string{
+		value, url.QueryEscape(value), url.PathEscape(value), component, everything.String(),
 		base64.StdEncoding.EncodeToString(raw), base64.RawStdEncoding.EncodeToString(raw),
 		base64.URLEncoding.EncodeToString(raw), base64.RawURLEncoding.EncodeToString(raw),
 	}
+	if utf8.ValidString(value) { // JSON cannot represent others, and none are stored.
+		encodings = append(encodings, string(quoted[1:len(quoted)-1]), plain, strings.ReplaceAll(plain, "/", `\/`), ascii.String())
+	}
+	return encodings
 }
 
 // checkMasked requires that no claimed encoding of any secret remains in text
@@ -55,9 +84,12 @@ func redactionSeeds(f *testing.F) {
 		{"\xff\xfe", "é", "invalid:", "", "��"},
 		{"]x[", "D]", "[REDACTED]", "[REDACTED]x[", ""},
 		{"\x00", "\t", "nul", "tab\tline", ""},
+		{"P@ss!w/rd", "p\u00e4ss\U0001f511", "a=", "&b=", ""},
+		{"%25", "\\u0041", "%2525", "A", "%25"},
 	} {
 		f.Add(seed[0], seed[1], seed[2], seed[3], seed[4], uint8(0))
 		f.Add(seed[0], seed[1], seed[2], seed[3], seed[4], uint8(5))
+		f.Add(seed[0], seed[1], seed[2], seed[3], seed[4], uint8(6))
 	}
 }
 
@@ -71,7 +103,7 @@ func buildText(first, second, prefix, middle, suffix string, form uint8) string 
 		}
 		return encodings[int(n)%len(encodings)]
 	}
-	return prefix + pick(first, form) + middle + pick(second, form/8) + suffix
+	return prefix + pick(first, form) + middle + pick(second, form/16) + suffix
 }
 
 // FuzzRedactorText checks redaction completeness for arbitrary secrets,
@@ -85,7 +117,7 @@ func FuzzRedactorText(f *testing.F) {
 		text := buildText(first, second, prefix, middle, suffix, form)
 		got := redactor.Text(text)
 		checkMasked(t, "text", got, first, second)
-		if (first == "" && second == "") != (redactor.replacer == nil) {
+		if (first == "" && second == "") != (redactor.starts == nil) {
 			t.Fatal("empty secrets must disable redaction, others must enable it")
 		}
 		if first == "" && second == "" && got != text {
@@ -110,6 +142,7 @@ func FuzzRedactorJSON(f *testing.F) {
 		{`{"a":"<script>"}`, "<script>", ""},
 		{`{"k":"aGVsbG8="}`, "hello", ""},
 		{`["\ud800", "�"]`, "\xff", ""},
+		{"\"\xf8\"", "\xef", "0"},
 		{`[[[[[[[[[["deep"]]]]]]]]]]`, "deep", "ee"},
 		{`{"a":1} trailing`, "a", ""},
 		{`{"k":"\u0068unter2","k":"x"}`, "hunter2", ""},

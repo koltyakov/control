@@ -397,6 +397,65 @@ func TestConsoleLoginLimitsCountFailuresAndProtectCleanUsers(t *testing.T) {
 	}
 }
 
+// Invented usernames can fill the failure table and spend the shared budgets.
+// An account without failures still signs in, without extra password work for
+// invented names and without showing which names are accounts.
+func TestConsoleLoginWithFullFailureTable(t *testing.T) {
+	g, s := installationFixture(t)
+	for _, name := range []string{"alice", "bob"} {
+		_, a := createTestUser(t, s, name)
+		provisionBrowser(t, a, "")
+	}
+	until := time.Now().Add(time.Minute)
+	g.console.mu.Lock()
+	g.console.attempts["global"] = consoleAttempt{Count: consoleGlobalFailures, Until: until}
+	for i := 0; len(g.console.attempts) < consoleAttemptEntries; i++ {
+		g.console.attempts[fmt.Sprintf("user:invented-%d", i)] = consoleAttempt{Count: 1, Until: until}
+	}
+	g.console.mu.Unlock()
+	browserLogin(t, s.URL, "bob", browserPassword)
+	entries := func() int {
+		g.console.mu.Lock()
+		defer g.console.mu.Unlock()
+		return len(g.console.attempts)
+	}
+	b := testBrowser{URL: s.URL}
+	refused := func(username, password string) string {
+		t.Helper()
+		start := time.Now()
+		body, headers := b.request(t, "POST", "/console/api/login", map[string]string{"username": username, "password": password}, 429)
+		if took := time.Since(start); took < consoleRefusalTime {
+			t.Fatalf("refusal of %s took only %s", username, took)
+		}
+		return headers.Get("Retry-After") + " " + string(body)
+	}
+	failures := g.counters.authFailures.Load()
+	unknown := refused("carol", "wrong")
+	if g.counters.authFailures.Load() != failures || entries() != consoleAttemptEntries {
+		t.Fatal("invented username had its password verified or recorded")
+	}
+	// Someone else's verifications must not make an account's answer differ.
+	for range cap(g.console.verify) {
+		g.console.verify <- struct{}{}
+	}
+	if busy := refused("alice", "wrong"); busy != unknown || entries() != consoleAttemptEntries {
+		t.Fatalf("busy verifier reveals an account: %q, want %q", busy, unknown)
+	}
+	for range cap(g.console.verify) {
+		<-g.console.verify
+	}
+	if wrong := refused("alice", "wrong"); wrong != unknown {
+		t.Fatalf("wrong password reveals an account: %q, want %q", wrong, unknown)
+	}
+	if g.counters.authFailures.Load() != failures+1 || entries() != consoleAttemptEntries+1 {
+		t.Fatal("failure of an existing account was not recorded")
+	}
+	// After its own failure, alice shares the exhausted budgets.
+	if again := refused("alice", browserPassword); again != unknown || g.counters.authFailures.Load() != failures+1 {
+		t.Fatal("recorded account still had its password verified")
+	}
+}
+
 func TestConsoleSessionsPerUserEvictOldest(t *testing.T) {
 	g, s := installationFixture(t)
 	_, a := createTestUser(t, s, "alice")

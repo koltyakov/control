@@ -351,6 +351,122 @@ func TestRepeatedFailuresCloseConnectionAndRateLimit(t *testing.T) {
 	}
 }
 
+// exhaustFailures spends the broker's shared failure budget, as any process on
+// this computer can.
+func exhaustFailures(t *testing.T, b *testBroker, lim limits) {
+	t.Helper()
+	ctx := testCtx(t)
+	for range lim.maxFailures {
+		if _, err := b.dial(t, "guesser").List(ctx, otherKey(t)); errCode(err) != CodeApprovalFailed {
+			t.Fatalf("failed proof = %v", err)
+		}
+	}
+	if _, err := b.dial(t, "operator").List(ctx, testApprovalKey(t)); errCode(err) != CodeRateLimited {
+		t.Fatalf("list at the failure limit = %v", err)
+	}
+}
+
+func TestRevokeActiveGrantDespiteSharedLimits(t *testing.T) {
+	for name, exhaust := range map[string]func(*testing.T, *testBroker, limits){
+		"failed approvals": exhaustFailures,
+		"outstanding challenges": func(t *testing.T, b *testBroker, lim limits) {
+			ctx := testCtx(t)
+			for range lim.maxChallenges {
+				if _, err := b.dial(t, "hoarder").call(ctx, clientFrame{Type: frameChallenge, Action: actionList}, false); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := b.dial(t, "operator").List(ctx, testApprovalKey(t)); errCode(err) != CodeLimitExceeded {
+				t.Fatalf("list at the challenge limit = %v", err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			lim := defaultLimits()
+			b := startBroker(t, lim, nil)
+			ctx := testCtx(t)
+			agent, waiting := b.dial(t, "agent"), b.dial(t, "waiting")
+			grantSession(t, b, agent, 0)
+			pending, err := waiting.Request(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			exhaust(t, b, lim)
+			operator := b.dial(t, "operator")
+			// Nothing else gains from the exception, including a request
+			// that has no authority to end.
+			if _, err := operator.Grant(ctx, testApprovalKey(t), pending.Code, 0); err == nil {
+				t.Fatal("grant passed the shared limit")
+			}
+			if err := operator.Revoke(ctx, testApprovalKey(t), waiting.ID()); err == nil {
+				t.Fatal("denial of a pending request passed the shared limit")
+			}
+			if err := operator.Revoke(ctx, testApprovalKey(t), agent.ID()); err != nil {
+				t.Fatalf("revoke = %v", err)
+			}
+			if st, err := agent.Status(ctx); err != nil || st.State != StateRevoked {
+				t.Fatalf("status after revoke = %+v, %v", st, err)
+			}
+		})
+	}
+}
+
+// Each failed proof is a guess at the approval passphrase, so revocation must
+// not become a way around the limit. A grant allows a few and then ends.
+func TestFailedRevocationsPastLimitEndGrant(t *testing.T) {
+	lim := defaultLimits()
+	b := startBroker(t, lim, nil)
+	ctx := testCtx(t)
+	agent, other, leaving := b.dial(t, "agent"), b.dial(t, "other agent"), b.dial(t, "leaving agent")
+	for _, s := range []*Session{agent, other, leaving} {
+		grantSession(t, b, s, 0)
+	}
+	if _, err := leaving.Do(ctx, "echo", nil); err != nil {
+		t.Fatal(err)
+	}
+	exhaustFailures(t, b, lim)
+	// These proofs are requested in time but only sent once the grant has ended.
+	revokeLater := func(target *Session) func() error {
+		t.Helper()
+		late := b.dial(t, "late guesser")
+		r, err := late.call(ctx, clientFrame{Type: frameChallenge, Action: actionRevoke, Params: model.JSON(revokeParams{ID: target.ID()})}, false)
+		if err != nil || r.Challenge == nil {
+			t.Fatalf("challenge = %+v, %v", r, err)
+		}
+		sig := ed25519.Sign(testApprovalKey(t), signedMessage(late.pin, late.binding, r.Challenge))
+		return func() error {
+			_, err := late.call(ctx, clientFrame{Type: frameAuthorize, Challenge: r.Challenge.ID, Signature: sig}, false)
+			return err
+		}
+	}
+	late, gone := revokeLater(agent), revokeLater(leaving)
+	for i := range lim.maxGrantFailures {
+		if st, err := agent.Status(ctx); err != nil || st.State != StateActive {
+			t.Fatalf("status after %d failures = %+v, %v", i, st, err)
+		}
+		if err := b.dial(t, "guesser").Revoke(ctx, otherKey(t), agent.ID()); errCode(err) != CodeApprovalFailed {
+			t.Fatalf("failed revoke = %v", err)
+		}
+	}
+	if st, err := agent.Status(ctx); err != nil || st.State != StateRevoked {
+		t.Fatalf("status after repeated failures = %+v, %v", st, err)
+	}
+	if err := b.dial(t, "guesser").Revoke(ctx, otherKey(t), agent.ID()); errCode(err) != CodeRateLimited {
+		t.Fatalf("revoke of an ended grant = %v", err)
+	}
+	if err := late(); errCode(err) != CodeApprovalFailed {
+		t.Fatalf("proof for a revoked grant was still checked: %v", err)
+	}
+	_ = leaving.Close()
+	waitClosed(t, b.handlerList()[0].closed, "leaving agent")
+	if err := gone(); errCode(err) != CodeApprovalFailed {
+		t.Fatalf("proof for a closed connection was still checked: %v", err)
+	}
+	if st, err := other.Status(ctx); err != nil || st.State != StateActive {
+		t.Fatalf("unrelated grant = %+v, %v", st, err)
+	}
+}
+
 func TestRevokeCancelsOperationsButKeepsConnectionContext(t *testing.T) {
 	started := make(chan struct{}, 1)
 	b := startBroker(t, defaultLimits(), func(ctx context.Context, op string, args json.RawMessage) (json.RawMessage, error) {

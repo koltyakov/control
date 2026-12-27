@@ -23,7 +23,11 @@ func (g *Gateway) reconcileCommits(d *update.Deployment, now time.Time) (*update
 	defer g.mu.Unlock()
 	changed := false
 	for id, recovery := range d.RecoveryPending {
-		if g.machineStates[id].Unregistered || recovered(d, recovery, g.snapshotRolloutPeer(id, now)) {
+		peer := g.snapshotRolloutPeer(id, now)
+		if recovery.DeploymentID == d.ID && wentBack(d, peer) && !g.machineStates[id].Unregistered {
+			continue // advanceNodes also has to keep that this happened.
+		}
+		if g.machineStates[id].Unregistered || recovered(d, recovery, peer) {
 			delete(d.RecoveryPending, id)
 			changed = true
 		}
@@ -83,6 +87,24 @@ func (g *Gateway) reconcileCommits(d *update.Deployment, now time.Time) (*update
 		return nil, err
 	}
 	return g.updates.Current(), nil
+}
+
+// wentBack reports whether a node returned to its previous version after a
+// commit. A previous version that does not know this cannot report it, but only
+// Windows has a helper that starts it again. There it went back if another
+// process of it accepts work since the commit, still without the release.
+func wentBack(d *update.Deployment, peer rolloutPeer) bool {
+	s, id := peer.status, peer.node.ID
+	if !peer.fresh || s.Paused || s.State == "restarting" {
+		return false
+	}
+	if s.ID == d.ID && s.WentBack() {
+		return true
+	}
+	committed := slices.Contains(d.InFlight, id) || d.RecoveryPending[id].DeploymentID == d.ID
+	asset, ok := d.Manifest.Asset(peer.node.OS, peer.node.Software.Arch)
+	return peer.node.OS == "windows" && committed && d.Commits[id].Replaced(peer.instance, peer.connected) &&
+		ok && !update.IsSoftwareCurrent(s.Software, d.Manifest.Version, asset)
 }
 
 // A newly started updater may already have staged a newer selection before

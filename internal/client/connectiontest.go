@@ -17,20 +17,20 @@ type ConnectionTestSpec struct {
 func (c Client) TestConnection(ctx context.Context, spec ConnectionTestSpec) (model.ConnectionTestResult, error) {
 	var result model.ConnectionTestResult
 	if spec.Node == "" {
-		return result, errors.New("connection test requires a target machine")
+		return result, unsent(errors.New("connection test requires a target machine"))
 	}
 	options, err := spec.Normalize()
 	if err != nil {
-		return result, err
+		return result, unsent(err)
 	}
 	ctx, cancel := context.WithTimeout(ctx, model.ConnectionTestTimeout)
 	defer cancel()
 	peer, err := c.backend(ctx)
 	if err != nil {
-		return result, err
+		return result, unsent(err)
 	}
 	if peer == nil {
-		return result, errors.New("connection tests require account-client routing; omit --api and CONTROL_API")
+		return result, unsent(errors.New("connection tests require account-client routing; omit --api and CONTROL_API"))
 	}
 	if spec.From != "" {
 		err = c.Call(ctx, spec.From, model.ConnectionTestMethod, model.ConnectionTestRequest{Target: spec.Node, ConnectionTestOptions: options}, &result)

@@ -71,16 +71,19 @@ func (g *Gateway) receiveUpdateStatus(n model.Node, c *connection, data []byte) 
 	if updateAppliedAndResumed(d, status) {
 		latest.UpdateUntil = time.Time{}
 	}
-	if !latest.UpdateUntil.Equal(before.UpdateUntil) {
-		g.nodes[n.ID] = latest
-		if err := g.commit(change{nodes: []string{n.ID}}); err != nil {
-			g.nodes[n.ID] = before
-			return false
-		}
-	}
 	g.updateStatus[n.ID] = status
 	c.statusAt = status.SeenAt
-	g.publishTelemetry(n.ID)
+	if latest.UpdateUntil.Equal(before.UpdateUntil) {
+		g.publishTelemetry(n.ID)
+		return true
+	}
+	// A node chooses how often its reports alternate, so they must not each
+	// cost a synchronous commit under g.mu. The grace only affects display and
+	// takes effect here at once. Its batched write can lag by one flush
+	// interval, but a disconnect that extends it still commits immediately.
+	g.nodes[n.ID] = latest
+	g.markPresenceDirtyLocked(n.ID)
+	g.publishObservations(n.ID)
 	return true
 }
 
@@ -206,7 +209,7 @@ func (g *Gateway) updateRoutes(mux *http.ServeMux) {
 			http.Error(w, "invalid checksum or Content-Length", http.StatusBadRequest)
 			return
 		}
-		r.Body = http.MaxBytesReader(w, r.Body, update.MaxBinarySize)
+		r.Body = http.MaxBytesReader(w, &uploadBody{ReadCloser: r.Body, conn: http.NewResponseController(w)}, update.MaxBinarySize)
 		if err := g.updates.Upload(r.Body, asset); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
@@ -433,16 +436,25 @@ type rolloutPeer struct {
 	status        update.Status
 	fresh         bool
 	proxyWorkIdle bool
+	connected     time.Time // When its current connection began, or zero.
+	instance      string    // Of the process that connected, if it told.
 }
 
 // Caller holds mu. Both reports must belong to the same live connection.
 func (g *Gateway) snapshotRolloutPeer(id string, now time.Time) rolloutPeer {
 	c := g.peers[id]
 	status, ok := g.updateStatus[id]
+	var connected time.Time
+	var instance string
+	if c != nil {
+		connected, instance = c.since, c.instance
+	}
 	return rolloutPeer{
-		node:   g.nodes[id],
-		status: status,
-		fresh:  c != nil && ok && now.Sub(status.SeenAt) < updateStatusFreshness,
+		node:      g.nodes[id],
+		status:    status,
+		connected: connected,
+		instance:  instance,
+		fresh:     c != nil && ok && now.Sub(status.SeenAt) < updateStatusFreshness,
 		// ActiveCount includes application tunnels and tasks, but not the
 		// listener's CONNECT sockets that child parking is meant to drain.
 		proxyWorkIdle: c != nil && c.health != nil && now.Sub(c.healthAt) < model.NodeHealthTTL &&
@@ -583,6 +595,8 @@ func (g *Gateway) rolloutLoop(ctx context.Context) {
 	var stagedID, stagedPath string
 	var stagedInfo buildinfo.Info
 	var stagedAt, selectedAt time.Time
+	// A failed switch already drained relays; do not repeat that every second.
+	var nextSwitch time.Time
 	// gatewayBlocked records a selection whose gateway drain attempt timed
 	// out; its nodes stop waiting for the gateway to go first.
 	var gatewayBlocked string
@@ -625,6 +639,7 @@ func (g *Gateway) rolloutLoop(ctx context.Context) {
 				clear(lastSent)
 				sentDeployment = d.ID
 				selectedAt = time.Now()
+				nextSwitch = time.Time{}
 			}
 			if stagedID != d.ID {
 				if !time.Now().Before(nextAttempt) {
@@ -717,6 +732,9 @@ func (g *Gateway) rolloutLoop(ctx context.Context) {
 			if stagedID != d.ID {
 				return
 			}
+			if time.Now().Before(nextSwitch) {
+				return // The failure stays visible until the next attempt.
+			}
 			g.showInstalling(d)
 			if stagedPath == "" {
 				_ = g.updates.SetGatewayState(d.ID, "applied")
@@ -767,6 +785,7 @@ func (g *Gateway) rolloutLoop(ctx context.Context) {
 				g.releaseRestart()
 				_ = g.updates.SetGatewayState(d.ID, "error")
 				_ = g.updates.SetPhase(d.ID, "error", err)
+				nextSwitch = time.Now().Add(gatewaySwitchRetry)
 				return
 			}
 			requestedRestart = true
@@ -791,6 +810,8 @@ const (
 	// before they update independently. Staging, drain, and a restart normally
 	// take seconds. A timed-out drain attempt releases nodes sooner.
 	gatewayFirstWindow = 2 * time.Minute
+	// gatewaySwitchRetry spaces attempts after a restart that did not happen.
+	gatewaySwitchRetry = 5 * time.Minute
 	// gatewayDownloadHold bounds how long node downloads can postpone the
 	// gateway restart, so a stalled download cannot block it indefinitely.
 	gatewayDownloadHold = 5 * time.Minute
@@ -921,6 +942,15 @@ func (g *Gateway) nodeUpdateProgress(d *update.Deployment, s update.Status, now 
 // before replacement.
 func (g *Gateway) advanceNodes(d *update.Deployment, peers []rolloutPeer, gatewaySoftwareCurrent, holdNodes bool, send func(string, string, update.Command)) (bool, error) {
 	for _, peer := range peers {
+		if wentBack(d, peer) {
+			_, recorded := d.WentBack[peer.node.ID]
+			if !recorded || slices.Contains(d.InFlight, peer.node.ID) || d.RecoveryPending[peer.node.ID].DeploymentID == d.ID {
+				if err := g.updates.NodeWentBack(d.ID, peer.node.ID, time.Now()); err != nil {
+					return false, err
+				}
+			}
+			continue
+		}
 		if peer.fresh && peer.status.ID == d.ID && slices.Contains(d.InFlight, peer.node.ID) &&
 			(updateSoftwareSettled(d, peer.status) || peer.status.State == "error" && !peer.status.Paused) {
 			if err := g.updates.NodeInstall(d.ID, peer.node.ID, false); err != nil {
@@ -981,6 +1011,13 @@ func (g *Gateway) advanceNodes(d *update.Deployment, peers []rolloutPeer, gatewa
 		if holdNodes {
 			// The gateway switches first. Nodes receive offers from the new
 			// process; existing commits above still complete normally.
+			continue
+		}
+		if at, back := d.WentBack[peer.node.ID]; back && !applied && now.Sub(at) < update.RuntimeRetryDelay &&
+			(!peer.fresh || matching && s.WentBack()) {
+			// The node refuses the same build for as long. A previous version
+			// that does not know this would stop admitting work for each attempt.
+			// After a new connection its report comes first.
 			continue
 		}
 		if g.proxyBlocks[peer.node.ID] && !applied || s.ProxyFor != "" {
@@ -1045,7 +1082,7 @@ func (g *Gateway) advanceNodes(d *update.Deployment, peers []rolloutPeer, gatewa
 			send(peer.node.ID, "update.prepare", update.Command{ID: d.ID, LeaseUntil: now.Add(2 * time.Minute).UTC()})
 			continue
 		}
-		if err := g.updates.NodeInstall(d.ID, peer.node.ID, true); err != nil {
+		if err := g.updates.NodeCommit(d.ID, peer.node.ID, peer.instance); err != nil {
 			return false, err
 		}
 		send(peer.node.ID, "update.commit", update.Command{ID: d.ID})

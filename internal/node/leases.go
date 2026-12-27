@@ -18,6 +18,9 @@ import (
 
 const maxLeaseTTL = 24 * time.Hour
 
+// nodeLeased is the code for work refused because of a lease.
+const nodeLeased = "node_leased"
+
 func (n *Node) loadLease() error {
 	path := filepath.Join(n.Config.DataDir, "lease.json")
 	var lease *model.Lease
@@ -117,7 +120,7 @@ func (n *Node) reserveLeaseSensitiveStream(ctx context.Context) (func(), error) 
 	}
 	defer n.mu.Unlock()
 	if n.lease != nil && (time.Now().Before(n.lease.Expires) || n.leaseBusy()) {
-		return nil, &model.RPCError{Code: "node_leased", Outcome: "unknown", Message: "node is leased; this stream requires an unleased node"}
+		return nil, &model.RPCError{Code: nodeLeased, Outcome: model.OutcomeNotAccepted, Message: "node is leased; this stream requires an unleased node"}
 	}
 	// The check and reservation share n.mu with leases.acquire. Neither side
 	// can pass admission in the gap between the other's check and publication.
@@ -158,7 +161,14 @@ func (n *Node) leasedLocked() bool {
 
 var errGaveWay = errors.New("gave way to maintenance or a lease")
 
-func (n *Node) leaseMethod(owner, method string, args json.RawMessage) (any, error) {
+func (n *Node) leaseMethod(owner, method string, args json.RawMessage) (_ any, err error) {
+	// Until probes are stopped or the lease is written, an error changed nothing.
+	acting := false
+	defer func() {
+		if err != nil && !acting {
+			err = model.OperationError(err, model.OutcomeNotAccepted)
+		}
+	}()
 	var q struct {
 		ID         string `json:"id"`
 		TTLSeconds int    `json:"ttlSeconds"`
@@ -199,7 +209,7 @@ func (n *Node) leaseMethod(owner, method string, args json.RawMessage) (any, err
 			return nil, errors.New("node has active invocations")
 		}
 		if n.lease != nil && (time.Now().Before(n.lease.Expires) || n.leaseBusy()) {
-			return nil, errors.New("node is already leased")
+			return nil, &model.RPCError{Code: nodeLeased, Outcome: model.OutcomeNotAccepted, Message: "node is already leased"}
 		}
 		// Every non-terminal task has a cancel function; reservations are tasks
 		// whose acceptance is still being written.
@@ -223,7 +233,7 @@ func (n *Node) leaseMethod(owner, method string, args json.RawMessage) (any, err
 		}
 	}
 	settled := make(chan struct{})
-	n.leasePending, n.leaseSettled = true, settled
+	n.leasePending, n.leaseSettled, acting = true, settled, true
 	n.mu.Unlock()
 	muHeld = false
 	if method == "leases.acquire" {

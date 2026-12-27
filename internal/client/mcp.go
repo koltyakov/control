@@ -200,12 +200,12 @@ func (c Client) mcpServer(push *eventPush) *mcp.Server {
 		decoder := json.NewDecoder(bytes.NewReader(raw))
 		decoder.DisallowUnknownFields()
 		if err := decoder.Decode(&input); err != nil {
-			return nil, err
+			return nil, unsent(err)
 		}
 		q := MachineQuery{Compact: input.Compact}
 		if input.Node != nil {
 			if *input.Node == "" {
-				return nil, fmt.Errorf("node requires a nonempty machine name or stable ID")
+				return nil, unsent(errors.New("node requires a nonempty machine name or stable ID"))
 			}
 			q.Node = *input.Node
 		}
@@ -216,13 +216,13 @@ func (c Client) mcpServer(push *eventPush) *mcp.Server {
 		decoder := json.NewDecoder(bytes.NewReader(raw))
 		decoder.DisallowUnknownFields()
 		if err := decoder.Decode(&q); err != nil {
-			return nil, err
+			return nil, unsent(err)
 		}
 		return c.Artifacts(ctx, q)
 	})
 	local("control_browser_view", "Forward an already started agent-browser dashboard on the worker to a local loopback URL. This is interactive access to every session in that dashboard namespace, not read-only viewing. Does not start a browser/dashboard or verify readiness. The forward survives this tool call until control_forward_stop or MCP exit; stopping it does not close the worker browser/dashboard. The URL is on this MCP server host. Live frames and user input are not redacted or recorded by Control. Read https://github.com/koltyakov/control/blob/main/docs/browser.md#mcp-workflow before dashboard setup, human takeover or cleanup.", map[string]any{"node": text, "port": map[string]any{"type": "integer", "minimum": 1, "maximum": 65535}, "listen": text}, []string{"node"}, func(ctx context.Context, raw json.RawMessage) (any, error) {
 		var spec BrowserViewSpec
-		if err := json.Unmarshal(raw, &spec); err != nil {
+		if err := toolInput(raw, &spec); err != nil {
 			return nil, err
 		}
 		_, info, err := c.StartBrowserView(ctx, spec)
@@ -243,7 +243,7 @@ func (c Client) mcpServer(push *eventPush) *mcp.Server {
 		}
 		local(name, description, properties, required, func(ctx context.Context, args json.RawMessage) (any, error) {
 			var q UploadSpec
-			if err := json.Unmarshal(args, &q); err != nil {
+			if err := toolInput(args, &q); err != nil {
 				return nil, err
 			}
 			q.Resume = resume
@@ -268,7 +268,7 @@ func (c Client) mcpServer(push *eventPush) *mcp.Server {
 				Node string `json:"node"`
 				ID   string `json:"id"`
 			}
-			if err := json.Unmarshal(args, &q); err != nil {
+			if err := toolInput(args, &q); err != nil {
 				return nil, err
 			}
 			result, err := c.UploadState(ctx, q.Node, q.ID, abort)
@@ -280,7 +280,7 @@ func (c Client) mcpServer(push *eventPush) *mcp.Server {
 	}
 	local("control_runbooks", "Discover shared or machine-specific operational instructions. requires is agent-friendly guidance: plain text, a list, or optional structured details, preserved even when full content is omitted. Use the user's task and worker evidence to choose a suitable machine; do not invent fixed OS, GPU, or capability constraints. Optional node filters machine bindings and adds worker stores; local: true avoids worker contact. source and file read a complete exact-origin document, with node required for worker origins. Reports source errors and conflicts. Discovery does not execute instructions or retrieve secret values.", map[string]any{"node": text, "file": text, "source": text, "local": map[string]any{"type": "boolean"}}, nil, func(ctx context.Context, args json.RawMessage) (any, error) {
 		var q runbooks.Query
-		if err := json.Unmarshal(args, &q); err != nil {
+		if err := toolInput(args, &q); err != nil {
 			return nil, err
 		}
 		return c.Runbooks(ctx, q)
@@ -288,7 +288,7 @@ func (c Client) mcpServer(push *eventPush) *mcp.Server {
 	c.addDownloadTool(local, text)
 	local("control_wake", "Send Wake-on-LAN to an offline fleet machine using verified LAN evidence. Sends from this host if it qualifies, otherwise from an online worker; from chooses a worker or local. Success means packets sent, not awake. waitOnlineSeconds then waits for the machine and reports online and ready separately. Never retries or switches sender; another call sends packets again.", map[string]any{"node": text, "from": text, "waitOnlineSeconds": map[string]any{"type": "integer", "minimum": 1, "maximum": MaxWakeWaitSeconds}}, []string{"node"}, func(ctx context.Context, args json.RawMessage) (any, error) {
 		var spec WakeSpec
-		if err := json.Unmarshal(args, &spec); err != nil {
+		if err := toolInput(args, &spec); err != nil {
 			return nil, err
 		}
 		return c.Wake(ctx, spec)
@@ -298,7 +298,7 @@ func (c Client) mcpServer(push *eventPush) *mcp.Server {
 			Node string `json:"node"`
 			ID   string `json:"id"`
 		}
-		if err := json.Unmarshal(args, &q); err != nil {
+		if err := toolInput(args, &q); err != nil {
 			return nil, err
 		}
 		request, _ := ctx.Value(uploadProgressKey{}).(*mcp.CallToolRequest)
@@ -315,21 +315,21 @@ func (c Client) mcpServer(push *eventPush) *mcp.Server {
 	})
 	local("control_speedtest", "Run an on-demand Control connection test. Measures round-trip latency, jitter, throughput in both directions and the route. node is the destination; optional from selects a source worker instead of this orchestrator. Uses 16 MiB per direction and 10 samples by default, capped at 256 MiB, 100 samples, and two minutes. Never retries a failed test.", map[string]any{"node": text, "from": text, "bytes": map[string]any{"type": "integer", "minimum": 1, "maximum": 256 << 20}, "samples": map[string]any{"type": "integer", "minimum": 1, "maximum": 100}}, []string{"node"}, func(ctx context.Context, args json.RawMessage) (any, error) {
 		var spec ConnectionTestSpec
-		if err := json.Unmarshal(args, &spec); err != nil {
+		if err := toolInput(args, &spec); err != nil {
 			return nil, err
 		}
 		return c.TestConnection(ctx, spec)
 	})
 	local("control_clipboard_paste", "Paste this machine's clipboard onto a remote node. Text goes to its desktop clipboard; copied regular files stream into an existing dir relative to the worker's workDir, default '.'. Set reverse to paste the remote clipboard onto this machine, with dir then a local directory. Never overwrites files. The serving node must be unleased, including for the lease owner and reverse reads. Returns metadata only, never clipboard text. Do not read or transfer a user's clipboard without their request, and do not retry an uncertain paste.", map[string]any{"node": text, "dir": text, "reverse": map[string]any{"type": "boolean"}, "timeoutSeconds": map[string]any{"type": "integer", "minimum": 1, "maximum": 86400}}, []string{"node"}, func(ctx context.Context, args json.RawMessage) (any, error) {
 		var spec ClipboardSpec
-		if err := json.Unmarshal(args, &spec); err != nil {
+		if err := toolInput(args, &spec); err != nil {
 			return nil, err
 		}
 		return c.PasteClipboard(ctx, spec)
 	})
 	local("control_forward_start", "Start a process-owned forward. Default is loopback. reverse binds on node; socks or httpsProxy uses worker DNS and takes no address, reverse, or instruction-only target. httpsProxy returns proxyUrl and proxySpki for HTTP/2 CONNECT. allowNonLoopback exposes an open SOCKS proxy; set only on explicit request. Requires tcp.open or, for reverse, tcp.listen. No replay.", map[string]any{"node": text, "address": text, "listen": text, "reverse": map[string]any{"type": "boolean"}, "socks": map[string]any{"type": "boolean"}, "httpsProxy": map[string]any{"type": "boolean"}, "allowNonLoopback": map[string]any{"type": "boolean"}, "maxConnections": map[string]any{"type": "integer", "minimum": 0, "maximum": MaxProxyConnections}}, []string{"node"}, func(ctx context.Context, args json.RawMessage) (any, error) {
 		var spec ForwardSpec
-		if err := json.Unmarshal(args, &spec); err != nil {
+		if err := toolInput(args, &spec); err != nil {
 			return nil, err
 		}
 		f, err := c.StartForward(ctx, spec)
@@ -345,7 +345,7 @@ func (c Client) mcpServer(push *eventPush) *mcp.Server {
 		var q struct {
 			ID string `json:"id"`
 		}
-		if err := json.Unmarshal(args, &q); err != nil {
+		if err := toolInput(args, &q); err != nil {
 			return nil, err
 		}
 		if err := c.StopForward(q.ID); err != nil {
@@ -355,7 +355,7 @@ func (c Client) mcpServer(push *eventPush) *mcp.Server {
 	})
 	local("control_tunnel_start", "Retain a forward or reverse TCP tunnel in this host's user tunnel service. Returns after durable acceptance, initially starting. Survives CLI/MCP exits and restores listeners after disconnects or restarts; never replays interrupted sockets. Requires an account login, fixed listen HOST:PORT, and an explicit id for reconciliation. ttlSeconds is optional; omitted or zero keeps it until disposed. Run control_tunnel_list to check active/retrying state. Never expose a non-loopback listener without the user's request.", map[string]any{"id": text, "node": text, "address": text, "listen": text, "reverse": map[string]any{"type": "boolean"}, "ttlSeconds": map[string]any{"type": "integer", "minimum": 0, "maximum": 31536000}}, []string{"id", "node", "address", "listen"}, func(ctx context.Context, args json.RawMessage) (any, error) {
 		var spec PersistentTunnelSpec
-		if err := json.Unmarshal(args, &spec); err != nil {
+		if err := toolInput(args, &spec); err != nil {
 			return nil, err
 		}
 		return c.StartPersistentTunnel(ctx, spec)
@@ -367,7 +367,7 @@ func (c Client) mcpServer(push *eventPush) *mcp.Server {
 		var q struct {
 			ID string `json:"id"`
 		}
-		if err := json.Unmarshal(args, &q); err != nil {
+		if err := toolInput(args, &q); err != nil {
 			return nil, err
 		}
 		if err := c.DisposePersistentTunnel(ctx, q.ID); err != nil {

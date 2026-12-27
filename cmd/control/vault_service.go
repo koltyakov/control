@@ -173,7 +173,7 @@ func provisionVault(ctx context.Context, layout vaultstore.Layout, args []string
 	if err := vaultstore.CheckProvision(layout, *frontend); err != nil {
 		return err
 	}
-	secret, err := readVaultSecret("Gateway account key: ")
+	secret, err := readVaultSecret(ctx, "Gateway account key: ")
 	if err != nil {
 		return err
 	}
@@ -186,7 +186,7 @@ func provisionVault(ctx context.Context, layout vaultstore.Layout, args []string
 	if role == "superuser" || !client.ExecutionRole(role) {
 		return errors.New("provision Vault with a fleet account or orchestrator key, not a superuser or worker key")
 	}
-	pass, err := readVaultSecret("New Vault approval passphrase: ")
+	pass, err := readVaultSecret(ctx, "New Vault approval passphrase: ")
 	if err != nil {
 		return err
 	}
@@ -194,7 +194,7 @@ func provisionVault(ctx context.Context, layout vaultstore.Layout, args []string
 	if len(pass) < 12 {
 		return errors.New("use a Vault passphrase of at least 12 bytes")
 	}
-	confirmation, err := readVaultSecret("Confirm Vault approval passphrase: ")
+	confirmation, err := readVaultSecret(ctx, "Confirm Vault approval passphrase: ")
 	if err != nil {
 		return err
 	}

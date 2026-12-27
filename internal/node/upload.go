@@ -33,7 +33,10 @@ func (n *Node) serveUpload(ctx context.Context, caller string, conn net.Conn, pa
 	defer release()
 	releaseInvocation, err := n.reserveLeaseSensitiveStream(ctx)
 	if err != nil {
-		_ = writeFrame(conn, model.ErrorResponse(err))
+		response := model.ErrorResponse(err)
+		// An earlier attempt with this ID may have staged or published bytes.
+		response.Outcome = "unknown"
+		_ = writeFrame(conn, response)
 		return
 	}
 	defer releaseInvocation()

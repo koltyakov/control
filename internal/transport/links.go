@@ -224,9 +224,7 @@ func (p *Peer) bindReliableChannel(l *link, dc *webrtc.DataChannel) {
 				if readErr != nil || text || count == 0 || count > largePacketSize {
 					return
 				}
-				if !l.conn.push(buffer[:count]) {
-					p.overflow(l)
-					l.conn.fail(closeReceiveQueueFull)
+				if !l.conn.pushWait(buffer[:count]) {
 					return
 				}
 			}
@@ -381,14 +379,18 @@ func muxConfig(lane Lane) *yamux.Config {
 	cfg := yamux.DefaultConfig()
 	cfg.LogOutput = io.Discard
 	cfg.StreamOpenTimeout = 15 * time.Second
-	cfg.StreamCloseTimeout = 5 * time.Second
+	// A closed stream is reset after this time, which discards what the other
+	// side has not read yet. A reply can wait behind a full window on a slow
+	// path, or for a direct path to recover from a dropout.
+	cfg.StreamCloseTimeout = slowPathTimeout
 	cfg.AcceptBacklog = legacyMuxStreams
 	switch lane {
 	case BulkLane:
 		// Artifact and clipboard downloads.
 		cfg.MaxStreamWindowSize = 4 << 20
 	case InteractiveLane, IncomingLane:
-		// Forwarded TCP responses, and uploads to the accepting side.
+		// Forwarded TCP in both directions, and uploads to the accepting side. A
+		// larger window for uploads halved their speed on fast networks.
 		cfg.MaxStreamWindowSize = 1 << 20
 	}
 	if lane != ControlLane {

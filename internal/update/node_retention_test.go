@@ -110,6 +110,37 @@ func TestNodePrunePreservesFailedStartupRecovery(t *testing.T) {
 	}
 }
 
+// The updater already runs while a new version is still opening its listener.
+func TestNodePruneWaitsForConfirmedStartup(t *testing.T) {
+	dir := t.TempDir()
+	current, previous := nodeRetentionBinary(t, dir, "current"), nodeRetentionBinary(t, dir, "previous")
+	starting := filepath.Join(dir, RuntimeStartingFile)
+	for path, value := range map[string]any{
+		filepath.Join(dir, "runtime.json"): current, filepath.Join(dir, "runtime-previous.json"): previous,
+		starting: map[string]string{"sha256": current.Asset.SHA256},
+	} {
+		if err := store.Write(path, value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a := &Updater{options: UpdaterOptions{Dir: dir, Software: buildinfo.Info{Version: current.Version, OS: current.Asset.OS, Arch: current.Asset.Arch, SHA256: current.Asset.SHA256}}}
+	if err := a.prune(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := Verify(previous.Path, previous.Asset); err != nil {
+		t.Fatal("removed the previous binary before startup was confirmed", err)
+	}
+	if err := os.Remove(starting); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.prune(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(previous.Path); !os.IsNotExist(err) {
+		t.Fatal("previous binary retained after confirmation", err)
+	}
+}
+
 func TestNodeUpdaterCleansAtStartupAndAfterOffers(t *testing.T) {
 	dir := t.TempDir()
 	current := nodeRetentionBinary(t, dir, "current")

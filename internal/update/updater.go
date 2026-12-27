@@ -85,6 +85,13 @@ func NewUpdater(options UpdaterOptions) (*Updater, error) {
 	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
+	if saved.ID != "" && a.failedBefore(saved) {
+		// The reservation ended with the update it was made for.
+		if err := os.Remove(a.marker()); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+		saved = Command{}
+	}
 	if saved.ID != "" && (saved.ProxyFor == "" || a.validProxy(saved)) && time.Now().Before(saved.LeaseUntil) && options.Pause() {
 		a.target, a.lease = saved, saved.LeaseUntil
 		a.staged = a.stagePath(saved.Asset)
@@ -125,8 +132,30 @@ func (a *Updater) Snapshot() Status {
 
 func (a *Updater) set(state string, err error) {
 	a.mu.Lock()
-	a.status.State, a.status.Error, a.status.ID = state, ShortError(err), a.target.ID
+	a.status.State, a.status.Error, a.status.ID, a.status.Restored = state, ShortError(err), a.target.ID, false
 	a.mu.Unlock()
+}
+
+// failedBefore reports an update that recently stopped this node without
+// starting, instead of stopping the node for it again.
+func (a *Updater) failedBefore(command Command) bool {
+	if IsCurrent(a.options.Software, command.Version, command.Asset) {
+		return false
+	}
+	failure, err := recentRuntimeFailure(a.options.Dir, command.Asset.SHA256)
+	if err != nil {
+		slog.Warn("read the failed update record", "error", err)
+	}
+	if failure == nil {
+		return false
+	}
+	slog.Error("node update failed", "version", failure.Version, "error", failure.Error)
+	a.target, a.nextAttempt = command, failure.retryAt()
+	a.mu.Lock()
+	a.status.ID, a.status.State = command.ID, "error"
+	a.status.Error, a.status.Restored = ShortError(failure.err()), failure.Restored
+	a.mu.Unlock()
+	return true
 }
 
 // report sends changed status immediately and unchanged status after at least
@@ -304,6 +333,9 @@ func (a *Updater) process(ctx context.Context, message queuedCommand) {
 		a.mu.Unlock()
 		if IsCurrent(a.options.Software, command.Version, command.Asset) {
 			a.set("applied", nil)
+			return
+		}
+		if a.failedBefore(command) {
 			return
 		}
 		a.set("checking-cache", nil)

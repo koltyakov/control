@@ -147,7 +147,8 @@ func (c *activityConn) Close() error {
 	return err
 }
 
-func (c *activityConn) CloseWrite() error { return transport.CloseWrite(c.Conn) }
+func (c *activityConn) CloseWrite() error          { return transport.CloseWrite(c.Conn) }
+func (c *activityConn) Settle(ctx context.Context) { transport.Settle(ctx, c.Conn) }
 
 func trackOperation(method string) bool {
 	if method == "runbooks.list" || method == "runbooks.read" {

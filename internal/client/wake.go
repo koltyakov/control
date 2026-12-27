@@ -20,7 +20,14 @@ type WakeSpec struct {
 var errWakeOnline = errors.New("wake target is already online")
 
 // sendWake also returns the target's directory record, read before sending.
-func (c Client) sendWake(ctx context.Context, spec WakeSpec) (model.Node, model.WakeResult, error) {
+func (c Client) sendWake(ctx context.Context, spec WakeSpec) (_ model.Node, _ model.WakeResult, err error) {
+	// Until a sender is chosen, neither a packet nor a request to send one left.
+	sending := false
+	defer func() {
+		if !sending {
+			err = unsent(err)
+		}
+	}()
 	var target model.Node
 	var result model.WakeResult
 	if spec.Node == "" {
@@ -72,7 +79,7 @@ func (c Client) sendWake(ctx context.Context, spec WakeSpec) (model.Node, model.
 				candidate := source
 				candidate.WakeInterfaces = local
 				if wol.CanSend(source, target) && wol.CanSend(candidate, target) {
-					result.Source = "local"
+					result.Source, sending = "local", true
 					if err := localWakeAllowed(ctx, peer, auth.FleetVaultCheck, target.ID, source.ID); err != nil {
 						return target, result, err
 					}
@@ -82,7 +89,7 @@ func (c Client) sendWake(ctx context.Context, spec WakeSpec) (model.Node, model.
 			}
 		}
 		if derived, err := wol.LocalTarget(ctx, target, nodes); err == nil {
-			result.Source = "local"
+			result.Source, sending = "local", true
 			if err := localWakeAllowed(ctx, peer, auth.FleetVaultCheck, target.ID); err != nil {
 				return target, result, err
 			}
@@ -98,6 +105,7 @@ func (c Client) sendWake(ctx context.Context, spec WakeSpec) (model.Node, model.
 		return target, result, err
 	}
 	// Select once. Never switch sender after an uncertain RPC result.
+	sending = true
 	err = c.Call(ctx, source.ID, "network.wake", map[string]string{"target": target.ID}, &result)
 	return target, result, err
 }

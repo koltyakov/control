@@ -296,9 +296,31 @@ func systemLaunchPlist(binary, config string) string {
 `, label, xmlText(binary), xmlText(config), log, log)
 }
 
+const systemHome = "/Library/Application Support/control"
+
+func systemPlistPath(config string) string {
+	return filepath.Join("/Library/LaunchDaemons", "com.koltyakov.control."+systemServiceID(config)+".plist")
+}
+
+func registeredSystemLauncher(config string) (string, bool) {
+	content, err := os.ReadFile(systemPlistPath(config))
+	if err != nil {
+		return "", false
+	}
+	return systemPlistLauncher(content, config)
+}
+
+func systemPlistLauncher(content []byte, config string) (string, bool) {
+	args, err := launchAgentArguments(content)
+	if err != nil || !hasManagedMarker(content) || len(args) != 4 || args[3] != config {
+		return "", false
+	}
+	return args[0], true
+}
+
 func systemService(ctx context.Context, operation, binary, config string, _ node.Config) error {
-	label := "com.koltyakov.control." + systemServiceID(config)
-	path := filepath.Join("/Library/LaunchDaemons", label+".plist")
+	path := systemPlistPath(config)
+	label := strings.TrimSuffix(filepath.Base(path), ".plist")
 	if operation == "start" {
 		return launchdLoad(ctx, "system", label, path, binary, systemLaunchPlist(binary, config))
 	}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -227,10 +228,9 @@ func TestStandaloneInitializationCancellation(t *testing.T) {
 }
 
 func TestCompletedForwardsReleaseCapacity(t *testing.T) {
-	c := (Client{}).WithLifetime(t.Context())
-	t.Cleanup(func() { _ = c.Close() })
+	c := localAPIForForward(t, strings.Repeat("a", machineIDLength), nil)
 	for i := range maxForwards + 2 {
-		f, err := c.StartForward(t.Context(), ForwardSpec{Node: "unused", Address: "127.0.0.1:1"})
+		f, err := c.StartForward(t.Context(), ForwardSpec{Node: "worker", Address: "127.0.0.1:1"})
 		if err != nil {
 			t.Fatal(i, err)
 		}
@@ -257,9 +257,8 @@ func TestCompletedForwardsReleaseCapacity(t *testing.T) {
 }
 
 func TestForwardConcurrentStopCloseAndStart(t *testing.T) {
-	c := (Client{}).WithLifetime(t.Context())
-	t.Cleanup(func() { _ = c.Close() })
-	f, err := c.StartForward(t.Context(), ForwardSpec{Node: "unused", Address: "127.0.0.1:1"})
+	c := localAPIForForward(t, strings.Repeat("a", machineIDLength), nil)
+	f, err := c.StartForward(t.Context(), ForwardSpec{Node: "worker", Address: "127.0.0.1:1"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -267,7 +266,7 @@ func TestForwardConcurrentStopCloseAndStart(t *testing.T) {
 	wg.Go(f.Close)
 	wg.Go(func() { _ = c.StopForward(f.Info().ID) })
 	wg.Go(func() {
-		next, err := c.StartForward(t.Context(), ForwardSpec{Node: "unused", Address: "127.0.0.1:1"})
+		next, err := c.StartForward(t.Context(), ForwardSpec{Node: "worker", Address: "127.0.0.1:1"})
 		if err != nil {
 			t.Error(err)
 			return
@@ -281,11 +280,10 @@ func TestForwardConcurrentStopCloseAndStart(t *testing.T) {
 }
 
 func TestCompletedForwardAcknowledgmentsAreBounded(t *testing.T) {
-	c := (Client{}).WithLifetime(t.Context())
-	t.Cleanup(func() { _ = c.Close() })
+	c := localAPIForForward(t, strings.Repeat("a", machineIDLength), nil)
 	var first, last string
 	for i := range maxForwards + 2 {
-		forward, err := c.StartForward(t.Context(), ForwardSpec{Node: "unused", Address: "127.0.0.1:1"})
+		forward, err := c.StartForward(t.Context(), ForwardSpec{Node: "worker", Address: "127.0.0.1:1"})
 		if err != nil {
 			t.Fatal(err)
 		}

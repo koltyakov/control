@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -36,6 +37,7 @@ type ForwardSpec struct {
 type ForwardInfo struct {
 	ID                 string `json:"id"`
 	Node               string `json:"node"`
+	NodeID             string `json:"nodeId,omitempty"`
 	Address            string `json:"address,omitempty"`
 	Listen             string `json:"listen"`
 	Reverse            bool   `json:"reverse,omitempty"`
@@ -92,6 +94,7 @@ func (r *resources) close() {
 
 type Forward struct {
 	info        ForwardInfo
+	expired     func() bool // If set and true, ends the forward instead of accepting a socket.
 	ctx         context.Context
 	cancel      context.CancelFunc
 	listener    net.Listener
@@ -138,7 +141,7 @@ func (f *Forward) closeConnections() {
 	}
 	f.mu.Unlock()
 	for _, conn := range connections {
-		_ = conn.Close()
+		transport.Reset(conn)
 	}
 }
 
@@ -154,7 +157,43 @@ func (f *Forward) Close() {
 	})
 }
 
+// forwardMachine resolves target in the directory without connecting to it, so
+// that a forward can start while its machine is offline.
+func (c Client) forwardMachine(ctx context.Context, target string) (id string, instructionOnly bool, err error) {
+	peer, err := c.backend(ctx)
+	if err != nil {
+		return "", false, err
+	}
+	if peer != nil {
+		destination, err := peer.Lookup(ctx, target)
+		return destination.ID, destination.InstructionOnly, err
+	}
+	data, err := c.Machines(ctx, MachineQuery{Node: target, Compact: true})
+	if err != nil {
+		return "", false, err
+	}
+	var machines []machineSummary
+	if err := json.Unmarshal(data, &machines); err != nil {
+		return "", false, err
+	}
+	if len(machines) != 1 {
+		return "", false, fmt.Errorf("%d machines are named %q", len(machines), target)
+	}
+	return machines[0].ID, machines[0].InstructionOnly, nil
+}
+
 func (c Client) StartForward(ctx context.Context, spec ForwardSpec) (*Forward, error) {
+	return c.startForward(ctx, spec, nil)
+}
+
+func (c Client) startForward(ctx context.Context, spec ForwardSpec, expired func() bool) (_ *Forward, err error) {
+	// Only a reverse forward asks the machine for anything before it exists.
+	asked := false
+	defer func() {
+		if !asked {
+			err = unsent(err)
+		}
+	}()
 	if c.resources == nil {
 		return nil, errors.New("forwarding requires a client lifetime; use WithLifetime and Close")
 	}
@@ -186,9 +225,18 @@ func (c Client) StartForward(ctx context.Context, spec ForwardSpec) (*Forward, e
 	if _, err := c.backend(ctx); err != nil {
 		return nil, err
 	}
-	if spec.SOCKS || spec.HTTPSProxy {
-		if err := c.checkProxyTarget(ctx, spec.Node); err != nil {
+	// Resolve the name once. A machine that takes it over later must not receive
+	// this forward's sockets. A reverse forward holds one stream to its machine.
+	var machineID string
+	if !spec.Reverse {
+		var instructionOnly bool
+		var err error
+		if machineID, instructionOnly, err = c.forwardMachine(ctx, spec.Node); err != nil {
 			return nil, err
+		}
+		// openProxyPeerTCP repeats this check for every destination socket.
+		if instructionOnly && (spec.SOCKS || spec.HTTPSProxy) {
+			return nil, errProxyInstructionOnly
 		}
 	}
 	if spec.Listen == "" {
@@ -215,8 +263,8 @@ func (c Client) StartForward(ctx context.Context, spec ForwardSpec) (*Forward, e
 	}()
 	forwardCtx, cancel := context.WithCancel(r.ctx)
 	var listener net.Listener
-	var err error
 	if spec.Reverse {
+		asked = true
 		// Request cancellation may abort setup, but not the established forward.
 		// The remote listener receives only the process lifetime's deadline.
 		stop := context.AfterFunc(ctx, cancel)
@@ -253,8 +301,8 @@ func (c Client) StartForward(ctx context.Context, spec ForwardSpec) (*Forward, e
 		cancel()
 		return nil, errors.New("client closed during forward setup")
 	}
-	f := &Forward{ctx: forwardCtx, cancel: cancel, listener: listener, connections: map[net.Conn]net.Conn{}, done: make(chan struct{}),
-		info: ForwardInfo{ID: identity.NewID(), Node: spec.Node, Address: spec.Address, Listen: listener.Addr().String(), Reverse: spec.Reverse, SOCKS: spec.SOCKS}}
+	f := &Forward{expired: expired, ctx: forwardCtx, cancel: cancel, listener: listener, connections: map[net.Conn]net.Conn{}, done: make(chan struct{}),
+		info: ForwardInfo{ID: identity.NewID(), Node: spec.Node, NodeID: machineID, Address: spec.Address, Listen: listener.Addr().String(), Reverse: spec.Reverse, SOCKS: spec.SOCKS}}
 	if spec.SOCKS || spec.HTTPSProxy {
 		limit := spec.MaxConnections
 		if limit == 0 {
@@ -320,8 +368,9 @@ func (f *Forward) serve(c Client) {
 			return
 		}
 		backoff = 0
+		expired := f.expired != nil && f.expired()
 		f.mu.Lock()
-		if f.ctx.Err() != nil {
+		if expired || f.ctx.Err() != nil {
 			f.mu.Unlock()
 			_ = local.Close()
 			return
@@ -376,7 +425,7 @@ func (f *Forward) bridge(c Client, local net.Conn) {
 	if f.info.Reverse {
 		remote, err = (&net.Dialer{Timeout: 10 * time.Second}).DialContext(f.ctx, "tcp", f.info.Address)
 	} else {
-		remote, err = c.Tunnel(f.ctx, f.info.Node, f.info.Address)
+		remote, err = c.Tunnel(f.ctx, f.info.NodeID, f.info.Address)
 	}
 	if err != nil {
 		f.mu.Lock()
@@ -411,7 +460,7 @@ func (c Client) Forwards() []ForwardInfo {
 
 func (c Client) StopForward(id string) error {
 	if c.resources == nil {
-		return errors.New("port forward not found in this process")
+		return unsent(errors.New("port forward not found in this process"))
 	}
 	r := c.resources
 	r.mu.Lock()
@@ -425,7 +474,7 @@ func (c Client) StopForward(id string) error {
 	}
 	r.mu.Unlock()
 	if f == nil {
-		return errors.New("port forward not found in this process")
+		return unsent(errors.New("port forward not found in this process"))
 	}
 	f.Close()
 	r.mu.Lock()

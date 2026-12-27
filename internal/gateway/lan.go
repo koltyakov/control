@@ -71,10 +71,7 @@ func (g *Gateway) receiveLANReport(receiver model.Node, c *connection, data []by
 	// batched last-seen flush instead of one synchronous commit per report
 	// under g.mu. A crash loses at most one flush interval of evidence,
 	// which later discovery cycles report again.
-	if g.presenceDirty == nil {
-		g.presenceDirty = map[string]bool{}
-	}
-	g.presenceDirty[n.ID] = true
+	g.markPresenceDirtyLocked(n.ID)
 	g.publishObservations(n.ID)
 	return true
 }

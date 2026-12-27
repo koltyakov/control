@@ -17,8 +17,9 @@ const (
 	largePacketSize = 64 * 1024
 	// maxQueuedPacketBytes bounds undelivered receive data per link.
 	maxQueuedPacketBytes = 8 << 20
-	// maxQueuedPackets holds everything the gateway or an SCTP window can
-	// deliver at once in small records, so a short stall does not close a link.
+	// maxQueuedPackets holds everything the gateway can deliver at once in small
+	// records, so a short stall does not close a relay link. An SCTP window can
+	// hold many more small records; the reader of a direct link waits instead.
 	maxQueuedPackets = 1024
 )
 
@@ -45,8 +46,10 @@ type packetConn struct {
 	writeCancel context.CancelFunc
 	writing     bool
 	writeTimer  *time.Timer
-	queued      int    // Undelivered receive bytes, protected by mu.
-	cause       string // Why the connection failed; see fail. Protected by mu.
+	queued      int // Undelivered receive bytes, protected by mu.
+	// room wakes pushWait after a read made space in the queue.
+	room  chan struct{}
+	cause string // Why the connection failed; see fail. Protected by mu.
 	// onConsume, when set before the first read, reports each packet taken
 	// from the receive queue.
 	onConsume func(bytes int)
@@ -86,7 +89,7 @@ func releasePacket(b *packetBuffer) {
 
 func newConn(parent context.Context, send func(context.Context, []byte) error, closeFn func()) *packetConn {
 	ctx, cancel := context.WithCancel(parent)
-	return &packetConn{ctx: ctx, cancel: cancel, in: make(chan *packetBuffer, maxQueuedPackets), send: send, onClose: closeFn, changed: make(chan struct{}), packetSize: legacyPacketSize}
+	return &packetConn{ctx: ctx, cancel: cancel, in: make(chan *packetBuffer, maxQueuedPackets), send: send, onClose: closeFn, changed: make(chan struct{}), room: make(chan struct{}, 1), packetSize: legacyPacketSize}
 }
 
 // pushOwned queues b without copying; the caller transfers ownership and
@@ -114,6 +117,25 @@ func (c *packetConn) pushOwned(b []byte) bool {
 		ownedPacketBuffers.Put(packet)
 		return false
 	}
+}
+
+// pushWait queues a copy of b, waiting for room while the queue is full. It
+// returns false once the link is closed or if the size is invalid. Only the
+// single reader of a direct data channel may use it: unread messages stay in the
+// SCTP receive window, which slows the sender down. The wait is short, because
+// stream windows let the multiplexer above always take what arrives.
+func (c *packetConn) pushWait(b []byte) bool {
+	if len(b) == 0 || len(b) > largePacketSize {
+		return false
+	}
+	for !c.push(b) {
+		select {
+		case <-c.room:
+		case <-c.ctx.Done():
+			return false
+		}
+	}
+	return true
 }
 
 func (c *packetConn) push(b []byte) bool {
@@ -178,6 +200,10 @@ func (c *packetConn) Read(b []byte) (int, error) {
 			c.mu.Lock()
 			c.queued -= len(c.buffer)
 			c.mu.Unlock()
+			select {
+			case c.room <- struct{}{}:
+			default:
+			}
 			if c.onConsume != nil {
 				c.onConsume(len(c.buffer))
 			}

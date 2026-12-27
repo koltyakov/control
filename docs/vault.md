@@ -27,6 +27,8 @@ control vault revoke GRANT_ID
 
 A grant ends at its absolute deadline, explicit revocation, loss of the caller connection, or broker restart. It is not inherited by a shell command, a later connection, or a process with the same name. Accepted worker tasks still follow [normal task ownership and cancellation](delegation.md). Other approved clients sharing the account's stable owner can observe those tasks.
 
+Ten failed approvals within a minute, from any process on this computer, pause `vault grant`, `vault list`, `vault run` and the denial of pending requests. You can still revoke an active grant, so note the ID that `vault grant` prints. Each failed attempt is a guess at the passphrase. During such a pause, a grant therefore allows two failed attempts to revoke it, and the third ends it. Restarting the broker ends every grant.
+
 ## Choose the MCP scope
 
 The [OpenCode V2 adapter](../examples/vault-opencode/README.md) routes each conversation and subagent to a separate connection. A plain `control mcp` registration cannot identify a conversation in a shared editor. `control mcp --vault-process` explicitly selects **the entire stdio connection**, including every caller the host lets use it. Use that mode only when this is the intended scope. MCP arguments, labels, environment session IDs and the name of an agent are not proof of identity.

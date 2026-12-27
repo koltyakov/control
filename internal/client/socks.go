@@ -2,7 +2,6 @@ package client
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -95,39 +94,6 @@ func loopbackListener(addr net.Addr) bool {
 	return ok && tcp.IP.IsLoopback()
 }
 
-// checkProxyTarget refuses instruction-only destinations before binding a
-// listener. openProxyPeerTCP repeats the check for every destination socket.
-func (c Client) checkProxyTarget(ctx context.Context, target string) error {
-	peer, err := c.backend(ctx)
-	if err != nil {
-		return err
-	}
-	if peer != nil {
-		destination, err := peer.Lookup(ctx, target)
-		if err != nil {
-			return err
-		}
-		if destination.InstructionOnly {
-			return errProxyInstructionOnly
-		}
-		return nil
-	}
-	data, err := c.Machines(ctx, MachineQuery{Node: target, Compact: true})
-	if err != nil {
-		return err
-	}
-	var machines []machineSummary
-	if err = json.Unmarshal(data, &machines); err != nil {
-		return err
-	}
-	for _, m := range machines {
-		if m.InstructionOnly {
-			return errProxyInstructionOnly
-		}
-	}
-	return nil
-}
-
 // openProxyPeerTCP never prepares a grant. Unlike openPeerTCP, the address
 // comes from an arbitrary local proxy client rather than an instruction the
 // user named, so an instruction-only destination is refused instead.
@@ -206,7 +172,7 @@ func (f *Forward) bridgeSOCKS(c Client, local net.Conn, admitted bool) {
 	if f.ctx.Err() != nil {
 		return
 	}
-	remote, err := c.tunnel(f.ctx, f.info.Node, address, openProxyPeerTCP)
+	remote, err := c.tunnel(f.ctx, f.info.NodeID, address, openProxyPeerTCP)
 	if err != nil {
 		if transport.IsStreamCapacity(err) {
 			f.rejectSOCKSCapacity(local, err)

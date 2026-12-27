@@ -41,7 +41,7 @@ func openPeerRPCWithReceipt(ctx context.Context, peer *transport.Peer, target, m
 	}
 	destination, err := peer.Lookup(ctx, target)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, unsent(err)
 	}
 	if !destination.InstructionOnly {
 		return openRPC(ctx, peer, destination.ID, method, params)
@@ -54,7 +54,7 @@ func openPeerRPCWithReceipt(ctx context.Context, peer *transport.Peer, target, m
 	if method == "tasks.start" {
 		var spec model.TaskSpec
 		if err = json.Unmarshal(model.JSON(params), &spec); err != nil {
-			return nil, nil, nil, err
+			return nil, nil, nil, unsent(err)
 		}
 		if spec.ID == "" {
 			spec.ID = identity.NewID()
@@ -63,7 +63,7 @@ func openPeerRPCWithReceipt(ctx context.Context, peer *transport.Peer, target, m
 	}
 	var grant model.Delegation
 	if err = peerCall(ctx, peer, destination.ID, "access.grant", model.Delegation{Subject: peer.IdentityID(), Method: method, Params: model.JSON(params)}, &grant); err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, unsent(err)
 	}
 	grants := append([]model.Delegation{}, model.Delegations(ctx)...)
 	grants = append(grants, grant)
@@ -106,7 +106,8 @@ func (c *instructionConn) Close() error {
 	return err
 }
 
-func (c *instructionConn) CloseWrite() error { return transport.CloseWrite(c.Conn) }
+func (c *instructionConn) CloseWrite() error          { return transport.CloseWrite(c.Conn) }
+func (c *instructionConn) Settle(ctx context.Context) { transport.Settle(ctx, c.Conn) }
 
 func openPeerTCP(ctx context.Context, peer *transport.Peer, target, address string) (net.Conn, error) {
 	conn, result, err := openPeerRPC(ctx, peer, target, "tcp.open", map[string]any{"address": address, "duplex": transport.DuplexVersion})

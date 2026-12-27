@@ -282,7 +282,14 @@ func (n *Node) workflowRun(ctx context.Context, args json.RawMessage, e Executio
 		_, _ = fmt.Fprintf(e.Log, "%v\n", err)
 		cleanup = append(cleanup, err)
 	}
-	return results, errors.Join(append([]error{primary}, cleanup...)...)
+	err = errors.Join(append([]error{primary}, cleanup...)...)
+	for _, step := range ordered {
+		if _, ran := results[step.Name]; ran || state[step.Name] == workflowUnresolved {
+			// A refusal of one step says nothing about those that ran.
+			return results, model.Uncertain(err)
+		}
+	}
+	return results, err
 }
 
 func workflowDepsSettled(step WorkflowStep, settled func(string) bool) bool {

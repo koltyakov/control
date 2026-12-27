@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -58,14 +59,70 @@ func (n *Node) loadArtifactUsage() error {
 		if err != nil {
 			return err
 		}
-		n.artifactUsed += info.Size()
+		n.chargeArtifact(entry.Name(), info.Size())
 	}
 	return nil
+}
+
+// chargeArtifact sets what a file in the artifact directory counts in the
+// budget. Something else can remove or shorten these files, so the charge, not
+// the size on disk, is what has to be released again.
+func (n *Node) chargeArtifact(path string, size int64) {
+	n.artifactBudgetMu.Lock()
+	defer n.artifactBudgetMu.Unlock()
+	n.chargeArtifactLocked(filepath.Base(path), size)
+}
+
+func (n *Node) chargeArtifactLocked(name string, size int64) {
+	size = max(size, 0) // The refund of a failed write can follow a release.
+	n.artifactUsed += size - n.artifactCharged[name]
+	if n.artifactCharged[name] = size; size == 0 {
+		delete(n.artifactCharged, name)
+	}
+}
+
+// publishArtifactData gives staged content its name. The caller holds the
+// artifact's transfer lock.
+func (n *Node) publishArtifactData(staged, id string) error {
+	if err := n.removeArtifactData(n.artifactPath(id)); err != nil {
+		return err
+	}
+	// artifactBudgetLocked must not see the name without its charge.
+	n.artifactBudgetMu.Lock()
+	defer n.artifactBudgetMu.Unlock()
+	if err := os.Rename(staged, n.artifactPath(id)); err != nil {
+		return err
+	}
+	size := n.artifactCharged[filepath.Base(staged)]
+	n.chargeArtifactLocked(filepath.Base(staged), 0)
+	n.chargeArtifactLocked(id, size)
+	return nil
+}
+
+// artifactBudgetLocked returns how many bytes of the budget are left. If they
+// are not enough, it first releases what is not on disk any more, which would
+// otherwise keep the room that its replacement needs. Staged files are charged
+// before they grow, so a shorter one tells nothing.
+func (n *Node) artifactBudgetLocked(needed int64) int64 {
+	if n.Config.MaxArtifactBytes <= 0 {
+		return math.MaxInt64
+	}
+	if n.Config.MaxArtifactBytes-n.artifactUsed < needed {
+		for name, charged := range n.artifactCharged {
+			if info, err := os.Lstat(n.artifactPath(name)); errors.Is(err, os.ErrNotExist) {
+				n.chargeArtifactLocked(name, 0)
+			} else if err == nil && info.Size() < charged && digestID.MatchString(name) {
+				n.chargeArtifactLocked(name, info.Size())
+			}
+		}
+	}
+	return n.Config.MaxArtifactBytes - n.artifactUsed
 }
 
 type artifactBudgetWriter struct {
 	node    *Node
 	writer  io.Writer
+	name    string // Of the file that is written.
 	written int64
 	checked int64
 }
@@ -87,15 +144,15 @@ func (w *artifactBudgetWriter) Write(p []byte) (int, error) {
 	// The byte accounting includes concurrent writers and partial files, not
 	// just published blobs.
 	n.artifactBudgetMu.Lock()
-	if n.Config.MaxArtifactBytes > 0 && int64(len(p)) > n.Config.MaxArtifactBytes-n.artifactUsed {
+	if n.artifactBudgetLocked(int64(len(p))) < int64(len(p)) {
 		n.artifactBudgetMu.Unlock()
 		return 0, errors.New("artifact storage budget exhausted; release unused artifacts or increase maxArtifactBytes")
 	}
-	n.artifactUsed += int64(len(p))
+	n.chargeArtifactLocked(w.name, n.artifactCharged[w.name]+int64(len(p)))
 	n.artifactBudgetMu.Unlock()
 	count, err := w.writer.Write(p)
 	n.artifactBudgetMu.Lock()
-	n.artifactUsed -= int64(len(p) - count)
+	n.chargeArtifactLocked(w.name, n.artifactCharged[w.name]-int64(len(p)-count))
 	n.artifactBudgetMu.Unlock()
 	w.written += int64(count)
 	return count, err
@@ -103,21 +160,18 @@ func (w *artifactBudgetWriter) Write(p []byte) (int, error) {
 
 func (n *Node) removeArtifactData(path string) error {
 	info, err := os.Lstat(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	if !info.Mode().IsRegular() {
-		return errors.New("artifact data is not a regular file")
+	if err == nil {
+		if !info.Mode().IsRegular() {
+			return errors.New("artifact data is not a regular file")
+		}
+		if err := os.Remove(path); err != nil {
+			return err
+		}
 	}
-	if err := os.Remove(path); err != nil {
-		return err
-	}
-	n.artifactBudgetMu.Lock()
-	n.artifactUsed -= info.Size()
-	n.artifactBudgetMu.Unlock()
+	n.chargeArtifact(path, 0)
 	return nil
 }
 
@@ -267,13 +321,9 @@ func (n *Node) pruneArtifacts(ctx context.Context, now time.Time) error {
 		current, statErr := os.Lstat(filepath.Join(dir, name))
 		old := statErr == nil && current.Mode().IsRegular() && now.Sub(current.ModTime()) >= time.Duration(n.Config.PartialRetentionHours)*time.Hour
 		unreferenced := errors.Is(metadataErr, os.ErrNotExist) && !n.artifactReferenced(id)
-		// A published blob can leave a redundant partial after an interrupted
-		// import. References protect the blob, not this unused staging copy.
-		redundant := false
-		if strings.HasSuffix(name, ".partial") && metadataErr == nil {
-			blob, err := os.Lstat(n.artifactPath(id))
-			redundant = err == nil && blob.Mode().IsRegular()
-		}
+		// An interrupted pull or repair of a recorded artifact leaves a partial.
+		// References protect the artifact, not this staging copy.
+		redundant := strings.HasSuffix(name, ".partial") && metadataErr == nil
 		if old && !staging && !n.artifactReading(id) && (unreferenced || redundant) {
 			err = n.removeArtifactData(filepath.Join(dir, name))
 			if err != nil {

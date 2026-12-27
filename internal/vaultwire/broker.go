@@ -45,6 +45,7 @@ type limits struct {
 	maxChallenges      int
 	maxFailures        int
 	maxConnFailures    int
+	maxGrantFailures   int
 	failureWindow      time.Duration
 	handshakeTimeout   time.Duration
 	idleTimeout        time.Duration
@@ -66,6 +67,7 @@ func defaultLimits() limits {
 		maxChallenges:      16,
 		maxFailures:        10,
 		maxConnFailures:    3,
+		maxGrantFailures:   3,
 		failureWindow:      time.Minute,
 		handshakeTimeout:   10 * time.Second,
 		idleTimeout:        2 * time.Minute,
@@ -231,6 +233,9 @@ type conn struct {
 	grantTimer   *time.Timer
 	granted      bool
 	failures     int
+	// revokeFailures counts failed proofs to revoke this grant while the
+	// shared failure limit was reached.
+	revokeFailures int
 
 	wmu sync.Mutex
 
@@ -560,9 +565,28 @@ func (c *conn) challenge(f *clientFrame) bool {
 	return c.reply(resp)
 }
 
+// revokesActiveLocked reports whether f asks to end an active grant. Any local
+// process can use up the shared limits, so they must not delay that request.
+// Its own bounds are one challenge per connection and maxGrantFailures failed
+// proofs for a grant, which only an approval can create.
+func (b *broker) revokesActiveLocked(f *clientFrame, now time.Time) bool {
+	var p revokeParams
+	return f.Action == actionRevoke && strictJSON(f.Params, &p) == nil && b.activeLocked(p.ID, now)
+}
+
+func (b *broker) activeLocked(id string, now time.Time) bool {
+	target := b.conns[id]
+	if target == nil {
+		return false
+	}
+	b.refreshLocked(target, now)
+	return target.state == StateActive
+}
+
 func (b *broker) challengeLocked(c *conn, f *clientFrame, now time.Time) (serverFrame, *Error) {
 	b.pruneFailuresLocked(now)
-	if len(b.failures) >= b.lim.maxFailures {
+	urgent := b.revokesActiveLocked(f, now)
+	if !urgent && len(b.failures) >= b.lim.maxFailures {
 		return serverFrame{}, &Error{Code: CodeRateLimited, Message: "too many failed approvals; try again later"}
 	}
 	for id, ch := range b.challenges {
@@ -570,7 +594,7 @@ func (b *broker) challengeLocked(c *conn, f *clientFrame, now time.Time) (server
 			delete(b.challenges, id)
 		}
 	}
-	if len(b.challenges) >= b.lim.maxChallenges {
+	if !urgent && len(b.challenges) >= b.lim.maxChallenges {
 		return serverFrame{}, &Error{Code: CodeLimitExceeded, Message: "too many outstanding approval challenges"}
 	}
 	ch := &challenge{owner: c}
@@ -661,6 +685,12 @@ func (c *conn) authorize(f *clientFrame) bool {
 	if ch != nil {
 		delete(b.challenges, f.Challenge)
 	}
+	b.pruneFailuresLocked(now)
+	limited := len(b.failures) >= b.lim.maxFailures
+	if limited && ch != nil && ch.data.Action == actionRevoke && !b.activeLocked(ch.target, now) {
+		// The grant has ended, and with it the exception from the shared limit.
+		ch = nil
+	}
 	valid := ch != nil && ch.owner == c && now.Before(ch.data.Expires) &&
 		len(f.Signature) == ed25519.SignatureSize &&
 		ed25519.Verify(b.key, signedMessage(b.pin, c.binding, &ch.data), f.Signature)
@@ -668,12 +698,13 @@ func (c *conn) authorize(f *clientFrame) bool {
 		// The failure record stays bounded: once the limit trips, further
 		// failures add nothing until the window ages out. One record per trip;
 		// individual unauthenticated failures are not logged.
-		b.pruneFailuresLocked(now)
-		if len(b.failures) < b.lim.maxFailures {
+		if !limited {
 			b.failures = append(b.failures, now)
 			if len(b.failures) == b.lim.maxFailures {
 				b.auditLocked("vault approval rate limit reached", "window", b.lim.failureWindow)
 			}
+		} else if ch != nil && ch.data.Action == actionRevoke {
+			b.revokeFailedLocked(b.conns[ch.target])
 		}
 		c.failures++
 		keep := c.failures < b.lim.maxConnFailures
@@ -688,6 +719,17 @@ func (c *conn) authorize(f *clientFrame) bool {
 	}
 	resp.ID = f.ID
 	return c.reply(resp)
+}
+
+// revokeFailedLocked counts a failed proof that the shared limit no longer
+// bounds. Each one is a guess at the approval passphrase, so after a few the
+// grant ends, as was requested, instead of refusing its owner or allowing more.
+func (b *broker) revokeFailedLocked(target *conn) {
+	target.revokeFailures++
+	if target.revokeFailures >= b.lim.maxGrantFailures {
+		b.endGrantLocked(target, StateRevoked, errGrantRevoked)
+		b.auditLocked("vault grant revoked", "connection", target.id, "reason", "repeated failed revocations")
+	}
 }
 
 func (b *broker) applyLocked(ch *challenge, now time.Time) (serverFrame, *Error) {

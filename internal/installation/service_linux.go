@@ -160,9 +160,28 @@ func labelSystemServiceBinary(ctx context.Context, binary, selinuxRoot string) e
 	return nil
 }
 
+const systemHome = "/var/lib/control"
+
+func systemUnitPath(config string) string {
+	return filepath.Join("/etc/systemd/system", "control-node-"+systemServiceID(config)+".service")
+}
+
+// registeredSystemLauncher accepts units written by any earlier version.
+func registeredSystemLauncher(config string) (string, bool) {
+	unit, err := os.ReadFile(systemUnitPath(config))
+	if err != nil || !hasManagedMarker(unit) {
+		return "", false
+	}
+	_, command, _ := strings.Cut(string(unit), "\nExecStart=")
+	line, _, _ := strings.Cut(command, "\n")
+	quoted, ok := strings.CutSuffix(line, " node --config "+systemdQuote(config))
+	binary, err := strconv.Unquote(quoted)
+	return strings.NewReplacer("%%", "%", "$$", "$").Replace(binary), ok && err == nil
+}
+
 func systemService(ctx context.Context, operation, binary, config string, _ node.Config) error {
-	name := "control-node-" + systemServiceID(config) + ".service"
-	path := filepath.Join("/etc/systemd/system", name)
+	path := systemUnitPath(config)
+	name := filepath.Base(path)
 	if operation == "start" {
 		if err := labelSystemServiceBinary(ctx, binary, "/sys/fs/selinux"); err != nil {
 			return err

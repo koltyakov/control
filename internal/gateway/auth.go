@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"sort"
 	"strings"
@@ -224,6 +225,19 @@ func (g *Gateway) hasActiveAccountKeyLocked(user string) bool {
 	return false
 }
 
+// maxFleetKeys bounds one fleet's stored access keys, so that no account can
+// grow the database without limit. Revoked keys count until they are removed.
+const maxFleetKeys = 1024
+
+func (g *Gateway) fleetKeysLocked(user string) (count int) {
+	for _, k := range g.keys {
+		if k.UserID == user {
+			count++
+		}
+	}
+	return count
+}
+
 func (g *Gateway) issueFleetKey(w http.ResponseWriter, r *http.Request, name, role string) {
 	token, err := newCredential()
 	if err != nil {
@@ -241,6 +255,11 @@ func (g *Gateway) issueFleetKey(w http.ResponseWriter, r *http.Request, name, ro
 	if role == roleUser && g.hasActiveAccountKeyLocked(p.UserID) {
 		g.mu.Unlock()
 		http.Error(w, "an active fleet account key already exists", http.StatusConflict)
+		return
+	}
+	if g.fleetKeysLocked(p.UserID) >= maxFleetKeys {
+		g.mu.Unlock()
+		http.Error(w, fmt.Sprintf("this fleet already has %d access keys, including revoked ones; remove revoked keys first", maxFleetKeys), http.StatusConflict)
 		return
 	}
 	key := APIKey{ID: identity.NewID(), UserID: p.UserID, Name: name, Role: role, CreatedAt: time.Now().UTC()}

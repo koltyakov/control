@@ -21,7 +21,7 @@ func (c Client) requireTaskFilters(ctx context.Context, target, method string, p
 	}
 	raw, err := json.Marshal(params)
 	if err != nil {
-		return err
+		return unsent(err)
 	}
 	// The node reports malformed parameters.
 	if json.Unmarshal(raw, &filters) != nil || len(filters.States) == 0 && filters.UpdatedSince == "" {
@@ -29,7 +29,7 @@ func (c Client) requireTaskFilters(ctx context.Context, target, method string, p
 	}
 	var description json.RawMessage
 	if err := c.call(ctx, target, "node.describe", map[string]any{}, &description); err != nil {
-		return fmt.Errorf("check task filter support on %s: %w", describeTarget(target), err)
+		return unsent(fmt.Errorf("check task filter support on %s: %w", describeTarget(target), err))
 	}
 	if !model.TaskFiltersAdvertised(description) {
 		return model.OperationError(fmt.Errorf("%s does not advertise task filters; upgrade it before filtering by states or updatedSince", describeTarget(target)), "not_sent")

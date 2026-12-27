@@ -97,6 +97,7 @@ type Node struct {
 	// artifactMetadata caches decoded metadata for artifacts.list.
 	artifactMetadata    artifactMetadataCache
 	artifactUsed        int64
+	artifactCharged     map[string]int64 // The parts of artifactUsed, by file name.
 	artifactStaging     map[string]bool
 	artifactReaders     map[string]int
 	lease               *model.Lease
@@ -234,7 +235,7 @@ func New(cfg Config, peerOptions ...transport.Options) (*Node, error) {
 	n.delegations = map[string]*delegationState{}
 	n.publications = map[string]*delegationPublication{}
 	n.delegationWake = make(chan struct{}, 1)
-	n.artifactStaging = make(map[string]bool)
+	n.artifactStaging, n.artifactCharged = make(map[string]bool), make(map[string]int64)
 	// Crashed metadata writes leave temporary files nothing else reclaims.
 	for _, dir := range []string{cfg.DataDir, filepath.Join(cfg.DataDir, "tasks"), filepath.Join(cfg.DataDir, "artifacts"), filepath.Join(cfg.DataDir, "uploads"), filepath.Join(cfg.DataDir, "events")} {
 		if err := store.RemoveStaleTemps(dir, time.Hour); err != nil {
@@ -457,7 +458,7 @@ func (n *Node) authorize(ctx context.Context, caller, method string) error {
 		// A preflight requires exactly the authority of the submission it checks.
 		method = "tasks.start"
 	}
-	peer, err := n.Peer.Lookup(ctx, caller)
+	peer, err := n.lookupCaller(ctx, caller)
 	if err != nil {
 		return err
 	}
@@ -513,19 +514,23 @@ func (n *Node) handle(caller string, conn net.Conn) {
 	stop := context.AfterFunc(ctx, func() { _ = rawConn.Close() })
 	defer stop()
 	if request.Version != model.Version {
-		_ = writeFrame(conn, model.Response{Error: "unsupported protocol version"})
+		_ = writeFrame(conn, model.ErrorResponse(n.refusedRequest(request.Method, request.Params, errors.New("unsupported protocol version"))))
 		return
+	}
+	// Grants and fleet vault decisions compare the canonical form, so the
+	// handlers must decode that same form. Duplicate keys, for example, merge
+	// into a map when decoded directly but not when canonicalized.
+	if len(request.Params) != 0 {
+		params, err := model.CanonicalJSON(request.Params)
+		if err != nil {
+			_ = writeFrame(conn, model.ErrorResponse(n.refusedRequest(request.Method, request.Params, fmt.Errorf("invalid parameters: %w", err))))
+			return
+		}
+		request.Params = params
 	}
 	authorityCtx, release, err := n.acceptAuthority(ctx, caller, request)
 	if err != nil {
-		response := model.Response{Error: err.Error()}
-		var rpc *model.RPCError
-		if errors.As(err, &rpc) {
-			// Coded refusals, such as fleet vault decisions, tell the caller
-			// the request was not accepted.
-			response = model.ErrorResponse(err)
-		}
-		_ = writeFrame(conn, response)
+		_ = writeFrame(conn, model.ErrorResponse(err))
 		return
 	}
 	defer release()
@@ -606,7 +611,7 @@ func (n *Node) Call(ctx context.Context, target, method string, params any, resu
 
 func (n *Node) callWithReceipt(ctx context.Context, target, method string, params any, result any) (*model.TaskSubmissionReceipt, error) {
 	if method == model.ShellOpenMethod {
-		return nil, errors.New("use control shell for interactive shell streams")
+		return nil, model.OperationError(errors.New("use control shell for interactive shell streams"), "not_sent")
 	}
 	local := target == "" || target == n.Config.Name || target == n.Identity.ID
 	if requiresAdmission(method) && (!local || method != "tasks.start") {
@@ -633,6 +638,14 @@ func (n *Node) callWithReceipt(ctx context.Context, target, method string, param
 		_, coordinated := ctx.Value(authorityContextKey{}).(authority)
 		delegated := false
 		paramsJSON := model.JSON(params)
+		if len(model.Delegations(ctx)) != 0 {
+			// Execute the form the grant is compared with; see handle.
+			canonical, err := model.CanonicalJSON(paramsJSON)
+			if err != nil {
+				return nil, err
+			}
+			paramsJSON = canonical
+		}
 		for _, grant := range model.Delegations(ctx) {
 			if grant.Target == n.Identity.ID && grant.Matches(method, paramsJSON) {
 				var release func()
@@ -650,7 +663,7 @@ func (n *Node) callWithReceipt(ctx context.Context, target, method string, param
 		// destination is this node. Only the trusted local API has ambient local
 		// execution permission.
 		if coordinated && !delegated {
-			return nil, errors.New("local coordinated work requires an instruction-bound delegation")
+			return nil, n.refusedRequest(method, paramsJSON, errors.New("local coordinated work requires an instruction-bound delegation"))
 		}
 		value, receipt, err := n.dispatchWithReceipt(ctx, n.Identity.ID, method, paramsJSON)
 		if err != nil {

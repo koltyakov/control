@@ -66,6 +66,10 @@ func (c Client) ResolveTask(ctx context.Context, target string, spec model.TaskS
 	if spec.Capability != "workflow.run" {
 		return r, nil
 	}
+	// Resolving encodes the plan again, so look at the caller's own first.
+	if err := checkTaskFields(spec.Capability, spec.Args); err != nil {
+		return r, notSent(err)
+	}
 	var plan model.WorkflowPlan
 	if err := json.Unmarshal(spec.Args, &plan); err != nil {
 		return r, notSent(fmt.Errorf("invalid workflow plan; nothing was submitted: %w", err))

@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"net/http/httptest"
 	"path/filepath"
 	"testing"
@@ -479,6 +480,98 @@ func TestProxyParkedChildShowsWaitingForProxy(t *testing.T) {
 		}
 		if time.Now().After(deadline) {
 			t.Fatal("child stayed online after closing its connection")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// A node decides how often its reports alternate, so they must not each cost a
+// synchronous commit. The grace still applies at once, and a disconnect that
+// extends it is durable without waiting for the batched write.
+func TestAlternatingUpdateStatusDoesNotCommitPerPacket(t *testing.T) {
+	g, d, asset := updateStatusFixture(t)
+	s := httptest.NewServer(g.Handler())
+	defer s.Close()
+	id, err := identity.Load(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws := rawPeer(t, s.URL, commonKey, "worker", legacyUser, id)
+	defer func() { _ = ws.CloseNow() }()
+	g.mu.Lock()
+	n := g.nodes[id.ID]
+	n.OS, n.Software = asset.OS, buildinfo.Info{OS: asset.OS, Arch: asset.Arch, Version: "v1"}
+	g.nodes[id.ID] = n
+	c := g.peers[id.ID]
+	g.mu.Unlock()
+	changes := func() (rows int64) {
+		t.Helper()
+		if err := g.db.QueryRow("SELECT total_changes()").Scan(&rows); err != nil {
+			t.Fatal(err)
+		}
+		return rows
+	}
+	stored := func() (n model.Node) {
+		t.Helper()
+		var data []byte
+		if err := g.db.QueryRow("SELECT data FROM nodes WHERE id=?", id.ID).Scan(&data); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(data, &n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	report := func(status update.Status, grace bool) {
+		t.Helper()
+		if !g.receiveUpdateStatus(n, c, model.JSON(status)) {
+			t.Fatal("status rejected", status)
+		}
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		if g.nodes[id.ID].UpdateUntil.IsZero() == grace || g.observed[legacyUser].nodes[id.ID].node.UpdateUntil.IsZero() == grace {
+			t.Fatalf("grace=%v was not applied at once for %+v", grace, status)
+		}
+	}
+	plain := update.Status{ID: d.ID, State: "staged"}
+	held := update.Status{ID: d.ID, State: "staged", Paused: true, ProxyFor: "proxy", LeaseUntil: time.Now().Add(time.Hour)}
+	restarting := update.Status{ID: d.ID, State: "restarting"}
+	applied := update.Status{ID: d.ID, State: "applied", Software: buildinfo.Info{OS: asset.OS, Arch: asset.Arch, Version: d.Manifest.Version}}
+	before := changes()
+	for range 50 {
+		report(held, true)
+		report(plain, true)
+		report(restarting, true)
+		report(applied, false)
+	}
+	// One batched write can fall into a slow run.
+	if rows := changes() - before; rows > 1 {
+		t.Fatalf("200 alternating reports committed %d rows", rows)
+	}
+	flush := func() {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		g.flushPresenceLocked()
+	}
+	report(restarting, true)
+	flush()
+	if stored().UpdateUntil.IsZero() {
+		t.Fatal("batched write lost the restart grace")
+	}
+	report(applied, false)
+	flush()
+	if !stored().UpdateUntil.IsZero() {
+		t.Fatal("batched write kept a cleared grace")
+	}
+	report(held, true)
+	_ = ws.CloseNow()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if n := stored(); !n.Online && !n.UpdateUntil.IsZero() {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("disconnect grace was not committed")
 		}
 		time.Sleep(10 * time.Millisecond)
 	}

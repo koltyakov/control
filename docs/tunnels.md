@@ -38,7 +38,7 @@ Without `--ttl`, a definition remains until disposed. A TTL is measured once fro
 control tunnel start worker db.internal:5432 --listen 127.0.0.1:15432 --id database --ttl 2h
 ```
 
-TTLs accept whole seconds from 1s through 8760h; zero means no expiry. Reconnection, destination restart, client restart, and service restart never renew expiry. Expired definitions cannot bind a listener, even if the host was shut down when they expired. The service removes expired definitions and closes their sockets.
+TTLs accept whole seconds from 1s through 8760h; zero means no expiry. Reconnection, destination restart, client restart, and service restart never renew expiry. Expired definitions cannot bind a listener, even if the host was shut down when they expired. The service removes expired definitions and closes their sockets. Expiry follows the wall clock, also while the host sleeps. If a tunnel expired during sleep, it accepts no connection after the host wakes, and its open sockets and its definition are gone within about five seconds. Starting the same ID in that moment fails and says so.
 
 The service retries listener establishment with backoff from one to 30 seconds. A reverse listener reconnects after its peer stream fails or reaches the receiving node's 24-hour stream limit. A forward listener stays available locally and opens a fresh peer stream for each new socket. It also survives temporary accept errors, such as running out of file descriptors. Gateway sessions reconnect through the existing transport implementation. Interrupted TCP connections are closed, never replayed or resumed; applications must establish new connections themselves. A restored reverse listener can briefly be unavailable while the previous bind is released.
 
@@ -78,7 +78,7 @@ The separate `P.Tun.` column means permanent tunnels and counts this dashboard h
 
 MCP exposes `control_tunnel_start`, `control_tunnel_list`, and `control_tunnel_dispose`. Start requires `id`, `node`, `address`, and a fixed `listen`, with optional `reverse` and `ttlSeconds`. These use the same host service and durable state as the CLI. Explicit local API routing is unsupported for persistent tunnels; use an account login.
 
-The original foreground `control tunnel NODE HOST:PORT` and process-owned MCP `control_forward_start/list/stop` retain their existing lifetimes. Use them for temporary sessions; use the new tunnel commands/tools when the definition must outlive the calling process.
+The original foreground `control tunnel NODE HOST:PORT` and process-owned MCP `control_forward_start/list/stop` retain their existing lifetimes. They stay with the machine that the name meant at the start, like retained tunnels. Use them for temporary sessions; use the new tunnel commands/tools when the definition must outlive the calling process.
 
 ## SOCKS proxies
 

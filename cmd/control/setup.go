@@ -66,6 +66,9 @@ func setupCLI(ctx context.Context, args []string, config string) error {
 	if err := installation.CheckServiceProfile(config, *mode); err != nil {
 		return err
 	}
+	if err := installation.CheckSystemStartup(config, *mode); err != nil {
+		return err
+	}
 	host, _, listenErr := net.SplitHostPort(*listen)
 	if listenErr != nil || (host != "localhost" && !net.ParseIP(host).IsLoopback()) {
 		return errors.New("setup listen address must be a loopback host:port")
@@ -97,7 +100,7 @@ func setupCLI(ctx context.Context, args []string, config string) error {
 	}
 	if key == "" && term.IsTerminal(int(os.Stdin.Fd())) {
 		fmt.Fprint(os.Stderr, "Gateway API key: ")
-		b, err := term.ReadPassword(int(os.Stdin.Fd()))
+		b, err := readHidden(ctx, os.Stdin)
 		fmt.Fprintln(os.Stderr)
 		if err != nil {
 			return err
@@ -250,6 +253,11 @@ func enrollCLI(ctx context.Context, args []string, config string) error {
 	*mode = selectedMode
 	if err := installation.CheckServiceProfile(config, *mode); err != nil {
 		return err
+	}
+	if !*hybridSystem { // Hybrid has its own, stricter check.
+		if err := installation.CheckSystemStartup(config, *mode); err != nil {
+			return err
+		}
 	}
 	if _, err := enrollment.GatewayURL(*link); err != nil {
 		return err

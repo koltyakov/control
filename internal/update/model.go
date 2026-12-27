@@ -44,7 +44,12 @@ type Deployment struct {
 	InFlight        []string             `json:"inFlight,omitempty"`
 	OfflineSince    map[string]time.Time `json:"offlineSince,omitempty"`
 	RecoveryPending map[string]Recovery  `json:"recoveryPending,omitempty"`
-	GatewayState    string               `json:"gatewayState,omitempty"`
+	// Commits describes the unresolved commits. Older gateways did not save it.
+	Commits map[string]Commit `json:"commits,omitempty"`
+	// WentBack holds when nodes last returned to their previous version after a
+	// commit of this deployment. A node that runs the selected one no longer counts.
+	WentBack     map[string]time.Time `json:"wentBack,omitempty"`
+	GatewayState string               `json:"gatewayState,omitempty"`
 	// ReleaseFloor is the newest version ever selected from GitHub. It
 	// survives development pushes so a republished older signed release
 	// cannot roll the fleet back.
@@ -120,6 +125,34 @@ type Status struct {
 	ProxyDrain     bool           `json:"proxyDrain,omitempty"`
 	ProxyFor       string         `json:"proxyFor,omitempty"`
 	ParkUntil      time.Time      `json:"parkUntil,omitzero"`
+	// Restored marks an error after which the node went back to its previous
+	// version, because the selected one did not start.
+	Restored bool `json:"restored,omitempty"`
+}
+
+// Commit identifies the process that a node ran when it received its commit.
+type Commit struct {
+	At       time.Time `json:"at"`
+	Instance string    `json:"instance,omitempty"` // Older nodes do not send it.
+}
+
+// Replaced reports whether a connection belongs to a later process of the node.
+// Without an instance on both sides, a later connection has to do.
+func (c Commit) Replaced(instance string, connected time.Time) bool {
+	if c.Instance != "" && instance != "" {
+		return c.Instance != instance
+	}
+	return connected.After(c.At)
+}
+
+// restoredNotice is part of every failure after which the previous version runs
+// again. A previous version that does not know Restored still reports the text,
+// because the failed version's helper refuses its next attempt with it.
+const restoredNotice = "the previous runtime was started again"
+
+// WentBack reports whether the node returned to its previous version.
+func (s Status) WentBack() bool {
+	return s.State == "error" && !s.Paused && (s.Restored || strings.Contains(s.Error, restoredNotice))
 }
 
 var digestPattern = regexp.MustCompile(`^[a-f0-9]{64}$`)

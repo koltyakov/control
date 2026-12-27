@@ -101,7 +101,7 @@ sudo systemctl reload caddy
 curl -fsS https://control.example.com/healthz
 ```
 
-Caddy obtains and renews the certificate and forwards WebSocket upgrades. DNS and ports 80/443 must be reachable for certificate issuance. If using another reverse proxy, enable long-lived WebSocket connections and stream binary upload/download bodies without whole-file buffering. Permit request bodies up to 128 MiB. The gateway closes a request whose body, other than a binary upload, takes longer than 15 seconds to arrive. Alternatively, Control accepts `--tls-cert` and `--tls-key`, but certificate issuance/renewal then belongs to your deployment.
+Caddy obtains and renews the certificate and forwards WebSocket upgrades. DNS and ports 80/443 must be reachable for certificate issuance. If using another reverse proxy, enable long-lived WebSocket connections and stream binary upload/download bodies without whole-file buffering. Permit request bodies up to 128 MiB. The gateway closes a connection if a declared request body takes longer than 15 seconds to arrive, on every route and before authentication. Only a binary upload with the superuser key can take longer, and it ends if nothing more arrives for 30 seconds. Alternatively, Control accepts `--tls-cert` and `--tls-key`, but certificate issuance/renewal then belongs to your deployment.
 
 ## 6. Provision the first fleet
 

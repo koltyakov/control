@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/koltyakov/control/internal/protocol"
@@ -223,4 +224,57 @@ func benchmarkRelayMarshal(b *testing.B, reuse bool) {
 		*pooled = wire
 		putWriteBuffer(pooled)
 	}
+}
+
+// A direct link's reader waits for room, so a burst of small messages neither
+// closes the link nor loses data.
+func TestPushWaitBlocksUntilRoom(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		for _, size := range []int{1, largePacketSize} { // Bounded by count, then by bytes.
+			c := newConn(t.Context(), nil, nil)
+			const messages = 3 * maxQueuedPackets
+			pushed := 0
+			go func() {
+				for i := range messages {
+					b := make([]byte, size)
+					b[0] = byte(i)
+					if !c.pushWait(b) {
+						t.Error("an open link refused a message")
+						return
+					}
+					pushed++
+				}
+			}()
+			synctest.Wait()
+			if limit := min(maxQueuedPackets, maxQueuedPacketBytes/size); pushed != limit {
+				t.Fatalf("queued %d messages of %d bytes, want %d", pushed, size, limit)
+			}
+			b := make([]byte, size)
+			for i := range messages {
+				if _, err := io.ReadFull(c, b); err != nil || b[0] != byte(i) {
+					t.Fatalf("message %d: %d, %v", i, b[0], err)
+				}
+			}
+			_ = c.Close()
+		}
+	})
+}
+
+func TestPushWaitEndsWithLink(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := newConn(t.Context(), nil, nil)
+		if c.pushWait(nil) || c.pushWait(make([]byte, largePacketSize+1)) {
+			t.Fatal("an invalid message was queued")
+		}
+		for range maxQueuedPackets {
+			c.pushWait([]byte{1})
+		}
+		result := make(chan bool, 1)
+		go func() { result <- c.pushWait([]byte{1}) }()
+		synctest.Wait()
+		_ = c.Close()
+		if <-result {
+			t.Fatal("a closed link queued a message")
+		}
+	})
 }

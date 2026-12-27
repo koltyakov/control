@@ -409,3 +409,33 @@ func TestProxyRelayFencePreservesLiveTrafficAndExpires(t *testing.T) {
 		t.Fatal("lost coordinator fenced child forever")
 	}
 }
+
+// A proxy that went back to its previous version is not prepared for the same
+// release again within the hour, also while its report is missing.
+func TestProxyThatWentBackWaits(t *testing.T) {
+	f := newProxyRolloutFixture(t)
+	d := f.g.updates.Current()
+	if f.tick(t); !stagedStatus(f.g.updateStatus[f.parent]) || len(d.WentBack) != 0 {
+		t.Fatal("unexpected fixture")
+	}
+	s := f.g.updateStatus[f.parent]
+	s.State, s.Error, s.Restored = "error", "fixture failure", true
+	f.g.updateStatus[f.parent] = s
+	for _, reported := range []bool{true, false} {
+		if !reported {
+			delete(f.g.updateStatus, f.parent)
+		}
+		for range 2 {
+			if f.tick(t); f.has(f.parent, "update.offer") {
+				t.Fatalf("offered the failed release again, reported = %v", reported)
+			}
+		}
+	}
+	f.g.updateStatus[f.parent] = s
+	if err := f.g.updates.NodeWentBack(d.ID, f.parent, time.Now().Add(-update.RuntimeRetryDelay)); err != nil {
+		t.Fatal(err)
+	}
+	if f.tick(t); !f.has(f.parent, "update.offer") {
+		t.Fatal("the release was not offered again after an hour", f.sent)
+	}
+}

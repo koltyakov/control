@@ -27,14 +27,14 @@ func (c Client) localRunbooks(ctx context.Context, selector runbooks.Selector, q
 // read never falls back to a different origin after a denied or failed read.
 func (c Client) Runbooks(ctx context.Context, q runbooks.Query) (runbooks.Catalog, error) {
 	if err := q.Validate(); err != nil {
-		return runbooks.Empty(runbooks.Selector{}), err
+		return runbooks.Empty(runbooks.Selector{}), unsent(err)
 	}
 	if q.Source != "" && q.Source != "project" && q.Source != "global" && q.Source != "worker-user" && q.Source != "worker-common" {
-		return runbooks.Catalog{}, errors.New("unknown runbook source")
+		return runbooks.Catalog{}, unsent(errors.New("unknown runbook source"))
 	}
 	workerSource := strings.HasPrefix(q.Source, "worker-")
 	if workerSource && (q.Node == "" || q.Local) {
-		return runbooks.Catalog{}, errors.New("worker runbook sources require node and cannot be read with local: true")
+		return runbooks.Catalog{}, unsent(errors.New("worker runbook sources require node and cannot be read with local: true"))
 	}
 	selector := runbooks.Selector{Node: q.Node}
 	if q.Local || q.Node == "" || q.Source == "project" || q.Source == "global" {

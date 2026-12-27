@@ -2,8 +2,10 @@ package gateway
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/koltyakov/control/internal/identity"
@@ -65,6 +67,58 @@ func TestAccountKeyRecoveryAndRemoval(t *testing.T) {
 	if err := g.db.QueryRow(`SELECT count(*) FROM audit_events WHERE user_id=? AND action IN ('key.revoke','key.reactivate','key.remove') AND json_extract(data,'$.targetId')=?`, alice.ID, id).Scan(&audited); err != nil || audited != 4 {
 		t.Fatal("missing lifecycle history", audited, err)
 	}
+}
+
+func TestFleetKeyLimitCountsRevokedKeysPerFleet(t *testing.T) {
+	g, s := installationFixture(t)
+	alice, a := createTestUser(t, s, "alice")
+	_, b := createTestUser(t, s, "bob")
+	provisionBrowser(t, a, "")
+	owner := browserLogin(t, s.URL, "alice", browserPassword)
+	account := accountKeyID(t, g, alice.ID)
+	last := issueFleetKey(t, a, "last", "").Key.ID
+	g.mu.Lock()
+	for i := range maxFleetKeys - 2 {
+		id := fmt.Sprintf("filler-%d", i)
+		g.keys[id] = keyRecord{APIKey: APIKey{ID: id, UserID: alice.ID, Name: id, Role: roleCommon, Revoked: true}, Hash: id}
+	}
+	g.mu.Unlock()
+	create := func(want int) {
+		t.Helper()
+		for path, body := range map[string]any{
+			"/v1/fleet/keys":       map[string]string{"name": "extra"},
+			"/v1/fleet/keys/issue": map[string]any{"name": "extra", "permissions": []string{"discover"}},
+		} {
+			code, message := vaultHTTP(t, s.URL, a.Key, "POST", path, body)
+			if code != want || want == 409 && !strings.Contains(string(message), "remove revoked keys") {
+				t.Fatalf("%s: HTTP %d %s, want %d", path, code, message, want)
+			}
+		}
+	}
+	create(409)
+	issueFleetKey(t, b, "other fleet", "")
+	// Revoking keeps the record, so only removing it makes room.
+	if err := a.JSON(t.Context(), "DELETE", "/v1/fleet/keys/"+last, nil, nil); err != nil {
+		t.Fatal("revocation at the limit", err)
+	}
+	create(409)
+	// The owner can still replace a compromised account key.
+	owner.request(t, "DELETE", "/console/api/fleet/keys/"+account, nil, 204)
+	owner.request(t, "POST", "/console/api/fleet/account-key", nil, 409)
+	owner.request(t, "DELETE", "/console/api/fleet/keys/"+account+"/record", nil, 204)
+	data, _ := owner.request(t, "POST", "/console/api/fleet/account-key", nil, 200)
+	var issued issuedKey
+	if err := json.Unmarshal(data, &issued); err != nil {
+		t.Fatal(err)
+	}
+	a.Key = issued.Token
+	for _, id := range []string{last, "filler-0"} {
+		if err := a.JSON(t.Context(), "DELETE", "/v1/fleet/keys/"+id+"/record", nil, nil); err != nil {
+			t.Fatal("removal at the limit", err)
+		}
+	}
+	create(200)
+	create(409)
 }
 
 func TestNamedKeyPermissionLists(t *testing.T) {

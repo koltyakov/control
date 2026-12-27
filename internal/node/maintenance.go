@@ -152,4 +152,5 @@ type workConn struct {
 
 func (c *workConn) Close() error { err := c.Conn.Close(); c.once.Do(c.release); return err }
 
-func (c *workConn) CloseWrite() error { return transport.CloseWrite(c.Conn) }
+func (c *workConn) CloseWrite() error          { return transport.CloseWrite(c.Conn) }
+func (c *workConn) Settle(ctx context.Context) { transport.Settle(ctx, c.Conn) }

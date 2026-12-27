@@ -57,12 +57,12 @@ func consoleCLI(ctx context.Context, c client.Admin, args []string) error {
 		password = []byte(strings.TrimSuffix(strings.TrimSuffix(string(password), "\n"), "\r"))
 	} else if term.IsTerminal(int(os.Stdin.Fd())) {
 		fmt.Fprint(os.Stderr, "New browser password: ")
-		password, err = term.ReadPassword(int(os.Stdin.Fd()))
+		password, err = readHidden(ctx, os.Stdin)
 		fmt.Fprintln(os.Stderr)
 		if err == nil {
 			fmt.Fprint(os.Stderr, "Confirm password: ")
 			var confirm []byte
-			confirm, err = term.ReadPassword(int(os.Stdin.Fd()))
+			confirm, err = readHidden(ctx, os.Stdin)
 			fmt.Fprintln(os.Stderr)
 			if err == nil && string(password) != string(confirm) {
 				return errors.New("passwords do not match")

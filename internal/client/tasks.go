@@ -28,6 +28,51 @@ func DecodeTaskSpec(raw json.RawMessage) (model.TaskSpec, error) {
 	return spec, nil
 }
 
+// checkTaskFields applies DecodeTaskSpec to every task that a request carries,
+// also inside a forwarded call or a workflow plan. Preparing such a request
+// encodes its tasks again, which would drop an unknown field without a word. The
+// nodes on the way stay lenient, so that they accept fields of newer releases.
+func checkTaskFields(method string, params json.RawMessage) error {
+	switch method {
+	case "tasks.start", model.TaskCheckMethod:
+		spec, err := DecodeTaskSpec(params)
+		if err != nil {
+			return err
+		}
+		return checkTaskFields(spec.Capability, spec.Args)
+	case "peers.call":
+		var q struct {
+			Method string          `json:"method"`
+			Params json.RawMessage `json:"params"`
+		}
+		if json.Unmarshal(params, &q) != nil {
+			return nil // Reported when the request is prepared.
+		}
+		if err := checkTaskFields(q.Method, q.Params); err != nil {
+			return fmt.Errorf("forwarded %s: %w", q.Method, err)
+		}
+	case "workflow.run":
+		var plan struct {
+			Steps []struct {
+				Name string          `json:"name"`
+				Task json.RawMessage `json:"task"`
+			} `json:"steps"`
+		}
+		if json.Unmarshal(params, &plan) != nil {
+			return nil
+		}
+		for _, step := range plan.Steps {
+			if len(step.Task) == 0 {
+				continue
+			}
+			if err := checkTaskFields("tasks.start", step.Task); err != nil {
+				return fmt.Errorf("workflow step %s: %w", step.Name, err)
+			}
+		}
+	}
+	return nil
+}
+
 // StartTask submits a tracked task under a client-chosen ID. The ID is
 // assigned and validated before sending, so a lost reply can always be
 // reconciled with tasks.get instead of being resubmitted. It returns the
@@ -55,10 +100,16 @@ type TaskSubmitError struct {
 }
 
 func (e *TaskSubmitError) Error() string {
+	// Nothing needs reconciling after a refusal or an unsent request. Both say so
+	// about this submission only: the ID may belong to an earlier task.
 	var rpc *model.RPCError
-	if errors.As(e.Err, &rpc) && rpc.Outcome == model.OutcomeNotAccepted {
-		// The worker refused before accepting; there is nothing to reconcile.
-		return fmt.Sprintf("task %s was not accepted: %v", e.ID, e.Err)
+	if errors.As(e.Err, &rpc) {
+		switch rpc.Outcome {
+		case model.OutcomeNotAccepted:
+			return fmt.Sprintf("this submission of task %s was not accepted: %v", e.ID, e.Err)
+		case "not_sent":
+			return fmt.Sprintf("this submission of task %s was not sent: %v", e.ID, e.Err)
+		}
 	}
 	return fmt.Sprintf("submit task %s; query this ID before retrying: %v", e.ID, e.Err)
 }

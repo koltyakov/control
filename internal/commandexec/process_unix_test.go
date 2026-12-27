@@ -20,6 +20,11 @@ func detachFixture(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 }
 
+// regroupFixture moves a child to its own process group, as timeout(1) does.
+func regroupFixture(cmd *exec.Cmd) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+}
+
 func selfCPU() time.Duration {
 	var usage syscall.Rusage
 	if syscall.Getrusage(syscall.RUSAGE_SELF, &usage) != nil {
@@ -56,21 +61,32 @@ func TestEscapedDescendantOutputIsBounded(t *testing.T) {
 }
 
 func TestTerminationSignalsGroupOnlyOnce(t *testing.T) {
-	for _, killErr := range []error{nil, syscall.EPERM} {
-		t.Run(map[bool]string{true: "success", false: "error"}[killErr == nil], func(t *testing.T) {
-			var calls atomic.Int32
+	unlisted := errors.New("processes unavailable")
+	for name, test := range map[string]struct{ kill, scan error }{"success": {}, "group": {kill: syscall.EPERM}, "session": {scan: unlisted}, "both": {syscall.EPERM, unlisted}} {
+		killErr, scanErr := test.kill, test.scan
+		matches := func(err error) bool {
+			return (err == nil) == (killErr == nil && scanErr == nil) && (killErr == nil || errors.Is(err, killErr)) && (scanErr == nil || errors.Is(err, scanErr))
+		}
+		t.Run(name, func(t *testing.T) {
+			var calls, sessions atomic.Int32
 			owner := &ownership{kill: func(pid int, signal syscall.Signal) error {
 				if pid != -123 || signal != syscall.SIGKILL {
 					t.Error("incorrect process group")
 				}
 				calls.Add(1)
 				return killErr
+			}, killSession: func(leader int) error {
+				if leader != 123 {
+					t.Error("incorrect session")
+				}
+				sessions.Add(1)
+				return scanErr
 			}}
 			process := &os.Process{Pid: 123}
 			var callers sync.WaitGroup
 			for range 32 {
 				callers.Go(func() {
-					if err := owner.terminate(process); !errors.Is(err, killErr) {
+					if err := owner.terminate(process); !matches(err) {
 						t.Errorf("termination error changed: %v", err)
 					}
 				})
@@ -78,8 +94,8 @@ func TestTerminationSignalsGroupOnlyOnce(t *testing.T) {
 			callers.Wait()
 			// Simulate CommandContext's late cancellation after Wait has reaped
 			// the helper. No real process identity is signalled by this test.
-			if err := owner.terminate(process); !errors.Is(err, killErr) || calls.Load() != 1 {
-				t.Fatalf("late cancellation sent another group kill: calls=%d err=%v", calls.Load(), err)
+			if err := owner.terminate(process); !matches(err) || calls.Load() != 1 || sessions.Load() != 1 {
+				t.Fatalf("late cancellation killed again: group=%d session=%d err=%v", calls.Load(), sessions.Load(), err)
 			}
 		})
 	}

@@ -73,6 +73,12 @@ func LegacyUpdateUserBootstrap(ctx context.Context, config, launcher, directory 
 	return userPowerShellOutput(ctx, userTaskScript(config, legacyUpdateUserCheck(config, launcher, directory)+"Write-Output $task.Actions[0].Execute"))
 }
 
+// RestartLegacyUpdateUserTask starts the unchanged legacy task after a failed
+// migration.
+func RestartLegacyUpdateUserTask(ctx context.Context, config, launcher, directory string) error {
+	return userPowerShell(ctx, userTaskScript(config, legacyUpdateUserCheck(config, launcher, directory)+startUserTaskWhenStopped))
+}
+
 const legacyTaskDefinition = `
 $scheduler = New-Object -ComObject 'Schedule.Service'
 $scheduler.Connect()

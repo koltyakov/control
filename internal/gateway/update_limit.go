@@ -77,8 +77,20 @@ func (g *Gateway) newCommitGate(d *update.Deployment, now time.Time) *commitGate
 	g.commitSince = since
 	for id, recovery := range d.RecoveryPending {
 		// An intent of an earlier release says nothing about this one, and a
-		// connected node did not get lost.
-		if recovery.DeploymentID == d.ID && g.peers[id] == nil && !g.nodes[id].Online && !g.machineStates[id].Unregistered {
+		// connected node did not get lost. On Windows it may have gone back, which
+		// is only known from its first report.
+		c := g.peers[id]
+		lost := c == nil && !g.nodes[id].Online ||
+			g.nodes[id].OS == "windows" && (c == nil || d.Commits[id].Replaced(c.instance, c.since))
+		if recovery.DeploymentID == d.ID && lost && !g.machineStates[id].Unregistered {
+			add(id, true)
+		}
+	}
+	// A machine that went back by itself is as clear a sign as one that is gone.
+	for id := range d.WentBack {
+		n := g.nodes[id]
+		asset, ok := d.Manifest.Asset(n.OS, n.Software.Arch)
+		if !g.machineStates[id].Unregistered && (!ok || !update.IsSoftwareCurrent(n.Software, d.Manifest.Version, asset)) {
 			add(id, true)
 		}
 	}
@@ -132,7 +144,7 @@ func (c *commitGate) halted(platforms map[string]bool) error {
 	parts := make([]string, 0, len(platforms))
 	for _, key := range slices.Sorted(maps.Keys(platforms)) {
 		names := slices.Sorted(maps.Values(c.platforms[key].overdue))
-		parts = append(parts, fmt.Sprintf("%s stopped: %s did not come back after updating to %s", key, strings.Join(names, " and "), c.version))
+		parts = append(parts, fmt.Sprintf("%s stopped: %s did not come back after updating to %s, or went back to the previous version", key, strings.Join(names, " and "), c.version))
 	}
-	return errors.New(strings.Join(parts, "; ") + ". Other machines on a stopped platform keep their version until one of these returns or a newer release is published")
+	return errors.New(strings.Join(parts, "; ") + ". Other machines on a stopped platform keep their version until one of these runs it or a newer release is published")
 }

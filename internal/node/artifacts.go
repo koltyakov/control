@@ -215,6 +215,14 @@ func (n *Node) holdArtifactLocked(a storedArtifact, owner string) error {
 	return store.Write(n.artifactPath(a.ID)+".json", a)
 }
 
+// contentStored reports whether a record still has its content. Something else
+// may have removed or truncated the file, and storing the same bytes again must
+// then repair it instead of only holding the record.
+func (n *Node) contentStored(a model.Artifact) bool {
+	info, err := os.Lstat(n.artifactPath(a.ID))
+	return err == nil && info.Mode().IsRegular() && info.Size() == a.Size
+}
+
 type transferLock struct {
 	taken chan struct{}
 	refs  int
@@ -307,7 +315,7 @@ func (n *Node) importArtifactPinned(ctx context.Context, reader io.Reader, name 
 	}()
 	defer func() { _ = f.Close() }()
 	hash := sha256.New()
-	budget := &artifactBudgetWriter{node: n, writer: f}
+	budget := &artifactBudgetWriter{node: n, writer: f, name: filepath.Base(f.Name())}
 	size, err := io.Copy(activityWriter{writer: io.MultiWriter(budget, hash), counter: &activity.bytes}, contextReader{ctx, reader})
 	if err != nil {
 		return model.Artifact{}, nil, err
@@ -328,19 +336,23 @@ func (n *Node) importArtifactPinned(ctx context.Context, reader io.Reader, name 
 		return model.Artifact{}, nil, err
 	}
 	defer unlock()
-	if existing, e := n.reusableArtifactLocked(ctx, id); e == nil {
+	existing, missing := n.reusableArtifactLocked(ctx, id)
+	if missing != nil && !errors.Is(missing, os.ErrNotExist) {
+		return model.Artifact{}, nil, missing
+	}
+	if missing == nil {
 		if err = n.holdArtifactLocked(existing, owner); err != nil {
 			return model.Artifact{}, nil, err
 		}
+		if n.contentStored(existing.Artifact) {
+			return existing.Artifact, n.pinArtifactLocked(id), nil
+		}
+	}
+	if err = n.publishArtifactData(f.Name(), id); err != nil {
+		return model.Artifact{}, nil, err
+	}
+	if missing == nil {
 		return existing.Artifact, n.pinArtifactLocked(id), nil
-	} else if !errors.Is(e, os.ErrNotExist) {
-		return model.Artifact{}, nil, e
-	}
-	if err = n.removeArtifactData(n.artifactPath(id)); err != nil {
-		return model.Artifact{}, nil, err
-	}
-	if err = os.Rename(f.Name(), n.artifactPath(id)); err != nil {
-		return model.Artifact{}, nil, err
 	}
 	a := model.Artifact{Node: n.Identity.ID, ID: id, Name: name, Size: size, SHA256: id, Created: time.Now().UTC()}
 	if err = store.Write(n.artifactPath(id)+".json", storedArtifact{Artifact: a, Owners: []string{owner}}); err != nil {
@@ -529,6 +541,9 @@ func (n *Node) Download(ctx context.Context, a model.Artifact, offset int64, des
 	return err
 }
 
+// pausedTransfer begins every failure that leaves a changed partial.
+const pausedTransfer = "transfer paused at resumable partial"
+
 func (n *Node) pullArtifact(ctx context.Context, a model.Artifact) (_ model.Artifact, err error) {
 	activity := n.beginActivity(ctx, "operation", "artifacts.pull", "", a.Node)
 	defer func() { activity.finish(err) }()
@@ -543,16 +558,27 @@ func (n *Node) pullArtifact(ctx context.Context, a model.Artifact) (_ model.Arti
 	defer unlock()
 	owner := n.artifactOwner(ctx)
 	activity.phase("checking local cache")
-	local, err := n.reusableArtifactLocked(ctx, a.ID)
-	if err == nil {
-		err = n.holdArtifactLocked(local, owner)
-		return local.Artifact, err
+	local, missing := n.reusableArtifactLocked(ctx, a.ID)
+	if missing != nil && !errors.Is(missing, os.ErrNotExist) {
+		return model.Artifact{}, missing
 	}
-	if !errors.Is(err, os.ErrNotExist) {
-		return model.Artifact{}, err
+	if missing == nil {
+		if err = n.holdArtifactLocked(local, owner); err != nil || n.contentStored(local.Artifact) {
+			return local.Artifact, err
+		}
+	}
+	if missing == nil && a.Node != n.Identity.ID && a.Node != n.Config.Name {
+		// What is left of the content is of no use, and a nearly exhausted
+		// budget could not take its replacement besides.
+		if err = n.removeArtifactData(n.artifactPath(a.ID)); err != nil {
+			return model.Artifact{}, err
+		}
 	}
 	if a.Node == n.Identity.ID || a.Node == n.Config.Name {
-		return model.Artifact{}, err
+		if missing == nil {
+			missing = errors.New("the stored content of this artifact is missing; export it again")
+		}
+		return model.Artifact{}, missing
 	}
 	if err := os.MkdirAll(filepath.Dir(n.artifactPath(a.ID)), 0700); err != nil {
 		return model.Artifact{}, err
@@ -571,11 +597,10 @@ func (n *Node) pullArtifact(ctx context.Context, a model.Artifact) (_ model.Arti
 		if err = f.Truncate(0); err != nil {
 			return model.Artifact{}, err
 		}
-		n.artifactBudgetMu.Lock()
-		n.artifactUsed -= offset
-		n.artifactBudgetMu.Unlock()
 		offset = 0
 	}
+	// Something else may have removed or shortened the partial.
+	n.chargeArtifact(partial, offset)
 	// Hash while receiving so a completed download is not read a second time.
 	// A resumed transfer hashes only its retained prefix first.
 	hash := sha256.New()
@@ -589,8 +614,8 @@ func (n *Node) pullArtifact(ctx context.Context, a model.Artifact) (_ model.Arti
 		}
 	}
 	activity.phase("receiving")
-	if err = n.Download(ctx, a, offset, io.MultiWriter(&artifactBudgetWriter{node: n, writer: f}, hash)); err != nil {
-		return model.Artifact{}, fmt.Errorf("transfer paused at resumable partial: %w", err)
+	if err = n.Download(ctx, a, offset, io.MultiWriter(&artifactBudgetWriter{node: n, writer: f, name: filepath.Base(partial)}, hash)); err != nil {
+		return model.Artifact{}, model.Uncertain(fmt.Errorf(pausedTransfer+": %w", err))
 	}
 	activity.phase("verifying checksum")
 	if hex.EncodeToString(hash.Sum(nil)) != a.SHA256 && offset > 0 {
@@ -598,23 +623,17 @@ func (n *Node) pullArtifact(ctx context.Context, a model.Artifact) (_ model.Arti
 		// example after a producer-side change. Refetch once from offset zero
 		// instead of failing staging on a partial that can never verify.
 		activity.phase("refetching after resumed checksum mismatch")
-		size, err := f.Seek(0, io.SeekEnd)
-		if err == nil {
-			err = f.Truncate(0)
-		}
-		if err == nil {
-			_, err = f.Seek(0, io.SeekStart)
-		}
-		if err != nil {
+		if err = f.Truncate(0); err != nil {
 			return model.Artifact{}, err
 		}
-		n.artifactBudgetMu.Lock()
-		n.artifactUsed -= size
-		n.artifactBudgetMu.Unlock()
+		n.chargeArtifact(partial, 0)
+		if _, err = f.Seek(0, io.SeekStart); err != nil {
+			return model.Artifact{}, err
+		}
 		hash.Reset()
 		activity.phase("receiving")
-		if err = n.Download(ctx, a, 0, io.MultiWriter(&artifactBudgetWriter{node: n, writer: f}, hash)); err != nil {
-			return model.Artifact{}, fmt.Errorf("transfer paused at resumable partial: %w", err)
+		if err = n.Download(ctx, a, 0, io.MultiWriter(&artifactBudgetWriter{node: n, writer: f, name: filepath.Base(partial)}, hash)); err != nil {
+			return model.Artifact{}, model.Uncertain(fmt.Errorf(pausedTransfer+": %w", err))
 		}
 		activity.phase("verifying checksum")
 	}
@@ -631,11 +650,11 @@ func (n *Node) pullArtifact(ctx context.Context, a model.Artifact) (_ model.Arti
 	}
 	// Already serialized on this artifact's transfer lock (see above);
 	// the global artifactMu is not held through the synced write.
-	if err = n.removeArtifactData(n.artifactPath(a.ID)); err != nil {
+	if err = n.publishArtifactData(partial, a.ID); err != nil {
 		return model.Artifact{}, err
 	}
-	if err = os.Rename(partial, n.artifactPath(a.ID)); err != nil {
-		return model.Artifact{}, err
+	if missing == nil {
+		return local.Artifact, nil
 	}
 	a.Node, a.Grant, a.Created = n.Identity.ID, "", time.Now().UTC()
 	return a, store.Write(n.artifactPath(a.ID)+".json", storedArtifact{Artifact: a, Owners: []string{owner}})
@@ -736,7 +755,7 @@ func (n *Node) artifactMethod(ctx context.Context, caller, method string, args j
 			return nil, store.Write(n.artifactPath(q.ID)+".json", stored)
 		}
 		if n.artifactReferenced(q.ID) {
-			return nil, errors.New("artifact is referenced by retained tasks; prune those tasks before deleting it")
+			return nil, errors.New("artifact is referenced by retained tasks; it can be deleted after task retention (taskRetentionHours, maxRetainedTasks) removes them")
 		}
 		if n.artifactGranted(q.ID) || n.artifactReading(q.ID) {
 			return nil, errors.New("artifact has an active grant or reader")
@@ -826,6 +845,20 @@ func (n *Node) artifactMethod(ctx context.Context, caller, method string, args j
 		}
 		var delivered model.Artifact
 		err = n.Call(ctx, peer.ID, "artifacts.pull", map[string]any{"artifact": a}, &delivered)
+		if err != nil && notAccepted(err) {
+			// An older recipient passes on the outcome of its download alone. It
+			// has begun if it asked for the content or could not send that request.
+			// Nobody can tell once the grant expired, as it is not found then.
+			n.delegationMu.Lock()
+			s := n.delegations[g.ID]
+			if s == nil || s.asked || !n.delegationLiveLocked(s, time.Now()) || errors.Is(err, model.ErrReplied) && model.ErrorResponse(err).Outcome == "not_sent" {
+				err = model.Uncertain(err)
+			} else {
+				// Nobody can use the grant, and it would keep the artifact.
+				n.removeDelegationLocked(g.ID)
+			}
+			n.delegationMu.Unlock()
+		}
 		return delivered, err
 	}
 	return nil, errors.New("unknown artifact method")

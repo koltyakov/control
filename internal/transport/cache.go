@@ -46,10 +46,12 @@ const (
 // Data-channel bytes a sender may queue before waiting. Pion counts bytes
 // until they are acknowledged, so this caps in-flight data per channel. A
 // 1 MiB cap held a 141 ms path near 40 Mbps even without loss; matching the
-// receiver's SCTP window removes that ceiling. The low mark refills early.
+// receiver's SCTP window removes that ceiling. Below the low mark a waiting
+// sender continues. A low mark of 1 MiB let the path run dry on every cycle,
+// which halved the throughput of a simulated 140 ms path.
 const (
 	channelBufferedMax = maxSCTPReceive
-	channelBufferedLow = channelBufferedMax / 4
+	channelBufferedLow = channelBufferedMax / 4 * 3
 )
 
 type lookupEntry struct {

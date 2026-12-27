@@ -100,7 +100,7 @@ Enter your gateway account key at the hidden prompt. Login validates it through 
 
 A superuser login also persists gateway-scoped update authorization in `update-admin.json`. A later normal account login does not erase it. `make update` reuses this authorization without asking for a key; an ordinary account alone still lacks gateway-wide update permission. See [development updates](updates.md#push-from-a-development-machine).
 
-For automation, pipe a key into `control login --gateway URL --key-stdin`. Login also accepts `--api-key` or the existing credential environment variables. Subsequent gateway commands use the saved login without a local node. Use `control keys create NAME --role orchestrator-enroll` for a single key that can enroll a machine with `control setup`, discover peers and run CLI/MCP work. Use `--role orchestrator` for discovery and work without enrollment. Both support tunnels, Wake-on-LAN and [Control Vault](vault.md). Creating installation invitations with `control machines add` requires a fleet administrator.
+For automation, pipe a key into `control login --gateway URL --key-stdin`. Login also accepts `--api-key` or the existing credential environment variables. `--help` and usage errors name those variables but never print their values. Ctrl-C at a hidden prompt ends the command and restores the terminal. Subsequent gateway commands use the saved login without a local node. Use `control keys create NAME --role orchestrator-enroll` for a single key that can enroll a machine with `control setup`, discover peers and run CLI/MCP work. Use `--role orchestrator` for discovery and work without enrollment. Both support tunnels, Wake-on-LAN and [Control Vault](vault.md). Creating installation invitations with `control machines add` requires a fleet administrator.
 
 ## Standalone CLI and MCP
 
@@ -239,6 +239,14 @@ sudo loginctl enable-linger "$USER"
 This keeps the existing user identity and workspace and does not run the node as root. Reconnect and run `control service start --mode user` if needed. Linger does not preserve a desktop session or GUI access after logout.
 
 System context installs boot-time startup independent of logins. On Linux it installs a profile-scoped systemd unit under `/etc/systemd/system`, with `multi-user.target`. On macOS it installs a profile-scoped LaunchDaemon under `/Library/LaunchDaemons` in launchd's system domain. Both run as root and require sudo. Generated commands pipe the installer into `sudo bash`, default the executable directory to `/usr/local/bin`, and use `/var/lib/control` on Linux or `/Library/Application Support/control` on macOS for the profile, state, and workspace. Commands and unrestricted providers therefore have root authority. Use this only for a trusted fleet. System startup has no access to your interactive desktop session.
+
+Because the service runs as root, `control setup`, `control enroll` and a first `control service start` refuse System startup when a user other than root could change what it runs. Control checks every directory above the launcher, the profile and `<dataDir>/runtime/control`, following symbolic links. Each must belong to root and must not be writable by other users or by a group other than group 0. The error names the first directory that fails, before anything is written, a key is issued or an invitation is used. The default paths of generated commands pass on a standard system. These do not:
+
+- `~/.local/bin`, the default of a manual `sudo control setup --service system` on macOS. Set `CONTROL_INSTALL_DIR=/usr/local/bin` and `CONTROL_HOME="/Library/Application Support/control"`.
+- `/usr/local/bin` on Intel Macs where Homebrew has given it to your account. Set `CONTROL_INSTALL_DIR` to a root-owned directory, for example `/usr/local/lib/control`.
+- A directory that is writable by the macOS `admin` group, such as `/Applications`.
+
+An installation that is already registered keeps working: starting it again prints a warning instead, and stop, uninstall and managed updates do not check. The check reads owners and permission bits, not access control lists.
 
 Windows System context uses the existing automatic LocalService service and requires Administrator PowerShell. User context uses the installing user's login task. Windows retains its existing profile-preserving migration behavior.
 

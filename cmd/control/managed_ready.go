@@ -39,7 +39,7 @@ func signalManagedReady(ctx context.Context) error {
 		return nil
 	}
 	var marker managedReady
-	if err := store.Read(filepath.Join(dir, "runtime-starting.json"), &marker); err != nil {
+	if err := store.Read(filepath.Join(dir, update.RuntimeStartingFile), &marker); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
@@ -53,5 +53,5 @@ func signalManagedReady(ctx context.Context) error {
 	}
 	// The serving process owns runtime.lock here. Consume this pointer before a
 	// later handoff can publish another one; helpers remove only their own ack.
-	return os.Remove(filepath.Join(dir, "runtime-starting.json"))
+	return os.Remove(filepath.Join(dir, update.RuntimeStartingFile))
 }

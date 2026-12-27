@@ -192,7 +192,7 @@ func TestDashboardPreservesHybridGroupingDuringPeerEnrichment(t *testing.T) {
 func TestObservedActivitiesReusesFreshCache(t *testing.T) {
 	query := model.PoolActivityQuery{Recent: 5}
 	want := model.PoolActivitySnapshot{Nodes: []model.NodeActivitySnapshot{{ID: "n1", Status: "ready"}}}
-	c := Client{pool: &poolActivityCache{key: "\x00\x00\x00" + string(model.JSON(query)), snapshot: model.JSON(want), at: time.Now()}}
+	c := Client{pool: &poolActivityCache{key: "\x00\x00\x00" + string(model.JSON(query)), readings: map[string]*activityReading{"": {data: model.JSON(want), ready: true, at: time.Now()}}}}
 	got, err := c.observedActivities(context.Background(), query, "")
 	if err != nil {
 		t.Fatal(err)
@@ -243,9 +243,7 @@ func TestObservationCacheCoalescesAndScopesRequests(t *testing.T) {
 	if err != nil || got.Nodes[0].ID != "Bearer second" || calls.Load() != 2 {
 		t.Fatal("credentials reused another cache entry", got, err)
 	}
-	c.pool.mu.Lock()
-	c.pool.at = time.Now().Add(-poolActivityTTL)
-	c.pool.mu.Unlock()
+	expireReadings(c)
 	if _, err := c.observedActivities(t.Context(), model.PoolActivityQuery{}, "gateway"); err != nil || calls.Load() != 3 {
 		t.Fatal("expired observation reused", err)
 	}

@@ -22,6 +22,10 @@ import (
 	"github.com/koltyakov/control/internal/transport"
 )
 
+// tunnelExpiryCheck bounds how long a tunnel that expired while the host slept
+// keeps its sockets after it wakes. It accepts no new ones by then.
+const tunnelExpiryCheck = 5 * time.Second
+
 type retainedTunnel struct {
 	info    PersistentTunnelInfo // Protected by tunnelService.mu.
 	forward *Forward
@@ -234,7 +238,7 @@ func (m *tunnelService) list() []PersistentTunnelInfo {
 	infos := []PersistentTunnelInfo{}
 	for _, e := range m.entries {
 		info := e.info
-		if !info.Expires.IsZero() && !time.Now().Before(info.Expires) {
+		if info.expired() {
 			continue
 		}
 		if e.forward != nil {
@@ -321,6 +325,9 @@ func (m *tunnelService) existingLocked(spec PersistentTunnelSpec) (PersistentTun
 		if e.info.PersistentTunnelSpec != spec {
 			return PersistentTunnelInfo{}, true, errors.New("tunnel ID already has a different specification")
 		}
+		if e.info.expired() {
+			return PersistentTunnelInfo{}, true, errors.New("tunnel with this ID has expired and is being removed; start it again to create a new one")
+		}
 		return e.info, true, nil
 	}
 	if len(m.entries) >= maxForwards {
@@ -352,8 +359,9 @@ func (m *tunnelService) disposeEntry(id string, expected *retainedTunnel) error 
 	return nil
 }
 
-// expire sleeps until the nearest tunnel TTL instead of polling; tunnels
-// without a TTL need no timer at all.
+// expire removes tunnels whose TTL has passed. It looks at the clock now and
+// then, since a timer for the whole TTL is late by the time the host slept.
+// Tunnels without a TTL need no timer at all.
 func (m *tunnelService) expire() {
 	defer m.wg.Done()
 	timer := time.NewTimer(time.Hour)
@@ -371,7 +379,7 @@ func (m *tunnelService) expire() {
 		var due <-chan time.Time
 		if !next.IsZero() {
 			// A past deadline means the last disposal failed; retry each second.
-			wait := time.Until(next)
+			wait := min(time.Until(next), tunnelExpiryCheck)
 			if wait <= 0 {
 				wait = time.Second
 			}
@@ -383,26 +391,32 @@ func (m *tunnelService) expire() {
 			return
 		case <-m.expiryWake:
 			timer.Stop()
-		case now := <-due:
+		case <-due:
 			m.mu.Lock()
 			expired := map[string]*retainedTunnel{}
 			for id, e := range m.entries {
-				if !e.info.Expires.IsZero() && !now.Before(e.info.Expires) {
+				if e.info.expired() {
 					expired[id] = e
 				}
 			}
 			m.mu.Unlock()
 			for id, entry := range expired {
+				entry.cancel() // Its deadline may be late too, and the write may fail.
 				// A concurrently disposed/recreated ID must not expire its replacement.
-				_ = m.disposeEntry(id, entry) // Failed writes retry; the deadline already closed the listener.
+				_ = m.disposeEntry(id, entry) // Failed writes retry.
 			}
 		}
 	}
 }
 
 func (m *tunnelService) run(e *retainedTunnel) {
+	expired := func() bool {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		return e.info.expired()
+	}
 	delay := time.Second
-	for e.ctx.Err() == nil {
+	for e.ctx.Err() == nil && !expired() {
 		// The target is an immutable ID, never a replacement using the same name.
 		c := m.client()
 		setup, cancel := context.WithTimeout(e.ctx, 15*time.Second)
@@ -416,7 +430,7 @@ func (m *tunnelService) run(e *retainedTunnel) {
 		if err == nil {
 			spec := e.info.ForwardSpec
 			spec.Node = e.info.NodeID
-			forward, err = c.StartForward(setup, spec)
+			forward, err = c.startForward(setup, spec, expired)
 		}
 		cancel()
 		if err == nil {

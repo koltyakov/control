@@ -75,6 +75,16 @@ func (a *Updater) prune(ctx context.Context) error {
 			retainPath(runtime.Path)
 		}
 	}
+	// The updater starts before the service listens, and a failure until then
+	// still needs the previous binary.
+	var starting struct {
+		SHA256 string `json:"sha256"`
+	}
+	if err := store.Read(filepath.Join(a.options.Dir, RuntimeStartingFile), &starting); err == nil && starting.SHA256 == a.options.Software.SHA256 {
+		return nil
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) && !store.Damaged(err) {
+		return fmt.Errorf("read %s for node update cleanup: %w", RuntimeStartingFile, err)
+	}
 	root, err := os.OpenRoot(a.options.Dir)
 	if err != nil {
 		return err

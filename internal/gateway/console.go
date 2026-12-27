@@ -335,7 +335,12 @@ const (
 	consoleUserFailures   = 10
 	consoleSourceFailures = 60
 	consoleGlobalFailures = 120
+	// consoleAttemptEntries bounds recorded sources and usernames. Usernames
+	// with a password are recorded beyond it, at most one entry per account.
 	consoleAttemptEntries = 4090
+	// consoleRefusalTime is how long a refused sign-in takes. It covers one
+	// password verification.
+	consoleRefusalTime = 250 * time.Millisecond
 	// consoleUserSessions bounds one username's sessions so a single account
 	// cannot exhaust the gateway-wide session table.
 	consoleUserSessions = 32
@@ -344,8 +349,11 @@ const (
 // consoleLoginAllowed checks failure budgets before password verification.
 // Admission state is bounded and independent of the gateway mutation lock.
 // A username without recent failures is never locked out by shared source or
-// global budgets that other clients exhausted.
-func (g *Gateway) consoleLoginAllowed(r *http.Request, username string) bool {
+// global budgets that other clients exhausted. Invented usernames can fill the
+// table, and then only those with a password, known, still prove a clean
+// history. Such an admission is reserved: it must not show that the account
+// exists, because any other unrecorded username is refused.
+func (g *Gateway) consoleLoginAllowed(r *http.Request, username string, known bool) (allowed, reserved bool) {
 	host, _, _ := net.SplitHostPort(r.RemoteAddr)
 	now := time.Now()
 	g.console.mu.Lock()
@@ -353,26 +361,30 @@ func (g *Gateway) consoleLoginAllowed(r *http.Request, username string) bool {
 	g.pruneConsoleAttemptsLocked(now)
 	user, recorded := g.console.attempts["user:"+username]
 	if user.Count >= consoleUserFailures {
-		return false
+		return false, false
 	}
-	// A full table cannot record new usernames, so an unrecorded name only
-	// proves a clean history while there is room.
 	if !recorded && len(g.console.attempts) < consoleAttemptEntries {
-		return true
+		return true, false
 	}
-	return g.console.attempts["ip:"+host].Count < consoleSourceFailures && g.console.attempts["global"].Count < consoleGlobalFailures
+	if g.console.attempts["ip:"+host].Count < consoleSourceFailures && g.console.attempts["global"].Count < consoleGlobalFailures {
+		return true, false
+	}
+	reserved = known && !recorded
+	return reserved, reserved
 }
 
-// consoleLoginFailed records one failed verification.
-func (g *Gateway) consoleLoginFailed(r *http.Request, username string) {
+// consoleLoginFailed records one failed verification. A known username is
+// recorded even in a full table, so its reserved admission is used up.
+func (g *Gateway) consoleLoginFailed(r *http.Request, username string, known bool) {
 	host, _, _ := net.SplitHostPort(r.RemoteAddr)
 	now := time.Now()
 	g.console.mu.Lock()
 	defer g.console.mu.Unlock()
 	g.pruneConsoleAttemptsLocked(now)
-	for _, key := range []string{"global", "ip:" + host, "user:" + username} {
+	account := "user:" + username
+	for _, key := range []string{"global", "ip:" + host, account} {
 		a, ok := g.console.attempts[key]
-		if !ok && len(g.console.attempts) >= consoleAttemptEntries {
+		if !ok && len(g.console.attempts) >= consoleAttemptEntries && (!known || key != account) {
 			continue
 		}
 		if a.Count == 0 {
@@ -391,15 +403,34 @@ func (g *Gateway) pruneConsoleAttemptsLocked(now time.Time) {
 	}
 }
 
-func (g *Gateway) consoleVerifier(w http.ResponseWriter) bool {
+func (g *Gateway) tryConsoleVerifier() bool {
 	select {
 	case g.console.verify <- struct{}{}:
 		return true
 	default:
-		w.Header().Set("Retry-After", "5")
-		http.Error(w, "password verification busy; try again shortly", http.StatusTooManyRequests)
 		return false
 	}
+}
+
+func (g *Gateway) consoleVerifier(w http.ResponseWriter) bool {
+	if g.tryConsoleVerifier() {
+		return true
+	}
+	w.Header().Set("Retry-After", "5")
+	http.Error(w, "password verification busy; try again shortly", http.StatusTooManyRequests)
+	return false
+}
+
+// refuseConsoleLogin answers a throttled sign-in that began at start. Neither
+// the answer nor its timing tells whether a password was verified, which only
+// happens for usernames that exist once the failure table is full.
+func refuseConsoleLogin(w http.ResponseWriter, r *http.Request, start time.Time) {
+	select {
+	case <-time.After(time.Until(start.Add(consoleRefusalTime))):
+	case <-r.Context().Done():
+	}
+	w.Header().Set("Retry-After", "900")
+	http.Error(w, "too many login attempts; try again later", http.StatusTooManyRequests)
 }
 
 func (g *Gateway) consoleLogin(w http.ResponseWriter, r *http.Request) {
@@ -413,33 +444,36 @@ func (g *Gateway) consoleLogin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid login request", http.StatusBadRequest)
 		return
 	}
+	start := time.Now()
 	g.mu.Lock()
 	q.Username = g.storedLoginLocked(q.Username)
-	g.mu.Unlock()
-	if !g.consoleLoginAllowed(r, q.Username) {
-		w.Header().Set("Retry-After", "900")
-		http.Error(w, "too many login attempts; try again later", http.StatusTooManyRequests)
-		return
-	}
-	if !g.consoleVerifier(w) {
-		return
-	}
-	defer func() { <-g.console.verify }()
-	g.mu.Lock()
 	p, exists := g.console.passwords[q.Username]
 	u := g.users[p.UserID]
 	g.mu.Unlock()
+	allowed, reserved := g.consoleLoginAllowed(r, q.Username, exists)
+	if !allowed || reserved && !g.tryConsoleVerifier() {
+		refuseConsoleLogin(w, r, start)
+		return
+	}
+	if !reserved && !g.consoleVerifier(w) {
+		return
+	}
 	if !exists {
 		p = consolePassword{Salt: make([]byte, 16), Hash: make([]byte, 32)}
 	}
 	match := passwordMatches(q.Password, p)
+	<-g.console.verify
 	if !match || !exists || u.Disabled || u.ID == "" || (p.Role == "superuser" && g.superuser == "") {
 		g.counters.authFailures.Add(1)
-		g.consoleLoginFailed(r, q.Username)
+		g.consoleLoginFailed(r, q.Username, exists)
 		g.mu.Lock()
 		// A failed write must not change the response an attacker observes.
 		_ = g.commit(change{audit: []AuditEvent{signInEvent(r, q.Username, p.UserID, false)}})
 		g.mu.Unlock()
+		if reserved {
+			refuseConsoleLogin(w, r, start)
+			return
+		}
 		http.Error(w, "incorrect username or password", http.StatusUnauthorized)
 		return
 	}
@@ -558,12 +592,14 @@ func (g *Gateway) consolePasswordHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c, browser := r.Context().Value(consoleContextKey{}).(consoleContext)
-	if browser && c.Username == username && !g.consoleLoginAllowed(r, username) {
-		http.Error(w, "too many password attempts; try again later", http.StatusTooManyRequests)
-		return
+	if browser && c.Username == username {
+		if allowed, _ := g.consoleLoginAllowed(r, username, existed); !allowed {
+			http.Error(w, "too many password attempts; try again later", http.StatusTooManyRequests)
+			return
+		}
 	}
 	if browser && c.Username == username && (!passwordMatches(q.CurrentPassword, old) || c.Revision != old.Revision) {
-		g.consoleLoginFailed(r, username)
+		g.consoleLoginFailed(r, username, existed)
 		http.Error(w, "current password is incorrect", http.StatusForbidden)
 		return
 	}

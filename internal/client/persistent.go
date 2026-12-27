@@ -38,6 +38,12 @@ type PersistentTunnelInfo struct {
 	LastError string    `json:"lastError,omitempty"`
 }
 
+// expired compares the wall clock, because timers stand still while the host
+// sleeps.
+func (i PersistentTunnelInfo) expired() bool {
+	return !i.Expires.IsZero() && !time.Now().Before(i.Expires)
+}
+
 type persistentAccess struct {
 	root   string
 	launch func(context.Context, string) error
@@ -99,14 +105,14 @@ func validatePersistentTunnel(spec PersistentTunnelSpec) error {
 func (c Client) StartPersistentTunnel(ctx context.Context, spec PersistentTunnelSpec) (PersistentTunnelInfo, error) {
 	var info PersistentTunnelInfo
 	if err := validatePersistentTunnel(spec); err != nil {
-		return info, err
+		return info, unsent(err)
 	}
 	dir, err := c.tunnelDirectory()
 	if err != nil {
-		return info, err
+		return info, unsent(err)
 	}
 	if err = c.ensureTunnelService(ctx, dir, true); err != nil {
-		return info, err
+		return info, unsent(err)
 	}
 	err = tunnelRequest(ctx, dir, http.MethodPost, "/tunnels", spec, &info)
 	return info, err
@@ -133,11 +139,11 @@ func (c Client) PersistentTunnels(ctx context.Context) ([]PersistentTunnelInfo, 
 func (c Client) DisposePersistentTunnel(ctx context.Context, id string) error {
 	// IDs are also URL path components. Never accept a path supplied by the caller.
 	if err := validatePersistentTunnel(PersistentTunnelSpec{ID: id, ForwardSpec: ForwardSpec{Node: "validate", Address: "127.0.0.1:1", Listen: "127.0.0.1:1"}}); err != nil {
-		return err
+		return unsent(err)
 	}
 	dir, err := c.tunnelDirectory()
 	if err != nil {
-		return err
+		return unsent(err)
 	}
 	if _, err = os.Stat(filepath.Join(dir, "service.json")); os.IsNotExist(err) {
 		return nil
@@ -145,7 +151,7 @@ func (c Client) DisposePersistentTunnel(ctx context.Context, id string) error {
 		return err
 	}
 	if err = c.ensureTunnelService(ctx, dir, false); err != nil {
-		return err
+		return unsent(err)
 	}
 	return tunnelRequest(ctx, dir, http.MethodDelete, "/tunnels/"+id, nil, nil)
 }
@@ -256,7 +262,7 @@ func tunnelRequest(ctx context.Context, dir, method, path string, params, result
 	defer h.CloseIdleConnections()
 	resp, err := h.Do(req)
 	if err != nil {
-		return err
+		return unsentDial(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {

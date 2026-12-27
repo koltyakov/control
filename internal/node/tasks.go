@@ -217,13 +217,13 @@ func specDigest(spec model.TaskSpec) string {
 func (n *Node) submittedLocked(id, owner, digest string) (taskPayload, bool, error) {
 	if old := n.tasks[id]; old != nil {
 		if old.Owner != owner || n.taskDigestLocked(old) != digest {
-			return taskPayload{}, true, errors.New("task ID already used with a different owner or specification")
+			return taskPayload{}, true, errTaskIDUsed
 		}
 		return n.payloadLocked(old), true, nil
 	}
 	if pruned, ok := n.tombstones[id]; ok {
 		if pruned.Owner != owner || pruned.Spec != digest {
-			return taskPayload{}, true, errors.New("task ID already used with a different owner or specification")
+			return taskPayload{}, true, errTaskIDUsed
 		}
 		return taskPayload{task: pruned.task()}, true, nil
 	}
@@ -233,8 +233,16 @@ func (n *Node) submittedLocked(id, owner, digest string) (taskPayload, bool, err
 	return taskPayload{}, false, nil
 }
 
+// usedTaskID marks a refusal because another task, or one that cannot be
+// compared, already has the submitted ID.
+type usedTaskID struct{ error }
+
+func (e usedTaskID) Unwrap() error { return e.error }
+
+var errTaskIDUsed error = usedTaskID{errors.New("task ID already used with a different owner or specification; this submission was refused, but a task with this ID exists and may have run: read it with tasks.get, or submit this work under a new ID")}
+
 func damagedTaskError(id string) error {
-	return fmt.Errorf("the record of task %s is damaged, so its owner and outcome are unknown and it may have run; inspect external effects before submitting the work under a new ID (kept as dataDir/tasks/%s.json%s)", id, id, store.AsideSuffix)
+	return usedTaskID{fmt.Errorf("the record of task %s is damaged, so its owner and outcome are unknown and it may have run; inspect external effects before submitting the work under a new ID (kept as dataDir/tasks/%s.json%s)", id, id, store.AsideSuffix)}
 }
 
 // temporaryRefusal marks a refused submission that recorded nothing and can

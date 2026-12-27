@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"io"
 	"net/http"
 	"strings"
 	"sync"
@@ -17,6 +18,10 @@ const gatewayDrainWindow = 30 * time.Second
 // bodyReadTimeout bounds reading a whole request body, however slowly it
 // arrives. Every body except a binary upload is a small JSON object.
 const bodyReadTimeout = 15 * time.Second
+
+// uploadStallTimeout bounds each wait for more of a binary upload. Binaries
+// take as long as the link needs while they keep making progress.
+const uploadStallTimeout = 30 * time.Second
 
 // RelayDrainRequest is a bounded, gateway-authenticated transport instruction.
 // It never cancels a stream and expires even if its resume packet is lost.
@@ -49,6 +54,7 @@ type gatewayMaintenance struct {
 
 func (g *Gateway) maintenanceHandler(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		limitBodyRead(w, r)
 		// Protect admitted mutations and executable delivery. Observation and
 		// WebSocket registration must not perpetually renew the HTTP blocker.
 		protected := r.Method != http.MethodGet && r.Method != http.MethodHead ||
@@ -67,28 +73,46 @@ func (g *Gateway) maintenanceHandler(next http.Handler) http.Handler {
 		m.mu.Unlock()
 		if protected {
 			defer func() { m.mu.Lock(); m.httpActive--; m.mu.Unlock() }()
-			limitBodyRead(w, r)
 		}
 		next.ServeHTTP(w, r)
 	})
 }
 
-// limitBodyRead keeps a client that stops sending from holding the restart
-// fence, including before authentication. The deadline is absolute, so a slow
-// trickle cannot renew it, and it never limits the handler's own work: the
-// server clears it on reaching the end of the body, before it starts watching
-// for a disconnect that would cancel the request context. Until then it must
-// stay, because the server also discards what a handler left unread.
+// limitBodyRead keeps a client that stops sending from holding its connection
+// or the restart fence, including before authentication. It covers every route
+// and method, because the server also waits for a body that no handler reads.
+// The deadline is absolute, so a slow trickle cannot renew it, and it never
+// limits the handler's own work: the server clears it on reaching the end of
+// the body, before it starts watching for a disconnect that would cancel the
+// request context. Until then it must stay, because the server also discards
+// what a handler left unread. Taking over the connection for a WebSocket clears
+// it too.
 func limitBodyRead(w http.ResponseWriter, r *http.Request) {
-	// Binary uploads take as long as the link needs, and only the superuser
-	// gets as far as sending one.
-	upload := r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/v1/admin/updates/blobs/")
-	if r.ContentLength == 0 || upload {
+	if r.ContentLength == 0 {
 		return
 	}
 	// Writers without deadline support, such as test recorders, have no
 	// connection to stall.
 	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(bodyReadTimeout))
+}
+
+// uploadBody replaces the request's absolute body deadline with one that each
+// read renews. Only a handler that has authenticated the sender may use it.
+type uploadBody struct {
+	io.ReadCloser
+	conn *http.ResponseController
+	done bool
+}
+
+func (b *uploadBody) Read(p []byte) (int, error) {
+	// After the end of the body, the server watches the same connection for a
+	// disconnect. A deadline would look like one.
+	if !b.done {
+		_ = b.conn.SetReadDeadline(time.Now().Add(uploadStallTimeout))
+	}
+	n, err := b.ReadCloser.Read(p)
+	b.done = b.done || err != nil
+	return n, err
 }
 
 func relayIdentity(from, to, session string) (relayKey, bool) {

@@ -147,7 +147,7 @@ func vaultCLI(ctx context.Context, marker *vaultstore.Marker, args []string) err
 		}
 		code = entry.Code
 	}
-	key, err := vaultApprovalKey(marker)
+	key, err := vaultApprovalKey(ctx, marker)
 	if err != nil {
 		return err
 	}
@@ -182,7 +182,7 @@ func vaultCLI(ctx context.Context, marker *vaultstore.Marker, args []string) err
 	}
 	// A displayed request is not consent. The passphrase proof authorizes this
 	// grant, while the confirmation lets the user reject a misleading label.
-	if err := confirmVault(marker, code, selected.Label, ttl); err != nil {
+	if err := confirmVault(ctx, marker, code, selected.Label, ttl); err != nil {
 		return err
 	}
 	entry, err := session.GrantEntry(ctx, key, *selected, ttl)
@@ -264,12 +264,17 @@ func vaultTTYOutput(input *os.File) (*os.File, func(), error) {
 	return output, func() { _ = output.Close() }, nil
 }
 
-func readVaultSecret(prompt string) ([]byte, error) {
+func readVaultSecret(ctx context.Context, prompt string) ([]byte, error) {
 	f, err := openVaultTTY()
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = f.Close() }()
+	interrupted := false
+	defer func() {
+		if !interrupted { // Otherwise a read is still blocked on f.
+			_ = f.Close()
+		}
+	}()
 	output, done, err := vaultTTYOutput(f)
 	if err != nil {
 		return nil, err
@@ -278,8 +283,9 @@ func readVaultSecret(prompt string) ([]byte, error) {
 	if _, err := fmt.Fprint(output, prompt); err != nil {
 		return nil, err
 	}
-	password, err := term.ReadPassword(int(f.Fd()))
+	password, err := readHidden(ctx, f)
 	_, _ = fmt.Fprintln(output)
+	interrupted = errors.Is(err, errPromptInterrupted)
 	if err != nil {
 		clear(password)
 		return nil, err
@@ -287,7 +293,7 @@ func readVaultSecret(prompt string) ([]byte, error) {
 	return password, nil
 }
 
-func confirmVault(marker *vaultstore.Marker, code, label string, ttl time.Duration) error {
+func confirmVault(ctx context.Context, marker *vaultstore.Marker, code, label string, ttl time.Duration) error {
 	f, err := openVaultTTY()
 	if err != nil {
 		return err
@@ -302,19 +308,28 @@ func confirmVault(marker *vaultstore.Marker, code, label string, ttl time.Durati
 		vaultwire.SanitizeLabel(code), vaultwire.SanitizeLabel(label), marker.Gateway, ttl); err != nil {
 		return err
 	}
-	var b [16]byte
-	n, err := f.Read(b[:])
-	if err != nil && !errors.Is(err, io.EOF) {
+	answer, _, err := awaitPrompt(ctx, func() ([]byte, error) {
+		var b [16]byte
+		n, err := f.Read(b[:])
+		if errors.Is(err, io.EOF) {
+			err = nil
+		}
+		return b[:n], err
+	})
+	if errors.Is(err, errPromptInterrupted) {
+		_, _ = fmt.Fprintln(output)
+	}
+	if err != nil {
 		return err
 	}
-	if strings.TrimSpace(string(b[:n])) != "yes" {
+	if strings.TrimSpace(string(answer)) != "yes" {
 		return errors.New("approval cancelled; no grant issued")
 	}
 	return nil
 }
 
-func vaultApprovalKey(marker *vaultstore.Marker) (ed25519.PrivateKey, error) {
-	password, err := readVaultSecret("Vault passphrase: ")
+func vaultApprovalKey(ctx context.Context, marker *vaultstore.Marker) (ed25519.PrivateKey, error) {
+	password, err := readVaultSecret(ctx, "Vault passphrase: ")
 	if err != nil {
 		return nil, err
 	}

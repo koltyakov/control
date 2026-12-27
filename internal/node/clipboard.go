@@ -156,7 +156,7 @@ func (n *Node) clipboardAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	peer, result, err := n.open(ctx, target, method, q)
 	if err != nil {
-		_ = writeFrame(conn, model.Response{Error: err.Error()})
+		_ = writeFrame(conn, model.ErrorResponse(err))
 		return
 	}
 	defer func() { _ = peer.Close() }()

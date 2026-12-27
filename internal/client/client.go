@@ -34,6 +34,7 @@ type Client struct {
 	// eventSessions shares one hint-receiving session between followers.
 	eventSessions *eventSessions
 	eventSupport  *eventSupport
+	tagSupport    *tagSupport
 }
 
 // WithLifetime owns local listeners and streams until Close or cancellation.
@@ -46,6 +47,9 @@ func (c Client) WithLifetime(ctx context.Context) Client {
 	}
 	if c.eventSupport == nil {
 		c.eventSupport = &eventSupport{}
+	}
+	if c.tagSupport == nil {
+		c.tagSupport = &tagSupport{}
 	}
 	return c
 }
@@ -87,7 +91,13 @@ func (c Client) Call(ctx context.Context, target, method string, params any, res
 
 func (c Client) call(ctx context.Context, target, method string, params any, result any) error {
 	if method == model.ShellOpenMethod {
-		return errors.New("use control shell for interactive shell streams")
+		return unsent(errors.New("use control shell for interactive shell streams"))
+	}
+	switch method {
+	case "tasks.start", model.TaskCheckMethod, "peers.call", "workflow.run":
+		if err := checkTaskFields(method, model.JSON(params)); err != nil {
+			return notSent(err)
+		}
 	}
 	// Resolve workflow select/each targets before any grant or submission, on
 	// every route, so no coordinator or worker ever chooses machines.
@@ -115,16 +125,16 @@ func (c Client) call(ctx context.Context, target, method string, params any, res
 	}
 	peer, err := c.backend(ctx)
 	if err != nil {
-		return err
+		return unsent(err)
 	}
 	if peer != nil {
 		if c.routing.cfg.AccountRouting && target != "" {
 			destination, err := lookupTarget(ctx, peer, target)
 			if err != nil {
-				return err
+				return unsent(err)
 			}
 			if !destination.InstructionDelegation {
-				return errors.New("target does not support instruction-bound delegation; upgrade it before executing work")
+				return unsent(errors.New("target does not support instruction-bound delegation; upgrade it before executing work"))
 			}
 			// Use the identity just checked, not a cached session for a former
 			// registration that had the same routing name.
@@ -133,7 +143,7 @@ func (c Client) call(ctx context.Context, target, method string, params any, res
 		target = pinnedTarget(ctx, target)
 		prepared, grants, err := prepareDelegations(ctx, peer, target, method, model.JSON(params))
 		if err != nil {
-			return err
+			return unsent(err)
 		}
 		ctx = model.WithDelegations(ctx, grants)
 		receipt, err := peerCallWithReceipt(ctx, peer, target, method, prepared, result)
@@ -149,20 +159,25 @@ func (c Client) call(ctx context.Context, target, method string, params any, res
 		if plan.HasAlways() {
 			var capabilities []model.Capability
 			if err := c.call(ctx, target, "capabilities.list", nil, &capabilities); err != nil {
-				return err
+				return unsent(err)
 			}
 			if !model.WorkflowAlwaysSupported(capabilities) {
-				return errWorkflowAlwaysUnsupported
+				return unsent(errWorkflowAlwaysUnsupported)
 			}
 		}
 	}
 	resp, err := c.request(ctx, "/v1/call", model.APICall{Target: pinnedTarget(ctx, target), Method: method, Params: model.JSON(params)})
 	if err != nil {
-		return fmt.Errorf("local node API: %w", err)
+		return unsentDial(fmt.Errorf("local node API: %w", err))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("local node API: %s", resp.Status)
+		err := fmt.Errorf("local node API: %s", resp.Status)
+		if resp.StatusCode == http.StatusUnauthorized {
+			// The node checks the token before it reads the request.
+			return model.OperationError(err, model.OutcomeNotAccepted)
+		}
+		return err
 	}
 	if reply, ok := result.(*exactReply); ok {
 		return reply.receive(resp.Body)

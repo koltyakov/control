@@ -226,7 +226,7 @@ func (f *Forward) serveHTTPSRequest(c Client, w http.ResponseWriter, r *http.Req
 		f.proxyPlainHTTP(c, w, r, address)
 		return
 	}
-	upstream, err := c.tunnel(ctx, f.info.Node, r.Host, openProxyPeerTCP)
+	upstream, err := c.tunnel(ctx, f.info.NodeID, r.Host, openProxyPeerTCP)
 	if err != nil {
 		f.writeHTTPSProxyError(w, r, err)
 		return
@@ -244,7 +244,7 @@ func (f *Forward) proxyPlainHTTP(c Client, w http.ResponseWriter, r *http.Reques
 		DialContext: func(context.Context, string, string) (net.Conn, error) {
 			// Transport may let a dial outlive a request for connection reuse.
 			// This connection instead belongs to the incoming request.
-			return c.tunnel(r.Context(), f.info.Node, address, openProxyPeerTCP)
+			return c.tunnel(r.Context(), f.info.NodeID, address, openProxyPeerTCP)
 		},
 		DisableKeepAlives: true, DisableCompression: true,
 		ResponseHeaderTimeout: 30 * time.Second, MaxResponseHeaderBytes: 64 << 10,
@@ -321,8 +321,12 @@ func relayHTTPSConnect(w http.ResponseWriter, request io.ReadCloser, upstream ne
 	}()
 	// Only the handler writes the response. A client END_STREAM still lets
 	// the origin reply; an origin EOF completes this HTTP response.
-	_, _ = io.Copy(flushingProxyWriter{Writer: w, controller: controller}, upstream)
+	_, err := io.Copy(flushingProxyWriter{Writer: w, controller: controller}, upstream)
 	_ = upstream.Close()
 	_ = request.Close()
 	<-sent
+	if err != nil {
+		// Returning would end the response as if it were complete.
+		panic(http.ErrAbortHandler)
+	}
 }

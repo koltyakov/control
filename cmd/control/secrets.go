@@ -164,8 +164,11 @@ func secretsCLI(ctx context.Context, args []string, profile string, tokenOverrid
 				return errors.New("enter secrets in a terminal or use --stdin outside an AI conversation")
 			}
 			fmt.Fprint(os.Stderr, "Secret value: ")
-			b, err = term.ReadPassword(int(os.Stdin.Fd()))
+			b, err = readHidden(ctx, os.Stdin)
 			fmt.Fprintln(os.Stderr)
+		}
+		if errors.Is(err, errPromptInterrupted) {
+			return err
 		}
 		if err != nil {
 			return errors.New("cannot read secret value")

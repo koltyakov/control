@@ -87,6 +87,22 @@ func fleetVaultUnavailable(err error) error {
 	return &model.RPCError{Code: model.FleetVaultUnavailable, Outcome: model.OutcomeNotAccepted, Message: "fleet vault decision unavailable; new peer work was refused before admission: " + err.Error(), Cause: err}
 }
 
+// lookupCaller reads the gateway's record of the machine or client that sent a
+// request. The gateway knows a client only while it is connected, so one that is
+// just reconnecting is unknown although its direct session still works. The
+// refusal tells it that nothing was accepted and that it may ask again.
+func (n *Node) lookupCaller(ctx context.Context, caller string) (model.Node, error) {
+	peer, err := n.Peer.Lookup(ctx, caller)
+	if err == nil || ctx.Err() != nil {
+		return peer, err
+	}
+	err = fmt.Errorf("the gateway does not currently confirm the caller, which may be reconnecting: %w", err)
+	if n.fleetVaultEnforced() {
+		return peer, fleetVaultUnavailable(err)
+	}
+	return peer, model.OperationError(err, model.OutcomeNotAccepted)
+}
+
 // gatewayOutage marks an error as the gateway's failure to answer, as opposed to
 // an answer that is no decision. Only standing rules distinguish them.
 type gatewayOutage struct{ error }

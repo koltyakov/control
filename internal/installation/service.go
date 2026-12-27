@@ -137,6 +137,11 @@ func Service(ctx context.Context, operation, binary, config, mode string) error 
 		if err = CheckServiceProfile(config, mode); err != nil {
 			return err
 		}
+		if mode == "system" && !cfg.HybridSystem {
+			if err = checkSystemStart(binary, config, cfg); err != nil {
+				return err
+			}
+		}
 		if err = rememberInstallation(ctx, binary, config, mode, cfg); err != nil {
 			return err
 		}

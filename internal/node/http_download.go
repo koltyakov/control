@@ -161,9 +161,9 @@ func (n *Node) admitDownload(length int64) error {
 		return nil
 	}
 	n.artifactBudgetMu.Lock()
-	available := n.Config.MaxArtifactBytes - n.artifactUsed
+	available := n.artifactBudgetLocked(length)
 	n.artifactBudgetMu.Unlock()
-	if n.Config.MaxArtifactBytes > 0 && length > available {
+	if length > available {
 		return errors.New("HTTP response exceeds the artifact storage budget; release unused artifacts or increase maxArtifactBytes")
 	}
 	usage, err := disk.Usage(n.Config.DataDir)

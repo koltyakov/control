@@ -15,7 +15,7 @@ import (
 func (c Client) reverseListener(ctx context.Context, target, listen string) (net.Listener, error) {
 	peer, err := c.backend(ctx)
 	if err != nil {
-		return nil, err
+		return nil, unsent(err)
 	}
 	var conn net.Conn
 	var address string

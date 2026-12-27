@@ -12,6 +12,8 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+func regroupFixture(*exec.Cmd) {}
+
 func detachFixture(_ *exec.Cmd) {}
 
 func selfCPU() time.Duration {

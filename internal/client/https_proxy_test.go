@@ -14,6 +14,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/koltyakov/control/internal/transport"
 )
 
 func TestHTTPSForwardValidation(t *testing.T) {
@@ -197,5 +199,35 @@ func TestHTTPSForward(t *testing.T) {
 				t.Fatalf("proxy did not release requests on stop: %+v", got)
 			}
 		})
+	}
+}
+
+// A tunnel that breaks must not end the CONNECT response like a complete one.
+func TestHTTPSConnectAbortsIncompleteResponse(t *testing.T) {
+	for _, complete := range []bool{true, false} {
+		server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			origin, stream := net.Pipe()
+			go func() {
+				conn := transport.NewDuplexConn(origin)
+				_, _ = conn.Write([]byte("partial"))
+				if complete {
+					_ = conn.CloseWrite()
+				}
+				_ = conn.Close()
+			}()
+			relayHTTPSConnect(w, r.Body, transport.NewDuplexConn(stream))
+		}))
+		server.EnableHTTP2 = true
+		server.StartTLS()
+		response, err := server.Client().Get(server.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := io.ReadAll(response.Body)
+		_ = response.Body.Close()
+		server.Close()
+		if string(data) != "partial" || (err == nil) != complete || response.ProtoMajor != 2 {
+			t.Errorf("complete=%v: read %q over %s, error %v", complete, data, response.Proto, err)
+		}
 	}
 }

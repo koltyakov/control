@@ -122,6 +122,7 @@ type connection struct {
 	writeBuffer       []byte // Owned exclusively by writePackets.
 	writing           socketWrite
 	cancel            context.CancelFunc // Ends the connection.
+	since             time.Time          // When it was registered.
 	gone              chan struct{}      // Closed once it is unregistered.
 	instance          string             // From the login, as is attempt.
 	attempt           uint64
@@ -210,8 +211,8 @@ type Gateway struct {
 	auditPending     int
 	auditPruneFleets map[string]bool
 	auditPruneFailed bool
-	// presenceDirty holds nodes whose last-seen time or LAN proofs changed but
-	// are not yet persisted. Caller holds g.mu.
+	// presenceDirty holds nodes whose last-seen time, update grace or LAN proofs
+	// changed but are not yet persisted. Caller holds g.mu.
 	presenceDirty  map[string]bool
 	presenceCancel context.CancelFunc
 	presenceWG     sync.WaitGroup
@@ -622,7 +623,7 @@ func (g *Gateway) connectPeer(w http.ResponseWriter, r *http.Request, client boo
 		_ = ws.Close(websocket.StatusTryAgainLater, "new identity rate limit reached")
 		return
 	}
-	c := &connection{client: client, cancel: cancel, gone: make(chan struct{}), instance: hello.Instance, attempt: hello.Attempt, ws: ws, out: make(chan *protocol.Packet, relayQueuePackets),
+	c := &connection{client: client, cancel: cancel, since: time.Now(), gone: make(chan struct{}), instance: hello.Instance, attempt: hello.Attempt, ws: ws, out: make(chan *protocol.Packet, relayQueuePackets),
 		keyID: p.KeyID, userID: p.UserID, heartbeat: hello.GatewayHeartbeat, relayDrain: hello.RelayDrain, eventHints: hello.EventHints, pong: make(chan string, 1), probe: make(chan struct{}, 1), lanDiscovery: n.LANDiscovery, machineStatePush: n.MachineStatePush && !client, lockUnenforced: !client && !n.FleetVaultCheck, relay: newRelayScheduler(),
 		queues: &packetQueues{local: packetBudget{limit: relayQueueBytes}, global: &g.admission.packets, account: &reservation.account.packets, rejected: g.admission}}
 	if !client && n.LANDiscovery {
@@ -793,10 +794,7 @@ func (g *Gateway) connectPeer(w http.ResponseWriter, r *http.Request, client boo
 					slog.Warn("persist machine disconnect", "node", n.ID, "error", err)
 				}
 			} else {
-				if g.presenceDirty == nil {
-					g.presenceDirty = map[string]bool{}
-				}
-				g.presenceDirty[n.ID] = true
+				g.markPresenceDirtyLocked(n.ID)
 			}
 			// Presence is volatile even if last-seen persistence failed.
 			g.publishObservations(n.ID)
@@ -1104,6 +1102,15 @@ func (g *Gateway) servePackets(ctx context.Context, ws *websocket.Conn, c *conne
 
 // presenceFlushInterval bounds how much last-seen history a crash can lose.
 const presenceFlushInterval = 30 * time.Second
+
+// markPresenceDirtyLocked schedules a node record for the next batched write.
+// Caller holds g.mu.
+func (g *Gateway) markPresenceDirtyLocked(id string) {
+	if g.presenceDirty == nil {
+		g.presenceDirty = map[string]bool{}
+	}
+	g.presenceDirty[id] = true
+}
 
 func (g *Gateway) runPresenceFlush(ctx context.Context) {
 	ticker := time.NewTicker(presenceFlushInterval)

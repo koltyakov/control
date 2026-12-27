@@ -139,7 +139,10 @@ func updateUserTaskCheck(runtime, config string) string {
 // RestartUpdateUserTask waits for the old instance to leave Task Scheduler, then
 // starts once. The temporary updater must be outside the task's process job.
 func RestartUpdateUserTask(ctx context.Context, config, runtime string) error {
-	script := updateUserTaskCheck(runtime, config) + `
+	return userPowerShell(ctx, userTaskScript(config, updateUserTaskCheck(runtime, config)+startUserTaskWhenStopped))
+}
+
+const startUserTaskWhenStopped = `
 $deadline = [DateTime]::UtcNow.AddSeconds(30)
 while ($task.State -eq 'Running') {
   if ([DateTime]::UtcNow -ge $deadline) { throw 'Control login task did not stop' }
@@ -148,5 +151,3 @@ while ($task.State -eq 'Running') {
 }
 Start-ScheduledTask -TaskPath '\' -TaskName $name
 `
-	return userPowerShell(ctx, userTaskScript(config, script))
-}

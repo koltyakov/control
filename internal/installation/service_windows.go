@@ -93,6 +93,11 @@ func WindowsServiceName(config string) string {
 	return "ControlNode-" + profileName(config)
 }
 
+// Windows System startup runs as LocalService, not as an administrator. Hybrid
+// checks its LocalSystem companion separately.
+func CheckSystemStartup(_, _ string) error              { return nil }
+func checkSystemStart(_, _ string, _ node.Config) error { return nil }
+
 // CheckServiceMode checks elevation before setup issues credentials or enrollment
 // consumes an invitation. Process-only development installations need no elevation.
 func CheckServiceMode(mode string) error {

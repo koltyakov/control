@@ -1270,6 +1270,8 @@ The rule that starts and grants are never repeated is refined by [D251](#d251-a-
 
 ## D142: Invocation-owned one-shot command descendants
 
+The Unix process group as the unit of cleanup is superseded by [D263](#d263-command-cleanup-covers-the-whole-session).
+
 Terminate ordinary descendants of `exec.run`, `agent.run` and configured subprocess providers before releasing invocation admission, on completion as well as cancellation. These are one-shot commands, not daemon launchers. Persistent services belong to an OS service manager or an explicit persistent adapter. Browser/desktop adapters and configured MCP sessions retain their separate documented lifetimes.
 
 Re-execute a temporary helper from the running binary. Its private status channel reports the requested program's exit code independently of helper termination. A private gate prevents requested execution until ownership is established and detects parent exit. Unix keeps the helper as a live process-group leader until the parent kills the group before reaping it, preventing process-group ID reuse. Windows assigns the gated helper to a parent-owned kill-on-close Job Object before opening the gate. Nested job assignment failure rejects the invocation; there is no uncontained fallback, breakaway flag or elevated launch.
@@ -1427,6 +1429,8 @@ A User context cannot inspect a common runbook store inside a root-only System s
 Task acceptance, waits and cancellation repeated the caller's specification, including inline scripts, on every response. CLI and MCP results now omit `spec` unless `--spec` or `includeSpec` asks for it; the worker protocol is unchanged. Compact machine listings omit `lastSeen` for online machines, where the gateway value is the connection time and suggested inactivity.
 
 ## D161: WebRTC socket buffers and data-channel send window
+
+The 1 MiB refill mark and the unchanged receive window for uploads are superseded by [D264](#d264-uploads-get-the-same-window-as-downloads).
 
 Between two one-vCPU Linux servers 141 ms apart, Control's connection test reached 12–17 Mbps while plain TCP on the same path reached 112–115 Mbps. The CPU was not the limit: each receiving host dropped 29–234 datagrams per transfer in its 208 KiB default UDP receive buffer, and every drop collapsed the SCTP congestion window, which recovers slowly at that RTT. A standalone Pion data channel with Control's SCTP settings reproduced the baseline. Larger socket buffers alone removed the drops and reached 31–42 Mbps; the remaining limit was the 1 MiB data-channel send cap, about one cap per round trip. Buffers of 2–8 MiB with a 4 MiB cap reached 54–83 Mbps without drops. A 4 MiB cap with default buffers was slower, because it lost more packets.
 
@@ -2217,3 +2221,101 @@ The login is now `admin`, and activity uses that name for its actions and fleet.
 New accounts cannot be called `admin`. Where an account already has that name, it keeps it, and the superuser login stays `@operator` on that gateway. Letting the superuser login take the name would send the account's owner to a different login.
 
 Only the displayed name changed. The database keeps `@operator` and the `legacy` ID, so no migration is needed and an older gateway can still open it. Clients may send either name. A newer client cannot select `admin` by name on an older gateway, but omitting the name still works there.
+
+## D258: Clients cannot hold gateway resources without progress
+
+A request that declares a body and never sends it kept its connection open, on routes that do not read a body and before authentication. The 15-second limit on a request body now covers every route. Only a binary upload with the superuser key can take longer. It ends if nothing more arrives for 30 seconds, instead of never.
+
+One fleet can store 1,024 issued keys. Revoked keys count until they are removed, because the limit protects the database and not the number of active clients. The account key counts too. An owner at the limit can still replace a compromised one after removing its record.
+
+A node chooses how often it reports its update status. Each change of the display grace cost a synchronous commit under the gateway mutex, so one node could slow down all fleets. These changes now apply in memory and join the batched last-seen write. A disconnect that extends the grace still commits at once, since that is when it matters. This refines [D048](#d048-managed-update-display-grace).
+
+## D259: A full login-failure map does not lock accounts out
+
+The map that records failed sign-ins is bounded. Someone could fill it with invented usernames, and then an account without failures could no longer prove its clean history. The map now has room for every username with a password beyond that bound.
+
+This makes the gateway treat existing and invented usernames differently in that state, so the answer must not show it. Both get the same HTTP 429 after at least 250 milliseconds, whether a password was checked or not. The alternative, checking a password for every invented username, would let anyone keep the verifier busy.
+
+## D260: Failed approvals cannot delay the revocation of a Vault grant
+
+All local processes share the Vault broker's limit of ten failed approvals per minute. A process that spends it on purpose could keep the user from ending a grant. Revoking an active grant is now exempt from that limit.
+
+Each failed attempt is a guess at the approval passphrase, so the exemption needs a bound of its own. After three failed attempts to revoke a grant during such a pause, the grant ends. A local process can therefore end a grant by guessing, which is the safe direction. It learns nothing beyond those three guesses.
+
+## D261: Restore the previous Windows version after a failed update
+
+The temporary updater stages the new image before it stops the old version, so a full disk no longer interrupts a node that works. If the new version does not confirm its startup, the updater restores the previous selection and starts it once, unless a runtime still holds the data directory. This supersedes the rule against automatic rollback in [D065](#d065-remove-obsolete-node-binaries-after-successful-startup) for Windows. Linux and macOS replace the process in place and leave no helper that could restore anything, so they still do not roll back.
+
+A restored machine comes back, and the limit on machines lost per platform would not count it. A bad release could then have gone through the fleet, failing on each machine in turn. Restored machines therefore count toward that limit until they run the release. The gateway saves them with the deployment, because a status is lost when the connection or the gateway restarts. The same build waits one hour before a machine tries it again. A previous version from before this decision cannot report that it was restored, but it does pass on the helper's error text, so the gateway also recognizes that text. Without that text, one rule remains: a Windows machine that restarted after its commit, accepts work and still runs the previous version went back. Elsewhere nothing goes back by itself, so the rule would be wrong there. A new version that runs but cannot reach the gateway is left alone, because starting the previous one beside it would make two owners of one data directory.
+
+## D262: Refuse Unix System startup from paths that other users can change
+
+A System service runs as root. If another user can replace its launcher or a directory above it, that user becomes root. Registration now requires that only root controls the launcher, the profile and the data directory, including what symbolic links lead to.
+
+Existing registrations only warn. Refusing to start them would stop healthy machines on their next restart, without anyone there to correct it. The check reads owners and permission bits, not access control lists.
+
+## D263: Command cleanup covers the whole session
+
+The cleanup of [D142](#d142-invocation-owned-one-shot-command-descendants) signalled one process group. `timeout` and shells with job control put their children in groups of their own, so these survived a cancelled task and kept running unobserved. On Unix the helper now leads a session, and cleanup ends every process in it. The scan repeats until it finds nothing new, because a process can create another one before it ends. If processes cannot be listed or a signal fails, the command reports incomplete cleanup instead of success. Processes that the node's account may not signal are the exception, as with the group signal.
+
+A program that calls `setsid` leaves the session and survives, as before. A Linux subreaper would also catch those, but it would end services that a command starts on purpose, and macOS has no equivalent.
+
+## D264: Uploads get the same window as downloads
+
+The larger upload window in this decision is superseded by [D268](#d268-uploads-keep-the-1-mib-window). The change to the sender's buffer remains.
+
+An upload was limited to one 1 MiB window per round trip, a quarter of a download's. The accepting side did not know what a session was for, and 448 forwarded sockets with 4 MiB each would be too much. Interactive callers already mark their sessions in pinned TLS, so the accepting side now gives every other direct session 4 MiB. This needs no new negotiation, and old callers benefit too. An old caller does not mark its interactive sessions either, but those are limited to 128 streams. Relayed sessions keep 1 MiB, because relay credit bounds them more tightly anyway.
+
+A sender that waits for buffer space now continues at 3 MiB instead of 1 MiB. With the lower mark, the path ran empty between refills.
+
+A simulated path with a 140 ms round trip and no loss gave these rates for repeated transfers on one connection:
+
+| | Before | After |
+| --- | --- | --- |
+| Upload | 55 Mbps | 121–129 Mbps |
+| Download | 43–77 Mbps | 121–134 Mbps |
+
+This helps on clean paths only. With 0.02% packet loss, SCTP's congestion window limits the rate long before the receive window does, and neither change made a difference at 30 ms or 140 ms.
+
+The larger window can add waiting time for interactive traffic on a slow uplink. In a simulation at 10 Mbps it added nothing measurable, and at 40 Mbps about 20 ms at the 90th percentile.
+
+## D265: A forwarded connection ends when both sides have everything
+
+After both directions of a forwarded connection had ended, the first side to finish closed its stream. Yamux then resets the stream after five seconds and discards what is still unread, so a client that read slowly got a truncated response that looked complete. Now each side sends one more empty record when it has delivered everything, and closes once the other side has done the same or closed. Older peers ignore the record and close when they are done, so no negotiation is needed.
+
+A socket that did not get all of its data is reset instead of closed. Protocols that end a response by closing could not tell a broken transfer from a finished one.
+
+A full queue on a direct link now makes its reader wait instead of closing the link, because SCTP already slows the sender down. A link to the relay shares one WebSocket with others and cannot wait, so it keeps the rule to close on overflow.
+
+## D266: Refusals report what they prove
+
+Callers must not repeat work with an uncertain outcome, so an outcome of `unknown` for a plain refusal costs them a reconciliation or a stopped workflow. A node that decides against a `tasks.start` now returns `not_accepted`, and a client that fails before writing the request returns `not_sent`. A client does not improve the `unknown` of an older node, even if the receipt says that the submission was rejected, because that node says the same about an ID that belongs to another task.
+
+One refusal stays `unknown`: a task ID that already names another task. The refused submission ran nothing, but callers and workflow coordinators act on the ID, and that task may have run. It has the code `task_id_used`, also when the submission is refused for another reason before the ID is compared.
+
+An outcome describes the request it answers. A workflow, a directory upload or an artifact pull that did something before a nested request was refused therefore reports `unknown`.
+
+The strict decoding of [D252](#d252-a-task-submission-is-checked-and-named-on-every-route) now covers nested tasks in `peers.call` and workflow steps. Nodes still ignore unknown fields, so that newer clients keep working with them.
+
+## D267: Forwards belong to a machine, not a name
+
+A forward resolved the machine name for each connection. After a rename, connections went to another machine that took over the name, including the credentials that clients sent through them. A forward now pins the machine ID when it starts, as retained tunnels do. Starting one therefore needs the directory, and an unknown name fails at once instead of on the first connection.
+
+Tunnel expiry now follows the wall clock. The previous timer stopped while the host slept, so a tunnel could stay open for hours after the time its owner had set.
+
+## D268: Uploads keep the 1 MiB window
+
+[D264](#d264-uploads-get-the-same-window-as-downloads) gave uploads a 4 MiB window because that doubled their speed on a simulated path. After its first deployment, uploads on a local network ran at half their previous speed. The accepting side therefore uses 1 MiB again, on direct sessions too.
+
+The simulation covered neither fast networks nor real bottlenecks. The decision rests on this comparison instead. Workers with each window ran side by side on the same machine, and one client uploaded 64 MiB to each of them in turn, ten times, or seven times at 140 ms. The table shows the median rates, and the range where it was wide:
+
+| Round trip | Before D264 | 1 MiB | 2 MiB | 4 MiB |
+| --- | --- | --- | --- | --- |
+| 3 ms | 458 Mbps | 460 Mbps | 272 (228–481) Mbps | 222 Mbps |
+| 11 ms | 242 Mbps | 236 Mbps | 230 (139–267) Mbps | 183 (133–264) Mbps |
+| 48 ms | 100 Mbps | 99 Mbps | 119 Mbps | 133 (47–162) Mbps |
+| 140 ms | 43 Mbps | 43 Mbps | 39 Mbps | 52 Mbps |
+
+A larger window helps at 48 ms and beyond, but not reliably, and it costs more on short paths than it gains there. A window that follows the measured round trip could combine both. It is not implemented; yamux fixes the window when a session starts. The cause of the slowdown was not identified. The receiver on the 3 ms path reported no dropped UDP packets.
+
+The later refill of the sender's buffer from D264 stays. In the same comparison, the median download from workers that have it was 13% faster at 48 ms and 24% faster at 140 ms, and unchanged at 3 ms.

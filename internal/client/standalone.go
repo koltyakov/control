@@ -281,7 +281,7 @@ func peerCallWithReceipt(ctx context.Context, peer *transport.Peer, target, meth
 		case "activities.pool":
 			value, err = peerActivities(ctx, peer, model.JSON(params))
 		default:
-			return nil, errors.New("standalone calls require a target machine; only nodes.list, nodes.select, and activities.pool accept an empty target")
+			return nil, unsent(errors.New("standalone calls require a target machine; only nodes.list, nodes.select, and activities.pool accept an empty target"))
 		}
 		if err != nil {
 			return nil, err
@@ -333,7 +333,8 @@ type contextConn struct {
 	stop func() bool
 }
 
-func (c *contextConn) CloseWrite() error { return transport.CloseWrite(c.Conn) }
+func (c *contextConn) CloseWrite() error          { return transport.CloseWrite(c.Conn) }
+func (c *contextConn) Settle(ctx context.Context) { transport.Settle(ctx, c.Conn) }
 
 func (c *contextConn) Close() error {
 	c.stop()

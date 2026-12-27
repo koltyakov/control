@@ -37,14 +37,14 @@ func (c Client) PasteClipboard(ctx context.Context, spec ClipboardSpec) (clipboa
 	ctx, cancel := c.lifetimeContext(ctx)
 	defer cancel()
 	if spec.Node == "" {
-		return clipboard.Result{}, errors.New("clipboard paste requires a target machine")
+		return clipboard.Result{}, unsent(errors.New("clipboard paste requires a target machine"))
 	}
 	timeout := DefaultClipboardTimeout
 	if spec.TimeoutSeconds != 0 {
 		timeout = time.Duration(spec.TimeoutSeconds) * time.Second
 	}
 	if timeout < time.Second || timeout > MaxClipboardTimeout {
-		return clipboard.Result{}, errors.New("clipboard timeout must be between 1s and 24h")
+		return clipboard.Result{}, unsent(errors.New("clipboard timeout must be between 1s and 24h"))
 	}
 	ctx, stop := context.WithTimeout(ctx, timeout)
 	defer stop()
@@ -53,11 +53,11 @@ func (c Client) PasteClipboard(ctx context.Context, spec ClipboardSpec) (clipboa
 	}
 	value, err := clipboard.Read(ctx)
 	if err != nil {
-		return clipboard.Result{}, err
+		return clipboard.Result{}, unsent(err)
 	}
 	batch, err := clipboard.Snapshot(value)
 	if err != nil {
-		return clipboard.Result{}, err
+		return clipboard.Result{}, unsent(err)
 	}
 	defer batch.Close()
 	return c.sendClipboard(ctx, spec, batch)
@@ -67,7 +67,7 @@ func (c Client) openClipboard(ctx context.Context, target, method string, q clip
 	var ack clipboard.Ack
 	peer, err := c.backend(ctx)
 	if err != nil {
-		return nil, ack, err
+		return nil, ack, unsent(err)
 	}
 	var conn net.Conn
 	var data json.RawMessage
@@ -78,6 +78,7 @@ func (c Client) openClipboard(ctx context.Context, target, method string, q clip
 		u = strings.Replace(strings.Replace(u, "https://", "wss://", 1), "http://", "ws://", 1)
 		var ws *websocket.Conn
 		ws, _, err = websocket.Dial(ctx, u, &websocket.DialOptions{HTTPClient: localAPIClient, HTTPHeader: http.Header{"Authorization": {"Bearer " + c.Token}}})
+		err = unsent(err) // The request follows the handshake.
 		if err == nil {
 			ws.SetReadLimit(wire.MaxFrame)
 			conn = websocket.NetConn(ctx, ws, websocket.MessageBinary)
@@ -110,8 +111,8 @@ func clipboardResponse(conn net.Conn) (json.RawMessage, error) {
 	if err := wire.ReadFrame(conn, &response); err != nil {
 		return nil, err
 	}
-	if response.Error != "" {
-		return nil, errors.New(response.Error)
+	if err := response.Err(); err != nil {
+		return nil, err
 	}
 	return response.Result, nil
 }

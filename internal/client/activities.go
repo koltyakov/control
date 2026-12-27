@@ -20,7 +20,7 @@ func peerActivities(ctx context.Context, p *transport.Peer, args json.RawMessage
 	if q.Recent < 0 || q.Recent > 64 {
 		return model.PoolActivitySnapshot{}, fmt.Errorf("recent must be 0..64")
 	}
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, poolObservationTimeout)
 	defer cancel()
 	registered, err := p.Nodes(ctx)
 	if err != nil {
@@ -58,42 +58,55 @@ func peerActivities(ctx context.Context, p *transport.Peer, args json.RawMessage
 	}
 	close(jobs)
 	var wg sync.WaitGroup
-	for range min(8, len(pool.Nodes)) {
+	for range min(poolObservationLimit, len(pool.Nodes)) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for i := range jobs {
-				s := &pool.Nodes[i]
-				poll, done := context.WithTimeout(ctx, 6*time.Second)
-				var remote model.NodeActivitySnapshot
-				err := peerCall(poll, p, s.ID, "activities.list", model.ActivityQuery{Recent: q.Recent}, &remote)
-				done()
-				if err != nil {
-					s.Status = "unavailable"
-					s.Error = err.Error()
-					if len(s.Error) > 256 {
-						s.Error = s.Error[:256]
-					}
-					continue
-				}
-				s.Status, s.ObservedAt, s.Active, s.Recent = "ready", remote.ObservedAt, remote.Active, remote.Recent
-				s.ActiveCount, s.Omitted = remote.ActiveCount, remote.Omitted
-				s.Concurrency = remote.Concurrency
-				s.DirectSessions, s.RelaySessions = remote.DirectSessions, remote.RelaySessions
-				s.ConnectionRoutes = remote.ConnectionRoutes
-				s.Tunnels = remote.Tunnels
-				if s.Tunnels == nil {
-					s.Tunnels = model.ActiveTunnelCounts(remote.Active)
-				}
-				s.LeaseOwner, s.LeaseExpires = remote.LeaseOwner, remote.LeaseExpires
-				s.System = remote.System
+				observePeer(ctx, p, q.Recent, &pool.Nodes[i])
 			}
 		}()
 	}
 	wg.Wait()
+	limitActivities(pool.Nodes)
+	pool.ObservedAt = time.Now().UTC()
+	return pool, nil
+}
+
+// observePeer fills in what the machine s.ID reports, or that it did not.
+func observePeer(ctx context.Context, p *transport.Peer, recent int, s *model.NodeActivitySnapshot) {
+	ctx, cancel := context.WithTimeout(ctx, peerObservationTimeout)
+	defer cancel()
+	var remote model.NodeActivitySnapshot
+	if err := peerCall(ctx, p, s.ID, "activities.list", model.ActivityQuery{Recent: recent}, &remote); err != nil {
+		unobserved(s, err)
+		return
+	}
+	s.Status, s.ObservedAt, s.Active, s.Recent = "ready", remote.ObservedAt, remote.Active, remote.Recent
+	s.ActiveCount, s.Omitted = remote.ActiveCount, remote.Omitted
+	s.Concurrency = remote.Concurrency
+	s.DirectSessions, s.RelaySessions = remote.DirectSessions, remote.RelaySessions
+	s.ConnectionRoutes = remote.ConnectionRoutes
+	s.Tunnels = remote.Tunnels
+	if s.Tunnels == nil {
+		s.Tunnels = model.ActiveTunnelCounts(remote.Active)
+	}
+	s.LeaseOwner, s.LeaseExpires = remote.LeaseOwner, remote.LeaseExpires
+	s.System = remote.System
+}
+
+func unobserved(s *model.NodeActivitySnapshot, err error) {
+	s.Status, s.Error = "unavailable", err.Error()
+	if len(s.Error) > 256 {
+		s.Error = s.Error[:256]
+	}
+}
+
+// limitActivities bounds the records of a pool snapshot.
+func limitActivities(nodes []model.NodeActivitySnapshot) {
 	remaining, recent := 4096, 512
-	for i := range pool.Nodes {
-		s := &pool.Nodes[i]
+	for i := range nodes {
+		s := &nodes[i]
 		if len(s.Active) > remaining {
 			s.Omitted += len(s.Active) - remaining
 			s.Active = s.Active[:remaining]
@@ -104,6 +117,4 @@ func peerActivities(ctx context.Context, p *transport.Peer, args json.RawMessage
 		}
 		recent -= len(s.Recent)
 	}
-	pool.ObservedAt = time.Now().UTC()
-	return pool, nil
 }

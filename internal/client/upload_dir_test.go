@@ -264,7 +264,7 @@ func TestUploadDirectoryResumeLeaseAndConflicts(t *testing.T) {
 		}
 	}})
 	var refused *model.RPCError
-	if err == nil || result.State != "incomplete" || lease.ID == "" || !errors.As(err, &refused) || refused.Code != "node_leased" {
+	if err == nil || result.State != "incomplete" || lease.ID == "" || !errors.As(err, &refused) || refused.Code != "node_leased" || refused.Outcome != "unknown" {
 		t.Fatal("lease did not stop the directory upload", result, err)
 	}
 	if result.Kind != "directory" || result.Files != 11 || result.Directories != 8 || result.States["published"] < 1 || len(result.Failures) == 0 || result.Failures[0].Code != "node_leased" {
@@ -867,5 +867,23 @@ func TestDirChildRecordsKept(t *testing.T) {
 		if childRecordConflict(r, m, f, "n") == nil {
 			t.Error("conflicting child record accepted:", name)
 		}
+	}
+}
+
+// A file that fails before it is sent says nothing about the files before it.
+func TestUploadDirectoryOutcomeCoversEveryFile(t *testing.T) {
+	ctx, c, _, _ := delegationClusterWithTransport(t, false, 60*time.Second, transporttest.Loopback(), true)
+	local := t.TempDir()
+	files := map[string]string{}
+	for i := range 12 {
+		files[fmt.Sprintf("f%02d.txt", i)] = "content"
+	}
+	writeTree(t, local, files)
+	result, err := c.UploadDirectory(ctx, DirUploadSpec{Node: "second", ID: "changing", LocalPath: local, Path: "changing", FileDone: func(DirUploadFile) {
+		_ = os.WriteFile(filepath.Join(local, "f11.txt"), []byte("longer content"), 0o600)
+	}})
+	var rpc *model.RPCError
+	if err == nil || result.States["published"] == 0 || errors.As(err, &rpc) && rpc.Outcome != "unknown" {
+		t.Fatalf("%d files published: %v", result.States["published"], err)
 	}
 }

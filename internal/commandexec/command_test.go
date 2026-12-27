@@ -128,14 +128,17 @@ func TestCommandFixture(t *testing.T) {
 			os.Exit(94)
 		}
 		os.Exit(0)
-	case "inherited", "redirected", "nested", "cancel", "escaped":
+	case "inherited", "redirected", "nested", "cancel", "escaped", "regrouped", "regrouped-cancel":
 		childMode := "leaf"
-		if mode == "nested" {
+		if mode == "nested" || strings.HasPrefix(mode, "regrouped") {
 			childMode = "branch"
 		}
 		child := fixtureCommand(context.Background(), childMode, path)
 		if mode == "escaped" {
 			detachFixture(child)
+		}
+		if strings.HasPrefix(mode, "regrouped") {
+			regroupFixture(child)
 		}
 		if mode != "redirected" {
 			child.Stdout, child.Stderr = os.Stdout, os.Stderr
@@ -154,7 +157,7 @@ func TestCommandFixture(t *testing.T) {
 			time.Sleep(10 * time.Millisecond)
 		}
 		_, _ = fmt.Fprint(os.Stdout, "started")
-		if mode == "cancel" {
+		if strings.HasSuffix(mode, "cancel") {
 			time.Sleep(10 * time.Second)
 		}
 		os.Exit(0)
@@ -206,7 +209,8 @@ func TestRunCommandIOAndStatus(t *testing.T) {
 }
 
 func TestRunCommandDescendants(t *testing.T) {
-	for _, mode := range []string{"inherited", "redirected", "nested", "cancel"} {
+	for _, mode := range []string{"inherited", "redirected", "nested", "cancel", "regrouped", "regrouped-cancel"} {
+		cancelled := strings.HasSuffix(mode, "cancel")
 		t.Run(mode, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
 			defer cancel()
@@ -223,7 +227,7 @@ func TestRunCommandDescendants(t *testing.T) {
 				exit, err := Run(ctx, cmd)
 				done <- result{exit, err}
 			}()
-			if mode == "cancel" {
+			if cancelled {
 				deadline := time.NewTimer(5 * time.Second)
 				defer deadline.Stop()
 				for {
@@ -243,7 +247,7 @@ func TestRunCommandDescendants(t *testing.T) {
 				}
 			}
 			got := <-done
-			if mode == "cancel" {
+			if cancelled {
 				if got.err == nil {
 					t.Fatal("cancelled command succeeded")
 				}

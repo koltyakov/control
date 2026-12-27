@@ -109,9 +109,12 @@ func eventDenied(err error) bool {
 	if err == nil {
 		return false
 	}
+	if !errors.Is(err, model.ErrReplied) && slices.ContainsFunc(gatewayDenials, func(text string) bool { return strings.HasPrefix(err.Error(), text) }) {
+		return true
+	}
 	var rpc *model.RPCError
 	if !errors.As(err, &rpc) {
-		return slices.ContainsFunc(gatewayDenials, func(text string) bool { return strings.HasPrefix(err.Error(), text) })
+		return false
 	}
 	switch rpc.Code {
 	case model.EventNotAuthorized, model.EventsNotShared, model.FleetVaultDenied:

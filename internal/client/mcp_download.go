@@ -14,7 +14,7 @@ func (c Client) addDownloadTool(local func(string, string, map[string]any, []str
 	properties := map[string]any{"node": text, "id": text, "localPath": text, "overwrite": map[string]any{"type": "boolean"}, "timeoutSeconds": map[string]any{"type": "integer", "minimum": 1, "maximum": 86400}}
 	local("control_download", "Download one artifact to a file on the MCP server host, SHA-256 verified. Refuses an existing localPath; set overwrite only if the user accepts replacing it. A failed download keeps localPath.partial and the same call resumes it. Returns metadata only.", properties, []string{"node", "id", "localPath"}, func(ctx context.Context, args json.RawMessage) (any, error) {
 		var q DownloadSpec
-		if err := json.Unmarshal(args, &q); err != nil {
+		if err := toolInput(args, &q); err != nil {
 			return nil, err
 		}
 		if q.TimeoutSeconds == 0 {

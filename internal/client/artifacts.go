@@ -20,7 +20,7 @@ type ArtifactQuery struct {
 // complete list, which is paged here with the same ordering and cursor rules.
 func (c Client) Artifacts(ctx context.Context, q ArtifactQuery) (model.ArtifactPage, error) {
 	if q.Node == "" {
-		return model.ArtifactPage{}, errors.New("artifact listing requires a node")
+		return model.ArtifactPage{}, unsent(errors.New("artifact listing requires a node"))
 	}
 	limit := q.Limit
 	if limit == 0 {

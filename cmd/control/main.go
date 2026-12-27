@@ -172,7 +172,8 @@ func run(ctx context.Context, args []string) error {
 	flags := flag.NewFlagSet("control", flag.ContinueOnError)
 	profile := flags.String("config", installation.ConfigPath(), "saved local node configuration for CLI/MCP")
 	api := flags.String("api", env("CONTROL_API", "http://127.0.0.1:7331"), "local node API URL")
-	token := flags.String("token", os.Getenv("CONTROL_TOKEN"), "gateway/local API token")
+	// Usage text prints flag defaults, so a credential must never be one.
+	token := flags.String("token", "", "gateway/local API token; default: CONTROL_TOKEN")
 	debug := flags.Bool("debug", false, "debug logs to stderr")
 	admin := func() client.Admin {
 		c := adminClient(*profile)
@@ -195,6 +196,11 @@ func run(ctx context.Context, args []string) error {
 			return nil
 		}
 		return err
+	}
+	tokenGiven := false
+	flags.Visit(func(f *flag.Flag) { tokenGiven = tokenGiven || f.Name == "token" })
+	if !tokenGiven {
+		*token = os.Getenv("CONTROL_TOKEN")
 	}
 	args = flags.Args()
 	if len(args) > 0 && args[0] == "vault" {

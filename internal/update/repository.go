@@ -106,6 +106,8 @@ func (r *Repository) snapshot() *Deployment {
 	copy.InFlight = append([]string(nil), copy.InFlight...)
 	copy.OfflineSince = maps.Clone(copy.OfflineSince)
 	copy.RecoveryPending = maps.Clone(copy.RecoveryPending)
+	copy.Commits = maps.Clone(copy.Commits)
+	copy.WentBack = maps.Clone(copy.WentBack)
 	return &copy
 }
 
@@ -211,6 +213,15 @@ func (r *Repository) BeginInstall(id string, participants []string) error {
 // applied/resumed, exact-software/startup-blocked/resumed, or explicit failed/
 // resumed acknowledgement. Moving an offline intent to recovery is separate.
 func (r *Repository) NodeInstall(id, node string, pending bool) error {
+	return r.nodeInstall(id, node, pending, "")
+}
+
+// NodeCommit is NodeInstall for a commit to a node's current process.
+func (r *Repository) NodeCommit(id, node, instance string) error {
+	return r.nodeInstall(id, node, true, instance)
+}
+
+func (r *Repository) nodeInstall(id, node string, pending bool, instance string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.current == nil || r.current.ID != id {
@@ -219,6 +230,9 @@ func (r *Repository) NodeInstall(id, node string, pending bool) error {
 	copy := *r.current
 	copy.InFlight = slices.Clone(copy.InFlight)
 	copy.Participants = slices.Clone(copy.Participants)
+	if copy.Commits = maps.Clone(copy.Commits); copy.Commits == nil {
+		copy.Commits = map[string]Commit{}
+	}
 	if pending {
 		if _, waiting := copy.RecoveryPending[node]; waiting {
 			return fmt.Errorf("node %s has an interrupted update awaiting recovery", node)
@@ -227,6 +241,7 @@ func (r *Repository) NodeInstall(id, node string, pending bool) error {
 			return nil
 		}
 		copy.InFlight = append(copy.InFlight, node)
+		copy.Commits[node] = Commit{At: time.Now().UTC(), Instance: instance}
 		if !slices.Contains(copy.Participants, node) {
 			copy.Participants = append(copy.Participants, node)
 		}
@@ -234,11 +249,40 @@ func (r *Repository) NodeInstall(id, node string, pending bool) error {
 		copy.InFlight = slices.DeleteFunc(copy.InFlight, func(n string) bool { return n == node })
 		copy.OfflineSince = maps.Clone(copy.OfflineSince)
 		delete(copy.OfflineSince, node)
+		delete(copy.Commits, node)
 	}
 	if err := store.Write(filepath.Join(r.dir, "deployment.json"), &copy); err != nil {
 		return err
 	}
 	r.current = &copy
+	return nil
+}
+
+// NodeWentBack clears a commit after which the node returned to its previous
+// version, and keeps that this happened. A status is lost with its connection.
+func (r *Repository) NodeWentBack(id, node string, at time.Time) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.current == nil || r.current.ID != id {
+		return errors.New("update superseded")
+	}
+	next := *r.current
+	next.InFlight = slices.DeleteFunc(slices.Clone(next.InFlight), func(n string) bool { return n == node })
+	next.OfflineSince, next.Commits = maps.Clone(next.OfflineSince), maps.Clone(next.Commits)
+	delete(next.OfflineSince, node)
+	delete(next.Commits, node)
+	if next.RecoveryPending[node].DeploymentID == id {
+		next.RecoveryPending = maps.Clone(next.RecoveryPending)
+		delete(next.RecoveryPending, node)
+	}
+	if next.WentBack = maps.Clone(next.WentBack); next.WentBack == nil {
+		next.WentBack = map[string]time.Time{}
+	}
+	next.WentBack[node] = at.UTC()
+	if err := store.Write(filepath.Join(r.dir, "deployment.json"), &next); err != nil {
+		return err
+	}
+	r.current = &next
 	return nil
 }
 
@@ -258,6 +302,10 @@ func (r *Repository) SaveRecovery(id string, offline map[string]time.Time, pendi
 	next.InFlight = slices.DeleteFunc(slices.Clone(next.InFlight), func(node string) bool {
 		_, recovering := pending[node]
 		return recovering
+	})
+	next.Commits = maps.Clone(next.Commits)
+	maps.DeleteFunc(next.Commits, func(node string, _ Commit) bool {
+		return pending[node].DeploymentID != id && !slices.Contains(next.InFlight, node)
 	})
 	if err := store.Write(filepath.Join(r.dir, "deployment.json"), &next); err != nil {
 		return err

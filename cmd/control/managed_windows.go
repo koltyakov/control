@@ -242,7 +242,13 @@ func runManagedHandoff(ctx context.Context, endpoint ...string) error {
 		return runUserManagedHandoff(ctx, endpoint)
 	}
 	defer func() { _ = os.Stdin.Close() }()
-	return runManagedHandoffIO(ctx, os.Stdin, os.Stdout)
+	output := os.Stdout
+	err := runManagedHandoffIO(ctx, os.Stdin, output)
+	if err != nil {
+		// The node reports a refusal. After "ready" this pipe is closed.
+		_, _ = fmt.Fprintf(output, "error: %.1024s\n", strings.ReplaceAll(err.Error(), "\n", "; "))
+	}
+	return err
 }
 
 func runManagedHandoffIO(ctx context.Context, input io.ReadCloser, output io.Writer) error {
@@ -334,6 +340,22 @@ func runManagedHandoffIO(ctx context.Context, input io.ReadCloser, output io.Wri
 			return err
 		}
 	}
+	marker := managedReady{ID: request.ID, SHA256: request.Next.Asset.SHA256}
+	change := update.WindowsSwitch{Dir: request.Dir, Current: request.Current, Next: request.Next, GUI: request.Mode == "user", Migration: request.Legacy, Request: "runtime-request.json", Starting: marker}
+	if request.Legacy {
+		change.Request = "runtime-migration.json"
+	}
+	// A full disk or a blocked file should stop the update here, while the old
+	// process still serves.
+	if err = change.Prepare(); err != nil {
+		return err
+	}
+	switching := false // The switch can no longer be called off.
+	defer func() {
+		if !switching {
+			change.Discard()
+		}
+	}()
 	if _, err = fmt.Fprintln(output, "ready"); err != nil {
 		return err
 	}
@@ -362,6 +384,33 @@ func runManagedHandoffIO(ctx context.Context, input io.ReadCloser, output io.Wri
 			return err
 		}
 	}
+	switched := false
+	start := func(ctx context.Context, executable string) error {
+		switch request.Mode {
+		case "service":
+			if request.Legacy {
+				if err := installation.SwitchLegacyUpdateService(service, request.Config, legacy.Binary, runtime); err != nil {
+					return err
+				}
+				switched = true
+			}
+			return installation.RestartUpdateService(ctx, service)
+		case "user":
+			if request.Legacy {
+				if err := installation.SwitchLegacyUpdateUserTask(ctx, request.Config, legacy.Binary, request.Dir, runtime); err != nil {
+					return err
+				}
+				switched = true
+			}
+			return installation.RestartUpdateUserTask(ctx, request.Config, runtime)
+		default:
+			switched = request.Legacy
+			return startManagedProcess(executable, request.Args)
+		}
+	}
+	restart := func(ctx context.Context, executable string) error {
+		return restartPrevious(ctx, request, service, legacy.Binary, switched, executable)
+	}
 	if request.Legacy {
 		installationLock := flock.New(request.Config + ".install.lock")
 		defer func() { _ = installationLock.Close() }()
@@ -380,82 +429,51 @@ func runManagedHandoffIO(ctx context.Context, input io.ReadCloser, output io.Wri
 			return errors.New("legacy installation identity changed during shutdown")
 		}
 	}
-	lock := flock.New(filepath.Join(request.Dir, "runtime.lock"))
-	defer func() { _ = lock.Close() }()
-	locked, err := lock.TryLockContext(ctx, 100*time.Millisecond)
-	if err != nil {
-		return err
-	}
-	if !locked {
-		return errors.New("runtime lock unavailable after shutdown")
-	}
-	var saved runtimeBinary
-	requestFile := "runtime-request.json"
-	if request.Legacy {
-		requestFile = "runtime-migration.json"
-	}
-	if err = store.Read(filepath.Join(request.Dir, requestFile), &saved); err != nil {
-		return err
-	}
-	if saved != request.Next {
-		return errors.New("runtime request changed during shutdown")
-	}
-	var selected runtimeBinary
-	err = store.Read(filepath.Join(request.Dir, "runtime.json"), &selected)
-	if err != nil && (!errors.Is(err, os.ErrNotExist) || request.Current.Version != "") {
-		return err
-	}
-	if err == nil && selected != request.Current {
-		return errors.New("runtime selection changed during shutdown")
-	}
-	if err = update.ValidateExecutable(ctx, request.Next.Path, request.Next.Version, request.Next.Asset); err != nil {
-		return err
-	}
-	if request.Current != request.Next {
-		if err = update.SaveRuntimeSwitch(request.Dir, request.Current, request.Next); err != nil {
-			return err
+	switching = true
+	return change.Run(ctx, start, restart, func(ctx context.Context) error {
+		return waitManagedReady(ctx, request.Dir, marker)
+	})
+}
+
+// restartPrevious starts the runtime that a failed update restored. It leaves
+// the profile to an installer that is changing it.
+func restartPrevious(ctx context.Context, request windowsHandoffRequest, service *mgr.Service, launcher string, switched bool, executable string) error {
+	if request.Config != "" && !request.Legacy { // Migration already holds this lock.
+		lock := flock.New(request.Config + ".install.lock")
+		defer func() { _ = lock.Close() }()
+		if locked, err := lock.TryLock(); err != nil || !locked {
+			return errors.Join(errors.New("another installation is changing this profile"), err)
 		}
 	}
-	if _, err = update.PrepareWindowsRuntime(request.Dir, request.Next, request.Mode == "user"); err != nil {
-		return err
-	}
-	marker := managedReady{ID: request.ID, SHA256: request.Next.Asset.SHA256}
-	if err = store.Write(filepath.Join(request.Dir, "runtime-starting.json"), marker); err != nil {
-		return err
-	}
-	if err = os.Remove(filepath.Join(request.Dir, requestFile)); err != nil {
-		return err
-	}
-	if err = lock.Close(); err != nil {
-		return err
+	if switched {
+		// The migrated entry already failed to start this same version.
+		return errors.New("startup was already migrated; inspect node.log and start it again")
 	}
 	switch request.Mode {
 	case "service":
-		if request.Legacy {
-			if err = installation.SwitchLegacyUpdateService(service, request.Config, legacy.Binary, runtime); err != nil {
-				return err
-			}
+		err := installation.RestartUpdateService(ctx, service)
+		if errors.Is(err, windows.ERROR_SERVICE_ALREADY_RUNNING) {
+			return nil // The service manager's own recovery was faster.
 		}
-		err = installation.RestartUpdateService(ctx, service)
+		return err
 	case "user":
 		if request.Legacy {
-			if err = installation.SwitchLegacyUpdateUserTask(ctx, request.Config, legacy.Binary, request.Dir, runtime); err != nil {
-				return err
-			}
+			return installation.RestartLegacyUpdateUserTask(ctx, request.Config, launcher, request.Dir)
 		}
-		err = installation.RestartUpdateUserTask(ctx, request.Config, runtime)
+		return installation.RestartUpdateUserTask(ctx, request.Config, installation.WindowsRuntimePath(request.Dir))
 	default:
-		cmd := exec.Command(runtime, request.Args...)
-		processutil.HideWindow(cmd)
-		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
-		if err = cmd.Start(); err == nil {
-			err = cmd.Process.Release()
-		}
+		return startManagedProcess(executable, request.Args)
 	}
-	if err != nil {
+}
+
+func startManagedProcess(executable string, args []string) error {
+	cmd := exec.Command(executable, args...)
+	processutil.HideWindow(cmd)
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	if err := cmd.Start(); err != nil {
 		return err
-	} // Never retry an uncertain service/process start.
-	return waitManagedReady(ctx, request.Dir, marker)
+	}
+	return cmd.Process.Release()
 }
 
 func decodeManagedHandoffInput(ctx context.Context, decoder *json.Decoder, target any, input io.Closer) error {
@@ -471,8 +489,10 @@ func decodeManagedHandoffInput(ctx context.Context, decoder *json.Decoder, targe
 	}
 }
 
+var managedReadyTimeout = 45 * time.Second
+
 func waitManagedReady(ctx context.Context, dir string, want managedReady) error {
-	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, managedReadyTimeout)
 	defer cancel()
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
@@ -496,7 +516,7 @@ func waitManagedReady(ctx context.Context, dir string, want managedReady) error 
 		}
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("updated runtime did not report readiness; retained selection requires recovery: %w", ctx.Err())
+			return fmt.Errorf("updated runtime did not report readiness: %w", ctx.Err())
 		case <-ticker.C:
 		}
 	}

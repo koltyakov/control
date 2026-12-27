@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -424,7 +425,25 @@ func (n *Node) removeTaskFiles(id string) error {
 			err = errors.Join(err, e)
 		}
 	}
-	return errors.Join(err, n.root.RemoveAll(filepath.Join("tasks", id)))
+	return errors.Join(err, n.removeWorkspace(filepath.Join("tasks", id)))
+}
+
+// removeWorkspace also removes directories that a task left read-only, such as
+// a Go module cache. Their entries cannot be unlinked without write permission.
+func (n *Node) removeWorkspace(path string) error {
+	err := n.root.RemoveAll(path)
+	if !errors.Is(err, fs.ErrPermission) {
+		return err
+	}
+	// WalkDir reads a directory after this call, so it can also open one that
+	// was not readable. It does not follow links. What stays is reported below.
+	_ = fs.WalkDir(n.root.FS(), filepath.ToSlash(path), func(name string, entry fs.DirEntry, walkErr error) error {
+		if walkErr == nil && entry.IsDir() {
+			_ = n.root.Chmod(filepath.FromSlash(name), 0o700)
+		}
+		return nil
+	})
+	return n.root.RemoveAll(path)
 }
 
 // recordTaskCleanup journals finished cleanups before adopting them.

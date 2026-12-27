@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -10,6 +11,7 @@ import (
 	"github.com/koltyakov/control/internal/buildinfo"
 	"github.com/koltyakov/control/internal/model"
 	"github.com/koltyakov/control/internal/protocol"
+	"github.com/koltyakov/control/internal/store"
 	"github.com/koltyakov/control/internal/update"
 )
 
@@ -43,9 +45,12 @@ func newLimitFixture(t *testing.T, ids ...string) *limitFixture {
 	return f
 }
 
-func (f *limitFixture) publish(version string) {
+func (f *limitFixture) publish(version string, assets ...update.Asset) {
 	f.t.Helper()
-	d, err := f.g.updates.Publish(update.Manifest{Version: version, Assets: f.g.updates.Current().Manifest.Assets}, "development")
+	if len(assets) == 0 {
+		assets = f.g.updates.Current().Manifest.Assets
+	}
+	d, err := f.g.updates.Publish(update.Manifest{Version: version, Assets: assets}, "development")
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -68,7 +73,7 @@ func (f *limitFixture) join(id string, software buildinfo.Info) {
 	n := f.g.nodes[id]
 	n.ID, n.Name, n.OS, n.Software, n.Online, n.LastSeen = id, "name-"+id, software.OS, software, true, f.clock
 	f.g.nodes[id] = n
-	f.g.peers[id] = &connection{out: make(chan *protocol.Packet, 16)}
+	f.g.peers[id] = &connection{since: time.Now(), out: make(chan *protocol.Packet, 16)}
 	state := "staged"
 	if software.Version == f.d.Manifest.Version {
 		state = "applied"
@@ -98,7 +103,7 @@ func (f *limitFixture) run(duration time.Duration) []string {
 		}
 		for id := range f.g.peers {
 			s := f.g.updateStatus[id]
-			s.SeenAt = time.Now()
+			s.SeenAt = f.clock // Never before the real time, which some checks use.
 			f.g.updateStatus[id] = s
 		}
 		var committed []string
@@ -179,6 +184,189 @@ func TestReleaseThatNeverStartsStopsAfterTwoMachines(t *testing.T) {
 	if f.g.showInstalling(f.g.updates.Current()); f.g.updates.Current().Error != "" {
 		t.Fatal("the lifted stop is still shown", f.g.updates.Current().Error)
 	}
+}
+
+// A machine that restores its previous version comes back, but proves the same.
+// That must last, since its status is lost with its connection. A previous
+// version that does not know the field only reports the text.
+func TestReleaseThatMachinesUndoStopsAfterTwo(t *testing.T) {
+	for name, report := range map[string]func(*update.Status){
+		"field": func(s *update.Status) { s.Error, s.Restored = "fixture failure", true },
+		"older version": func(s *update.Status) {
+			s.Error = "prepare temporary updater: the update to v2 failed and the previous runtime was started again: fixture failure"
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newLimitFixture(t, nodeNames(6)...)
+			attempts := map[string]int{}
+			f.restart = func(id string) {
+				attempts[id]++
+				f.join(id, f.old)
+				s := f.g.updateStatus[id]
+				s.State = "error"
+				report(&s)
+				f.g.updateStatus[id] = s
+			}
+			if got := f.run(time.Hour); len(got) != 2 {
+				t.Fatal("a release that machines undo was not limited to two of them", got)
+			}
+			halted := []string{"linux/amd64", "name-" + f.commits[0], "name-" + f.commits[1], "v2"}
+			f.halted(halted...)
+			for id, count := range attempts {
+				if count != 1 {
+					t.Fatalf("%s was stopped for the failed release %d times", id, count)
+				}
+			}
+			// They connect again, or the gateway restarted, before they report.
+			for _, id := range f.commits {
+				f.join(id, f.old)
+				s := f.g.updateStatus[id]
+				s.State = "idle"
+				f.g.updateStatus[id] = s
+			}
+			if saved, err := update.OpenRepository(filepath.Join(filepath.Dir(f.g.path), "updates")); err != nil || len(saved.Current().WentBack) != 2 {
+				t.Fatal("the failures were not saved", err)
+			}
+			if got := f.run(time.Minute); len(got) != 0 {
+				t.Fatal("the release went on to other machines", got)
+			}
+			f.restart = func(id string) { f.join(id, f.target()) }
+			f.join(f.commits[0], f.target())
+			if got := f.run(time.Minute); len(got) != 4 {
+				t.Fatal("the rollout did not continue", got)
+			}
+		})
+	}
+}
+
+// A previous version from before this limit cannot tell that Windows started it
+// again. It only connects anew, still without the release, and must count.
+func TestWindowsMachinesThatReturnUnchangedCount(t *testing.T) {
+	for name, tc := range map[string]struct {
+		away      time.Duration
+		error     string
+		proxy     bool
+		inherited bool // From a gateway that did not save when it committed.
+	}{
+		"soon":                  {away: time.Minute},
+		"soon, staging failed":  {away: time.Minute, error: "validation timed out"},
+		"later":                 {away: 2 * offlineCommitGrace},
+		"later, staging failed": {away: 2 * offlineCommitGrace, error: "validation timed out"},
+		"proxy":                 {away: time.Minute, proxy: true}, // Is not committed again by itself.
+		"inherited commit":      {away: 2 * offlineCommitGrace, error: "validation timed out", inherited: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newWindowsLimitFixture(t, 5)
+			back := func(id, message string, restored bool) {
+				f.join(id, f.old)
+				if s := f.g.updateStatus[id]; message != "" {
+					s.State, s.Error, s.Restored = "error", message, restored
+					f.g.updateStatus[id] = s
+				}
+			}
+			f.restart = func(id string) { back(id, "fixture failure", true) }
+			if got := f.run(2 * time.Second); len(got) != 1 {
+				t.Fatal("unexpected start", got)
+			}
+			f.restart = f.leave
+			got := f.run(tc.away)
+			if len(got) != 1 {
+				t.Fatal("unexpected second commit", got)
+			}
+			second := got[0]
+			f.g.proxyBlocks = map[string]bool{second: tc.proxy}
+			if tc.inherited {
+				path := filepath.Join(filepath.Dir(f.g.path), "updates")
+				saved := f.g.updates.Current()
+				saved.Commits = nil
+				err := store.Write(filepath.Join(path, "deployment.json"), saved)
+				if err == nil {
+					f.g.updates, err = update.OpenRepository(path)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			f.restart = func(id string) { back(id, "fixture failure", true) }
+			back(second, tc.error, false)
+			if got := f.run(time.Hour); len(got) != 0 {
+				t.Fatal("the release went on to other machines", got)
+			}
+			f.halted("windows/amd64", "name-"+f.commits[0], "name-"+second, "v3")
+			if d := f.g.updates.Current(); len(d.InFlight)+len(d.RecoveryPending)+len(d.Commits) != 0 || len(d.WentBack) != 2 {
+				t.Fatalf("the commit is still open: %v, %v, %v, %v", d.InFlight, d.RecoveryPending, d.Commits, d.WentBack)
+			}
+			f.restart = func(id string) { f.join(id, f.target()) }
+			f.join(second, f.target())
+			if got := f.run(time.Minute); len(got) != 3 {
+				t.Fatal("the rollout did not continue", got)
+			}
+		})
+	}
+}
+
+// An update that fails before it stops the machine says nothing about others,
+// and neither does a new connection while the machine still holds its work back.
+func TestWindowsMachinesThatStayedDoNotCount(t *testing.T) {
+	f := newWindowsLimitFixture(t, 6)
+	failures := 0
+	f.restart = func(id string) {
+		if failures++; failures > 3 {
+			f.join(id, f.target())
+			return
+		}
+		s := f.g.updateStatus[id]
+		s.State, s.Error, s.Paused = "error", "insufficient disk space", false
+		f.g.updateStatus[id] = s
+	}
+	f.run(time.Minute)
+	if d := f.g.updates.Current(); failures < 4 || len(d.WentBack) != 0 {
+		t.Fatal("failures without a restart counted", failures, d.WentBack)
+	}
+	f.halted()
+	committed := time.Now().Add(-time.Second)
+	peer := rolloutPeer{fresh: true, connected: time.Now(), node: model.Node{ID: "a", OS: "windows", Software: f.old}, status: update.Status{ID: f.d.ID, State: "staged", Software: f.old}}
+	d := f.g.updates.Current()
+	d.InFlight, d.Commits = []string{"a"}, map[string]update.Commit{"a": {At: committed, Instance: "first"}}
+	inherited := *d // From a gateway that did not save this.
+	inherited.InFlight, inherited.Commits = nil, nil
+	inherited.RecoveryPending = map[string]update.Recovery{"a": {DeploymentID: d.ID}}
+	restarted := peer
+	restarted.instance = "second"
+	if !wentBack(d, peer) || !wentBack(d, restarted) || !wentBack(&inherited, peer) {
+		t.Fatal("a return was not recognized")
+	}
+	for name, change := range map[string]func(*rolloutPeer){
+		"no report":        func(p *rolloutPeer) { p.fresh = false },
+		"reserved":         func(p *rolloutPeer) { p.status.Paused = true },
+		"restarting":       func(p *rolloutPeer) { p.status.State = "restarting" },
+		"same connection":  func(p *rolloutPeer) { p.connected = committed.Add(-time.Second) },
+		"runs the release": func(p *rolloutPeer) { p.status.Software = f.target() },
+		"no helper":        func(p *rolloutPeer) { p.node.OS = "linux" },
+		"same process":     func(p *rolloutPeer) { p.instance, p.status.State = "first", "error" },
+		"no commit":        func(p *rolloutPeer) { p.node.ID = "b" },
+	} {
+		p := peer
+		if change(&p); wentBack(d, p) {
+			t.Error("counts as a return:", name)
+		}
+	}
+}
+
+func newWindowsLimitFixture(t *testing.T, count int) *limitFixture {
+	t.Helper()
+	f := newLimitFixture(t)
+	asset := f.d.Manifest.Assets[0]
+	asset.OS, asset.File = "windows", update.AssetName("windows", "amd64")
+	if err := f.g.updates.Upload(strings.NewReader("deferral fixture executable"), asset); err != nil {
+		t.Fatal(err)
+	}
+	f.publish("v3", asset)
+	f.old.OS = "windows"
+	for _, id := range nodeNames(count) {
+		f.join(id, f.old)
+	}
+	return f
 }
 
 func TestNewReleaseReplacesAStoppedOne(t *testing.T) {

@@ -15,6 +15,7 @@ import (
 	"github.com/koltyakov/control/internal/gateway"
 	"github.com/koltyakov/control/internal/identity"
 	"github.com/koltyakov/control/internal/model"
+	"github.com/pion/webrtc/v4"
 )
 
 // linkFleet starts one hub with a small link limit and several echoing workers.
@@ -405,5 +406,175 @@ func TestDuplicateLinkIsNotALimitError(t *testing.T) {
 	}
 	if _, err := p.newLink(p.ctx, "session", "peer", "relay", true, nil); !errors.Is(err, errDuplicateLink) || errors.Is(err, errLinkLimit) {
 		t.Fatal(err)
+	}
+}
+
+// sessionOf returns the current session of a lane.
+func (p *Peer) sessionOf(remote string, lane Lane) *peerSession {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.sessions[sessionKey{remote, lane}]
+}
+
+// Many small messages can arrive while the receiver is behind, for example when
+// one lost packet held them back. That must not close a direct link, which would
+// end every other stream on it.
+func TestSmallMessageBurstKeepsDirectLink(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	hub, workers := linkFleet(t, ctx, false, 16, 1)
+	remote := workers[0].IdentityID()
+	bystander, err := hub.OpenLane(ctx, remote, InteractiveLane)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = bystander.Close() }()
+	busy, err := hub.OpenLane(ctx, remote, InteractiveLane)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = busy.Close() }()
+	if err := errors.Join(pingStream(bystander), pingStream(busy)); err != nil {
+		t.Fatal(err)
+	}
+	id := hub.sessionOf(remote, InteractiveLane).id
+	workers[0].mu.Lock()
+	receiver := workers[0].links[id].conn
+	workers[0].mu.Unlock()
+	// Holding the read lock stalls the receiver above its packet queue. A read in
+	// progress has the lock until a message arrives.
+	locked := make(chan struct{})
+	go func() { receiver.readMu.Lock(); close(locked) }()
+	messages := 0
+	for remaining := 3 * maxQueuedPackets; remaining != 0; messages++ {
+		if _, err := busy.Write([]byte{'x'}); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-locked:
+			remaining--
+		default:
+		}
+	}
+	waitFor(t, ctx, func() bool { return len(receiver.in) == cap(receiver.in) })
+	time.Sleep(50 * time.Millisecond)
+	receiver.readMu.Unlock()
+	if _, err := io.ReadFull(busy, make([]byte, messages)); err != nil {
+		t.Fatal("small messages were lost:", err)
+	}
+	if err := pingStream(bystander); err != nil {
+		t.Fatal("a burst on one stream ended another:", err)
+	}
+	if stats := workers[0].Stats(); stats.LinkOverflows != 0 {
+		t.Fatalf("%d links overflowed", stats.LinkOverflows)
+	}
+}
+
+// A lane can get a new session while its carrier is only disconnected. When the
+// old carrier recovers, its session must not stay open with nothing using it.
+func TestDisplacedSessionIsDrained(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	hub, workers := linkFleet(t, ctx, false, 16, 1)
+	remote := workers[0].IdentityID()
+	busy, err := hub.OpenLane(ctx, remote, ControlLane)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := hub.sessionOf(remote, ControlLane)
+	hub.carrierStateChanged(old.link.carrier, webrtc.PeerConnectionStateDisconnected)
+	hub.mu.Lock()
+	delete(hub.directRetry, remote)
+	hub.mu.Unlock()
+	if err := useLane(ctx, hub, workers[0], ControlLane); err != nil {
+		t.Fatal(err)
+	}
+	hub.carrierStateChanged(old.link.carrier, webrtc.PeerConnectionStateConnected)
+	if hub.sessionOf(remote, ControlLane) == old {
+		t.Fatal("the lane kept its disconnected session")
+	}
+	if err := pingStream(busy); err != nil {
+		t.Fatal("displacement interrupted a busy session:", err)
+	}
+	_ = busy.Close()
+	waitFor(t, ctx, func() bool { return old.mux.IsClosed() })
+}
+
+// Channels on a shared carrier count toward the limit of links per remote.
+func TestSharedChannelsCountTowardRemoteLimit(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	hub, workers := linkFleet(t, ctx, false, 16, 1)
+	worker, remote := workers[0], workers[0].IdentityID()
+	if err := useLane(ctx, hub, worker, ControlLane); err != nil {
+		t.Fatal(err)
+	}
+	worker.mu.Lock()
+	for i := len(worker.links); i < maxRemoteLinks; i++ {
+		id := fmt.Sprintf("held-%d", i)
+		worker.links[id] = &link{id: id, remote: hub.IdentityID(), mode: "relay", conn: newConn(worker.ctx, nil, nil)}
+	}
+	worker.mu.Unlock()
+	carrier := hub.sessionOf(remote, ControlLane).link.carrier
+	setupCtx, stop := context.WithTimeout(ctx, 10*time.Second)
+	defer stop()
+	if s, err := hub.dialChannel(setupCtx, carrier, BulkLane); err == nil {
+		_ = s.mux.Close()
+		t.Fatal("a shared channel exceeded the limit of links per remote")
+	} else if setupCtx.Err() != nil {
+		t.Fatal("the refused channel was left open until the timeout")
+	}
+	if links := worker.linkCount(); links != maxRemoteLinks {
+		t.Fatalf("%d links, want %d", links, maxRemoteLinks)
+	}
+}
+
+// Uploads sent 4 MiB ahead lost half of their speed on a local network, and
+// varied between 47 and 162 Mbps on a 48 ms path. See D268.
+func TestIncomingStreamsKeepOneMiBWindow(t *testing.T) {
+	t.Parallel()
+	const token = "upload-window-token-1234567890"
+	g, err := gateway.New(t.TempDir(), token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = g.Close() })
+	server := httptest.NewServer(g.Handler())
+	t.Cleanup(server.Close)
+	release := make(chan struct{})
+	start := func(name string, handler func(string, net.Conn)) *Peer {
+		id, err := identity.Generate()
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := New(Config{Gateway: server.URL, Token: token, Identity: id, DirectTimeout: 5 * time.Second, Node: model.Node{ID: id.ID, Name: name, PublicKey: id.Public}},
+			handler, Options{RelayDelay: 5 * time.Second, ConfigureWebRTC: loopbackOnly(nil)})
+		if err := p.Start(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = p.Close() })
+		return p
+	}
+	start("receiver", func(_ string, conn net.Conn) { <-release; _ = conn.Close() })
+	caller := start("caller", nil)
+	t.Cleanup(func() { close(release) })
+	const want = 1 << 20
+	for _, lane := range []Lane{BulkLane, InteractiveLane} {
+		conn, err := caller.OpenLane(t.Context(), "receiver", lane)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if mode := conn.(*sessionStream).session.mode; mode != "webrtc" {
+			t.Fatal("not a direct session:", mode)
+		}
+		_ = conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
+		sent, err := conn.Write(make([]byte, 8<<20))
+		if err == nil || sent != want {
+			t.Errorf("%s: sent %d bytes to a receiver that does not read, want %d: %v", lane, sent, want, err)
+		}
+		_ = conn.Close()
 	}
 }

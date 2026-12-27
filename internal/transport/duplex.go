@@ -122,42 +122,111 @@ func CloseWrite(conn net.Conn) error {
 	return ErrHalfCloseUnsupported
 }
 
+// Settle completes a stream after both directions ended. It tells the other
+// side that everything it sent was delivered, and returns once the other side
+// says the same or closes. Closing earlier starts yamux's close timeout, whose
+// reset discards data that a slow receiver has not read yet. Older receivers
+// never read past their EOF record and close when they are done.
+func (c *DuplexConn) Settle(ctx context.Context) {
+	stop := context.AfterFunc(ctx, func() { _ = c.SetDeadline(time.Now()) })
+	defer stop()
+	sent := make(chan struct{})
+	go func() {
+		defer close(sent)
+		c.writeMu.Lock()
+		defer c.writeMu.Unlock()
+		_, _ = c.Conn.Write(make([]byte, 4))
+	}()
+	c.readMu.Lock()
+	_, _ = io.ReadFull(c.Conn, make([]byte, 4))
+	c.readMu.Unlock()
+	// The other side is done. Closing tells it the same as an unsent record.
+	_ = c.SetWriteDeadline(time.Now())
+	<-sent
+}
+
+// Settle passes to the innermost connection that needs it, like CloseWrite.
+func Settle(ctx context.Context, conn net.Conn) {
+	if s, ok := conn.(interface{ Settle(context.Context) }); ok {
+		s.Settle(ctx)
+	}
+}
+
+// Reset ends a TCP socket whose data is incomplete, so that its reader gets an
+// error and not what looks like the regular end. Other connections just close.
+func Reset(conn net.Conn) {
+	if tcp, ok := conn.(interface{ SetLinger(int) error }); ok {
+		_ = tcp.SetLinger(0)
+	}
+	abortStream(conn)
+}
+
 // Bridge preserves the opposite direction after graceful EOF when the
 // destination supports CloseWrite. Errors, cancellation, and legacy full-close
-// streams end both directions. Every copy goroutine is joined before return.
+// streams end both directions. A TCP socket that did not get all its data is
+// reset. Every copy goroutine is joined before return.
 func Bridge(ctx context.Context, a, b net.Conn) {
-	done := make(chan error, 2)
-	copyTo := func(dst, src net.Conn) {
+	conns := [2]net.Conn{a, b}
+	type result struct {
+		dst int
+		err error
+	}
+	done := make(chan result, 2)
+	copyTo := func(to int) {
+		dst, src := conns[to], conns[1-to]
 		buffer := bridgeBuffers.Get().(*[]byte)
 		_, err := io.CopyBuffer(dst, src, *buffer)
 		bridgeBuffers.Put(buffer)
 		if err == nil {
 			err = CloseWrite(dst)
-		}
-		done <- err
-	}
-	go copyTo(a, b)
-	go copyTo(b, a)
-	remaining := 2
-	for remaining != 0 {
-		select {
-		case <-ctx.Done():
-			abortStream(a)
-			abortStream(b)
-		case err := <-done:
-			remaining--
-			if err != nil {
-				abortStream(a)
-				abortStream(b)
+			if _, tcp := dst.(*net.TCPConn); tcp {
+				// This fails only once the socket's other end is gone. It got
+				// all data, and the opposite direction notices by itself.
+				err = nil
 			}
 		}
-		if ctx.Err() != nil {
+		done <- result{to, err}
+	}
+	go copyTo(0)
+	go copyTo(1)
+	var complete [2]bool // Whether the connection got all of its data and EOF.
+	end := func() {
+		for i, conn := range conns {
+			if complete[i] {
+				abortStream(conn)
+			} else {
+				Reset(conn)
+			}
+		}
+	}
+	failed := false
+	for remaining := 2; remaining != 0; remaining-- {
+		select {
+		case <-ctx.Done():
+			end()
 			for range remaining {
 				<-done
 			}
-			break
+			return
+		case r := <-done:
+			switch {
+			case r.err == nil:
+				complete[r.dst] = true
+			case errors.Is(r.err, ErrHalfCloseUnsupported):
+				// Closing is the only EOF that such a stream has.
+				complete = [2]bool{true, true}
+				fallthrough
+			default:
+				failed = true
+				end()
+			}
 		}
 	}
-	abortStream(a)
-	abortStream(b)
+	if !failed {
+		var wg sync.WaitGroup
+		for _, conn := range conns {
+			wg.Go(func() { Settle(ctx, conn); abortStream(conn) })
+		}
+		wg.Wait()
+	}
 }

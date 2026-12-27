@@ -14,11 +14,11 @@ import (
 func (c Client) selectNode(ctx context.Context, target string, params, result any) error {
 	data, err := json.Marshal(params)
 	if err != nil {
-		return err
+		return unsent(err)
 	}
 	query, err := model.DecodeNodeSelector(data)
 	if err != nil {
-		return err
+		return unsent(err)
 	}
 	var mode struct {
 		All bool `json:"all"`

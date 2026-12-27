@@ -95,8 +95,13 @@ func (c Client) uploadTarget(ctx context.Context, peer *transport.Peer, node, id
 
 // Upload owns exactly one attempt. Cancellation retains the worker's durable
 // prefix; only an explicit Resume invocation can open another attempt.
-func (c Client) Upload(ctx context.Context, s UploadSpec) (upload.Result, error) {
-	var result upload.Result
+func (c Client) Upload(ctx context.Context, s UploadSpec) (result upload.Result, err error) {
+	sending := false // uploadFile reports its own failures.
+	defer func() {
+		if !sending {
+			err = unsent(err)
+		}
+	}()
 	if s.Node == "" || !upload.ValidID(s.ID) || s.LocalPath == "" {
 		return result, errors.New("upload requires node, valid id, and localPath")
 	}
@@ -132,6 +137,7 @@ func (c Client) Upload(ctx context.Context, s UploadSpec) (upload.Result, error)
 		return result, err
 	}
 	pruneUploadRecords(ctx, c.uploadScopeDir(), time.Now())
+	sending = true
 	if result, err = c.uploadFile(ctx, peer, target, s); err != nil {
 		return result, &UploadError{Result: result, Err: err}
 	}
@@ -160,8 +166,13 @@ func treeSizeChanged(s UploadSpec, size int64) error {
 
 // uploadFile performs one attempt for one file after the caller has checked
 // the target's upload protocol. Directory uploads call it once per file.
-func (c Client) uploadFile(ctx context.Context, peer *transport.Peer, target string, s UploadSpec) (upload.Result, error) {
-	var result upload.Result
+func (c Client) uploadFile(ctx context.Context, peer *transport.Peer, target string, s UploadSpec) (result upload.Result, err error) {
+	sending := false
+	defer func() {
+		if !sending {
+			err = unsent(err)
+		}
+	}()
 	info, err := os.Lstat(s.LocalPath)
 	if err != nil {
 		return result, err
@@ -198,6 +209,7 @@ func (c Client) uploadFile(ctx context.Context, peer *transport.Peer, target str
 	if err = c.bindUploadRecord(ctx, s, localPath, stripePath, &rec); err != nil {
 		return result, err
 	}
+	sending = true
 	conn, data, err := openPeerRPC(ctx, peer, target, upload.OpenMethod, upload.Request{Spec: rec.Spec, Protocol: upload.Protocol, Resume: s.Resume})
 	if err != nil {
 		return result, fmt.Errorf("upload %s; query status before resuming: %w", s.ID, err)
@@ -419,15 +431,15 @@ func sendUpload(ctx context.Context, conn net.Conn, f *os.File, info os.FileInfo
 func (c Client) UploadStatus(ctx context.Context, node, id string, abort bool) (upload.Result, error) {
 	var result upload.Result
 	if node == "" || !upload.ValidID(id) {
-		return result, errors.New("upload status/abort requires node and valid id")
+		return result, unsent(errors.New("upload status/abort requires node and valid id"))
 	}
 	peer, err := c.uploadPeer(ctx)
 	if err != nil {
-		return result, err
+		return result, unsent(err)
 	}
 	target, err := c.uploadTarget(ctx, peer, node, id)
 	if err != nil {
-		return result, err
+		return result, unsent(err)
 	}
 	method := upload.StatusMethod
 	if abort {

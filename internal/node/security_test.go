@@ -175,7 +175,7 @@ func TestMCPDiscoveryRequiresExecutionAuthority(t *testing.T) {
 				err := source.Call(ctx, "worker", "mcp.discover", params, nil)
 				cancel()
 				var rpc *model.RPCError
-				if !errors.As(err, &rpc) || rpc.Code != "remote_error" || rpc.Message != "peer execution requires an account-authenticated orchestrator or an instruction-bound delegation" {
+				if !errors.As(err, &rpc) || rpc.Outcome != model.OutcomeNotAccepted || rpc.Message != "peer execution requires an account-authenticated orchestrator or an instruction-bound delegation" {
 					t.Fatalf("expected remote execution-authority rejection, got %v", err)
 				}
 			}

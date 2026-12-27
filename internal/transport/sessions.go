@@ -721,11 +721,16 @@ func (p *Peer) install(ctx context.Context, s *peerSession, to sessionInstall, a
 		p.mu.Unlock()
 		return transientSetup("network changed during peer setup")
 	}
-	p.sessions[to.key] = s
-	replaced := to.refresh
-	if replaced != nil {
-		replaced.draining = true
+	// Without refresh, this can still displace a session whose carrier is only
+	// disconnected. If that recovers, nothing else would ever close it.
+	var replaced []*peerSession
+	for _, old := range []*peerSession{to.refresh, p.sessions[to.key]} {
+		if old != nil && old != s && !old.draining {
+			old.draining = true
+			replaced = append(replaced, old)
+		}
 	}
+	p.sessions[to.key] = s
 	if s.mode == "webrtc" {
 		delete(p.directRetry, s.remote)
 	}
@@ -743,8 +748,8 @@ func (p *Peer) install(ctx context.Context, s *peerSession, to sessionInstall, a
 			p.finishAttempt(attempt, nil, route, nil)
 		}
 	}
-	if replaced != nil {
-		p.worker(func() { p.drainSession(replaced) })
+	for _, old := range replaced {
+		p.worker(func() { p.drainSession(old) })
 	}
 	if !p.worker(func() { p.serve(s) }) {
 		return errors.New("peer stopped during setup")

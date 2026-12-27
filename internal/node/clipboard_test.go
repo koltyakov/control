@@ -227,3 +227,28 @@ func TestClipboardAPIAndCancellation(t *testing.T) {
 	_ = conn.Close()
 	eventually(t, ctx, func() bool { return !source.updateBusy() && !worker.updateBusy() })
 }
+
+// The local API passes on why a machine refused, not only the text.
+func TestClipboardAPIKeepsRefusal(t *testing.T) {
+	t.Parallel()
+	source, worker, _ := cluster(t, true, nil)
+	call(t, source, "worker", "leases.acquire", map[string]int{"ttlSeconds": 60}, nil)
+	api := httptest.NewServer(worker.Handler())
+	defer api.Close()
+	for target, code := range map[string]string{"worker": nodeLeased, "source": "operation_failed"} { // A node has no authority on another.
+		u := strings.Replace(api.URL, "http:", "ws:", 1) + "/v1/clipboard?" + url.Values{"target": {target}, "method": {clipboard.OpenMethod}}.Encode()
+		ws, _, err := websocket.Dial(t.Context(), u, &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer " + testToken}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = ws.CloseNow() }()
+		conn := websocket.NetConn(t.Context(), ws, websocket.MessageBinary)
+		if err := writeFrame(conn, clipboard.Request{Protocol: clipboard.Protocol}); err != nil {
+			t.Fatal(err)
+		}
+		var response model.Response
+		if err := readFrame(conn, &response); err != nil || response.Code != code || response.Outcome != model.OutcomeNotAccepted {
+			t.Errorf("%s: got %+v: %v", target, response, err)
+		}
+	}
+}

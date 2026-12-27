@@ -180,3 +180,51 @@ func TestDelegationReverseListenerKeepaliveDoesNotRenew(t *testing.T) {
 	}
 	eventually(t, ctx, func() bool { return !worker.updateBusy() })
 }
+
+// A listener under an instruction grant forwards the end of a request, so that
+// a server which waits for it can still answer.
+func TestDelegationReverseListenerKeepsHalfClose(t *testing.T) {
+	source, _, _ := cluster(t, true, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var grant model.Delegation
+	params := map[string]any{"listen": "127.0.0.1:0", "protocol": transport.TCPListenerProtocol}
+	if err := testCall(t, source, ctx, "worker", "access.grant", model.Delegation{Subject: "source", Method: "tcp.listen", Params: model.JSON(params)}, &grant); err != nil {
+		t.Fatal(err)
+	}
+	conn, address, err := source.Peer.OpenTCPListener(model.WithDelegations(ctx, []model.Delegation{grant}), "worker", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener, err := transport.NewTCPListener(ctx, conn, address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = listener.Close() }()
+	go func() {
+		server, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		request, _ := io.ReadAll(server)
+		_, _ = server.Write(append([]byte("got "), request...))
+		_ = transport.CloseWrite(server)
+		transport.Settle(ctx, server)
+		_ = server.Close()
+	}()
+	client, err := net.Dial("tcp", address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = client.Close() }()
+	_ = client.SetDeadline(time.Now().Add(8 * time.Second))
+	if _, err = client.Write([]byte("request")); err == nil {
+		err = client.(*net.TCPConn).CloseWrite()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reply, err := io.ReadAll(client); err != nil || string(reply) != "got request" {
+		t.Fatalf("reply %q: %v", reply, err)
+	}
+}

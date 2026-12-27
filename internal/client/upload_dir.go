@@ -523,7 +523,7 @@ func (c Client) UploadDirectory(ctx context.Context, s DirUploadSpec) (DirUpload
 	}
 	for _, dir := range leafDirs(m.Dirs) {
 		if err = peerCall(ctx, peer, target, "files.mkdir", map[string]any{"path": path.Join(remote, dir), "parents": true}, nil); err != nil {
-			return result, fmt.Errorf("create remote directory %s; no file of this attempt was sent, resume explicitly: %w", path.Join(remote, dir), err)
+			return result, model.Uncertain(fmt.Errorf("create remote directory %s; no file of this attempt was sent, resume explicitly: %w", path.Join(remote, dir), err))
 		}
 	}
 	if m.DirsCreated.IsZero() {
@@ -554,7 +554,7 @@ func (c Client) UploadDirectory(ctx context.Context, s DirUploadSpec) (DirUpload
 	if firstErr == nil {
 		firstErr = errors.New("not every file was published")
 	}
-	return result, fmt.Errorf("directory upload %s incomplete: %d of %d files published; inspect status, then resume explicitly with the same ID: %w", s.ID, result.States["published"], len(m.Files), firstErr)
+	return result, model.Uncertain(fmt.Errorf("directory upload %s incomplete: %d of %d files published; inspect status, then resume explicitly with the same ID: %w", s.ID, result.States["published"], len(m.Files), firstErr))
 }
 
 // rootNotCreated reports whether a failed root files.mkdir provably created

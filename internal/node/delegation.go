@@ -28,6 +28,7 @@ type delegationState struct {
 	expiresAt    time.Time // Absolute limit for derived artifact access.
 	activeTasks  int
 	used         bool
+	asked        bool // Whether a request named the grant, even if it was refused.
 	// vault is the receiver-owned fleet vault principal and machine set.
 	vault *fleetVaultBinding
 	node  *Node // Set with the grant's admission.
@@ -164,9 +165,10 @@ func (n *Node) executionOwner(ctx context.Context, caller string) string {
 // bypass fleet membership and are not installed as ambient worker permissions.
 func (n *Node) acceptAuthority(ctx context.Context, caller string, request model.Request) (_ context.Context, _ func(), err error) {
 	defer func() {
-		// A used grant says nothing about the request that used it.
-		if !errors.Is(err, errDelegationUsed) {
-			err = eventMethodRefusal(request.Method, model.EventNotAuthorized, err)
+		// Nothing runs before this returns. Only a used grant leaves a question,
+		// since it says nothing about the request that used it.
+		if err != nil && !errors.Is(err, errDelegationUsed) {
+			err = n.refusedRequest(request.Method, request.Params, eventMethodRefusal(request.Method, model.EventNotAuthorized, err))
 		}
 	}()
 	ctx = model.WithDelegations(ctx, request.Delegations)
@@ -193,7 +195,7 @@ func (n *Node) acceptAuthority(ctx context.Context, caller string, request model
 			}
 			return ctx, func() {}, nil
 		}
-		peer, err := n.Peer.Lookup(ctx, caller)
+		peer, err := n.lookupCaller(ctx, caller)
 		if err != nil {
 			return ctx, nil, err
 		}
@@ -230,6 +232,9 @@ func (n *Node) acceptAuthority(ctx context.Context, caller string, request model
 	}
 	n.delegationMu.Lock()
 	s := n.delegations[request.Delegation]
+	if s != nil {
+		s.asked = true
+	}
 	if s == nil || s.ctx.Err() != nil || s.grant.Subject != caller || !s.grant.Matches(request.Method, request.Params) || !n.delegationLiveLocked(s, time.Now()) {
 		n.delegationMu.Unlock()
 		return ctx, nil, errors.New("delegation is missing, expired, revoked, or does not authorize this instruction")
@@ -611,6 +616,8 @@ func (c *delegationConn) Write(b []byte) (int, error) {
 	c.touch(size)
 	return size, err
 }
+func (c *delegationConn) CloseWrite() error          { return transport.CloseWrite(c.Conn) }
+func (c *delegationConn) Settle(ctx context.Context) { transport.Settle(ctx, c.Conn) }
 
 func (n *Node) peerCall(ctx context.Context, args json.RawMessage, _ Execution) (any, error) {
 	var q struct {

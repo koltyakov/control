@@ -243,7 +243,8 @@ func TestMachineLifecycleBlocksSchedulingAndStopsNode(t *testing.T) {
 					t.Fatal(err)
 				}
 				req.Header.Set("Authorization", "Bearer "+adminKey)
-				resp, err := http.DefaultClient.Do(req)
+				// Closing any test server closes idle connections of the default client.
+				resp, err := server.Client().Do(req)
 				if err != nil {
 					t.Fatal(err)
 				}

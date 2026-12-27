@@ -3,9 +3,11 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 
+	"github.com/koltyakov/control/internal/buildinfo"
 	"github.com/koltyakov/control/internal/store"
 )
 
@@ -20,6 +22,9 @@ func managedExecFixture() error {
 			}
 			<-ctx.Done()
 			return os.WriteFile(filepath.Join(dir, "cleaned"), []byte("yes"), 0600)
+		}
+		if buildinfo.Current().SHA256 == os.Getenv("CONTROL_TEST_BROKEN_SHA256") {
+			return errors.New("fixture runtime does not start")
 		}
 		cwd, err := os.Getwd()
 		if err != nil {
