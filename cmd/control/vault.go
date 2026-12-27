@@ -7,7 +7,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"os"
 	"runtime"
 	"strings"
@@ -298,7 +297,12 @@ func confirmVault(ctx context.Context, marker *vaultstore.Marker, code, label st
 	if err != nil {
 		return err
 	}
-	defer func() { _ = f.Close() }()
+	abandoned := false
+	defer func() {
+		if !abandoned {
+			_ = f.Close()
+		}
+	}()
 	output, done, err := vaultTTYOutput(f)
 	if err != nil {
 		return err
@@ -308,14 +312,7 @@ func confirmVault(ctx context.Context, marker *vaultstore.Marker, code, label st
 		vaultwire.SanitizeLabel(code), vaultwire.SanitizeLabel(label), marker.Gateway, ttl); err != nil {
 		return err
 	}
-	answer, _, err := awaitPrompt(ctx, func() ([]byte, error) {
-		var b [16]byte
-		n, err := f.Read(b[:])
-		if errors.Is(err, io.EOF) {
-			err = nil
-		}
-		return b[:n], err
-	})
+	answer, abandoned, err := readApproval(ctx, f, output)
 	if errors.Is(err, errPromptInterrupted) {
 		_, _ = fmt.Fprintln(output)
 	}

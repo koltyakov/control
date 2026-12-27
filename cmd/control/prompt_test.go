@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -20,6 +22,42 @@ import (
 	"github.com/koltyakov/control/internal/shellpty"
 	"github.com/koltyakov/control/internal/vaultstore"
 )
+
+func TestReadPromptLine(t *testing.T) {
+	for _, test := range []struct {
+		name, input, want, echoed string
+		visible                   bool
+		err                       error
+	}{
+		{name: "hidden interrupt", input: "partial\x03", err: errPromptInterrupted},
+		{name: "approval needs Enter", visible: true, input: "yes\x03", echoed: "yes", err: errPromptInterrupted},
+		{name: "approval", visible: true, input: "yes\r", echoed: "yes\r\n", want: "yes"},
+		{name: "edit hidden", input: "a界\bb\r", want: "ab"},
+		{name: "incomplete approval", visible: true, input: "yes", echoed: "yes", err: io.EOF},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var out strings.Builder
+			var echo io.Writer
+			if test.visible {
+				echo = &out
+			}
+			value, err := readPromptLine(strings.NewReader(test.input), echo)
+			if !errors.Is(err, test.err) || string(value) != test.want || out.String() != test.echoed {
+				t.Fatalf("value %q, error %v, echo %q", value, err, &out)
+			}
+		})
+	}
+}
+
+func TestReadPromptLineRejectsOverlongApproval(t *testing.T) {
+	input := strings.NewReader("yes" + strings.Repeat(" ", 16) + "rest\rnext\r")
+	if value, err := readPromptLine(input, io.Discard); err == nil || value != nil {
+		t.Fatalf("accepted oversized approval: %q, %v", value, err)
+	}
+	if value, err := readPromptLine(input, nil); err != nil || string(value) != "next" {
+		t.Fatalf("next line: %q, %v", value, err)
+	}
+}
 
 // promptTerminal runs a real shell on a pseudo-terminal, so that keyboard
 // interrupts reach the CLI as they do for a user.
