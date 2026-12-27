@@ -16,6 +16,81 @@ import (
 	"github.com/koltyakov/control/internal/model"
 )
 
+func TestDashboardSupersedesPendingObservations(t *testing.T) {
+	for _, refresh := range []bool{true, false} {
+		t.Run(map[bool]string{true: "explicit refresh", false: "scope change"}[refresh], func(t *testing.T) {
+			c := (Client{}).WithLifetime(t.Context())
+			defer func() { _ = c.Close() }()
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			p := c.pool
+			started := make(chan struct{}, poolObservationLimit)
+			stopped := make(chan struct{}, poolObservationLimit)
+			release := make(chan struct{})
+			defer close(release)
+			var stale atomic.Int32
+			p.mu.Lock()
+			p.scopeLocked(c, "first")
+			for i := range poolObservationLimit {
+				p.readLocked(c, fmt.Sprint(i), func(ctx context.Context) ([]byte, bool, error) {
+					started <- struct{}{}
+					<-ctx.Done()
+					stopped <- struct{}{}
+					<-release // Still occupies its slot during cleanup.
+					return nil, false, ctx.Err()
+				})
+			}
+			var queued, overflow func(context.Context) ([]byte, error)
+			for i := range poolObservationQueue + 1 {
+				queued, overflow = overflow, p.readLocked(c, fmt.Sprintf("queued-%d", i), func(context.Context) ([]byte, bool, error) {
+					stale.Add(1)
+					return nil, true, nil
+				})
+			}
+			p.mu.Unlock()
+			for range poolObservationLimit {
+				select {
+				case <-started:
+				case <-ctx.Done():
+					t.Fatal("observations did not start")
+				}
+			}
+			if _, err := overflow(ctx); !errors.Is(err, errObservationQueueFull) {
+				t.Fatalf("expected a bounded queue, got %v", err)
+			}
+			key := "second"
+			if refresh {
+				p.expire()
+				key = "first"
+			}
+			p.mu.Lock()
+			p.scopeLocked(c, key)
+			fresh := p.readLocked(c, "new", func(context.Context) ([]byte, bool, error) {
+				return []byte("new"), true, nil
+			})
+			running, waiting := p.normal.running, len(p.normal.waiting)
+			p.mu.Unlock()
+			if running != poolObservationLimit || waiting != 1 {
+				t.Fatalf("after invalidation: running=%d waiting=%d", running, waiting)
+			}
+			if _, err := queued(ctx); !errors.Is(err, context.Canceled) {
+				t.Fatalf("superseded waiter: %v", err)
+			}
+			for range poolObservationLimit {
+				select {
+				case <-stopped:
+				case <-ctx.Done():
+					t.Fatal("in-flight observations were not canceled")
+				}
+			}
+			release <- struct{}{}
+			if data, err := fresh(ctx); err != nil || string(data) != "new" || stale.Load() != 0 {
+				t.Fatalf("fresh reading %q, %v; stale calls %d", data, err, stale.Load())
+			}
+		})
+	}
+}
+
 // Machines that stop answering keep neither the dashboard waiting, however many
 // they are, nor the readings of other machines from being refreshed and reused.
 func TestDashboardHungMachineDelaysNoOther(t *testing.T) {

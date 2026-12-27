@@ -48,11 +48,14 @@ func runHelper(args []string) int {
 	if err != nil || ready[0] != 1 {
 		return 125
 	}
-	parentGone := make(chan struct{})
+	// A broken status pipe and EOF on the gate can race. Neither path may
+	// exit the helper while the other is still cleaning up the session.
+	cleanup := sync.OnceFunc(terminateHelper)
+	cleaned := make(chan struct{})
 	go func() {
 		_, _ = io.Copy(io.Discard, gate)
-		close(parentGone)
-		terminateHelper()
+		cleanup()
+		close(cleaned)
 		os.Exit(125)
 	}()
 	// The requested command receives neither the gate nor the status channel.
@@ -73,11 +76,12 @@ func runHelper(args []string) int {
 		}
 	}
 	if json.NewEncoder(status).Encode(result) != nil {
+		cleanup()
 		return 125
 	}
 	// Remain alive until the parent cleans up the group/job. This also avoids
 	// platform differences when signalling a group containing only zombies.
-	<-parentGone
+	<-cleaned
 	return 125
 }
 

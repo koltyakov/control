@@ -103,8 +103,14 @@ func (p *Peer) newLink(ctx context.Context, id, remote, mode string, wait bool, 
 	if err == nil {
 		err = p.makeRoomLocked(ctx, wait)
 	}
-	if err == nil && p.links[id] != nil {
+	// A signaled incoming link already reserved its place. A shared channel
+	// arrives without signaling and must claim its own place at registration.
+	setup := p.incomingSetups[id]
+	if err == nil && (p.links[id] != nil || setup != nil && (setup.remote != remote || len(shared) != 0)) {
 		err = errDuplicateLink
+	}
+	if err == nil && setup == nil && p.remoteLinksLocked(remote) >= maxRemoteLinks {
+		err = errLinkLimit
 	}
 	if err == nil && l.carrier != nil && (l.carrier.closed || l.carrier.disconnected) {
 		err = errCarrierGone
@@ -120,11 +126,9 @@ func (p *Peer) newLink(ctx context.Context, id, remote, mode string, wait bool, 
 	p.links[id] = l
 	p.linkIndex.Store(id, l)
 	l.generation = p.networkGeneration
-	if l.ice != nil {
-		if setup := p.incomingSetups[id]; setup != nil && setup.remote == remote {
-			l.ice.remote = setup.candidates
-			l.ice.remoteCount = setup.candidateCount
-		}
+	if l.ice != nil && setup != nil {
+		l.ice.remote = setup.candidates
+		l.ice.remoteCount = setup.candidateCount
 	}
 	l.conn.packetSize = p.packetSizeLocked(remote)
 	if l.carrier != nil {

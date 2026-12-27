@@ -149,36 +149,15 @@ func (p *Peer) receive(msg *protocol.Packet) {
 		return
 	}
 	if msg.Kind == "open" {
-		p.mu.Lock()
-		_, exists := p.links[msg.Session]
-		exists = exists || p.incomingSetups[msg.Session] != nil
-		full := p.closed || p.remoteLinksLocked(msg.From) >= maxRemoteLinks || len(p.links) >= p.linkLimit && !p.retireIdleLocked()
-		p.mu.Unlock()
-		if exists {
+		ctx, cleanup, err := p.reserveIncoming(msg)
+		if err != nil {
+			if err != errDuplicateLink {
+				p.rejectSetup(msg)
+			}
 			return
 		}
-		if full {
-			p.rejectSetup(msg)
-			return
-		}
-		select {
-		case p.setups <- struct{}{}:
-			timeout := 20 * time.Second
-			if len(msg.Data) == 0 { // A relay carries no offer.
-				timeout = relaySetupTimeout
-			}
-			ctx, cancel := context.WithTimeout(p.ctx, timeout)
-			setup := &incomingSetup{remote: msg.From, cancel: cancel, candidates: make(chan webrtc.ICECandidateInit, maxTrickleCandidates)}
-			p.mu.Lock()
-			p.incomingSetups[msg.Session] = setup
-			p.mu.Unlock()
-			cleanup := func() { cancel(); <-p.setups; p.mu.Lock(); delete(p.incomingSetups, msg.Session); p.mu.Unlock() }
-			if !p.worker(func() { defer cleanup(); p.accept(ctx, msg) }) {
-				cleanup()
-			}
-		default:
-			// Refuse excess setup without blocking the gateway reader on a write.
-			p.rejectSetup(msg)
+		if !p.worker(func() { defer cleanup(); p.accept(ctx, msg) }) {
+			cleanup()
 		}
 		return
 	}
@@ -228,8 +207,39 @@ func (p *Peer) receive(msg *protocol.Packet) {
 	}
 }
 
-// remoteLinksLocked counts established links and pending incoming setups
-// with one remote. Caller holds p.mu.
+// reserveIncoming counts an offer before releasing the same lock that admits
+// shared channels in newLink. Never wait for a slot on the gateway reader.
+func (p *Peer) reserveIncoming(msg *protocol.Packet) (context.Context, func(), error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.links[msg.Session] != nil || p.incomingSetups[msg.Session] != nil {
+		return nil, nil, errDuplicateLink
+	}
+	if p.closed || p.remoteLinksLocked(msg.From) >= maxRemoteLinks || len(p.links) >= p.linkLimit && !p.retireIdleLocked() {
+		return nil, nil, errLinkLimit
+	}
+	select {
+	case p.setups <- struct{}{}:
+	default:
+		return nil, nil, errLinkLimit
+	}
+	timeout := 20 * time.Second
+	if len(msg.Data) == 0 { // A relay carries no offer.
+		timeout = relaySetupTimeout
+	}
+	ctx, cancel := context.WithTimeout(p.ctx, timeout)
+	p.incomingSetups[msg.Session] = &incomingSetup{remote: msg.From, cancel: cancel, candidates: make(chan webrtc.ICECandidateInit, maxTrickleCandidates)}
+	return ctx, func() {
+		cancel()
+		p.mu.Lock()
+		delete(p.incomingSetups, msg.Session)
+		<-p.setups
+		p.mu.Unlock()
+	}, nil
+}
+
+// remoteLinksLocked counts each session once, including while its setup
+// finishes after registration. Caller holds p.mu.
 func (p *Peer) remoteLinksLocked(remote string) int {
 	n := 0
 	for _, l := range p.links {
@@ -237,8 +247,8 @@ func (p *Peer) remoteLinksLocked(remote string) int {
 			n++
 		}
 	}
-	for _, setup := range p.incomingSetups {
-		if setup.remote == remote {
+	for id, setup := range p.incomingSetups {
+		if setup.remote == remote && p.links[id] == nil {
 			n++
 		}
 	}

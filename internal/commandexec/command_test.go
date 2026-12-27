@@ -361,12 +361,17 @@ func TestRunCommandParentExit(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = parent.Wait()
+	checkFixtureStopped(t, path)
+}
+
+func checkFixtureStopped(t *testing.T, path string) {
+	t.Helper()
 	address, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer stopFixture(address)
-	deadline = time.Now().Add(time.Second)
+	deadline := time.Now().Add(time.Second)
 	for {
 		conn, err := net.DialTimeout("tcp", string(address), 50*time.Millisecond)
 		if err != nil {

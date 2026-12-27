@@ -102,9 +102,8 @@ func (p *Peer) receiveChannel(base *link, dc *webrtc.DataChannel) {
 	id, ok := strings.CutPrefix(dc.Label(), "control-v1/")
 	p.mu.Lock()
 	shared := base.carrier.shared && !base.carrier.closed && !base.carrier.disconnected
-	full := p.remoteLinksLocked(base.carrier.remote) >= maxRemoteLinks
 	p.mu.Unlock()
-	if !ok || !shared || full || !validChannelID(id) {
+	if !ok || !shared || !validChannelID(id) {
 		_ = dc.Close()
 		return
 	}

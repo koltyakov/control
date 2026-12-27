@@ -3,6 +3,7 @@
 package commandexec
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -23,6 +24,58 @@ func detachFixture(cmd *exec.Cmd) {
 // regroupFixture moves a child to its own process group, as timeout(1) does.
 func regroupFixture(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+}
+
+// Run the real helper without the parent's usual group kill. The command
+// returns with a listener alive in a different process group.
+func TestHelperFinishesSessionCleanup(t *testing.T) {
+	for _, broken := range []bool{false, true} {
+		t.Run(map[bool]string{false: "gate EOF after result", true: "broken status pipe"}[broken], func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+			defer cancel()
+			path := filepath.Join(t.TempDir(), "listener")
+			request := fixtureCommand(ctx, "regrouped", path)
+			status, writer, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = status.Close(); _ = writer.Close() }()
+			reader, gate, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = reader.Close(); _ = gate.Close() }()
+			helper := exec.CommandContext(ctx, request.Path)
+			helper.Env = request.Env
+			_, handles, err := prepare(helper, writer, reader)
+			if err != nil {
+				t.Fatal(err)
+			}
+			helper.Args = append([]string{request.Path, helperMode, handles[0], handles[1], request.Path}, request.Args...)
+			if broken {
+				_ = status.Close()
+			}
+			if err = helper.Start(); err != nil {
+				t.Fatal(err)
+			}
+			_ = writer.Close()
+			_ = reader.Close()
+			if _, err = gate.Write([]byte{1}); err != nil {
+				t.Error(err)
+			}
+			if !broken {
+				var result outcome
+				if err = json.NewDecoder(status).Decode(&result); err != nil || result.ExitCode != 0 {
+					t.Errorf("command result: %+v, %v", result, err)
+				}
+				_ = gate.Close()
+			}
+			if err = helper.Wait(); err == nil || ctx.Err() != nil {
+				t.Fatalf("helper exit: %v, context: %v", err, ctx.Err())
+			}
+			checkFixtureStopped(t, path)
+		})
+	}
 }
 
 func selfCPU() time.Duration {

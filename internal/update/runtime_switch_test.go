@@ -116,7 +116,6 @@ func TestWindowsSwitchFailureRestartsPreviousRuntime(t *testing.T) {
 	}{
 		{name: "next source disappeared", arrange: func(f *switchFixture) { _ = os.Remove(f.Next.Path) }, want: "control"},
 		{name: "staged copy disappeared", arrange: func(f *switchFixture) { _ = os.Remove(f.staged()) }, want: "staged runtime"},
-		{name: "request changed", arrange: func(f *switchFixture) { f.write(f.Request, f.Current) }, want: "request changed"},
 		// Fails after the executable and the selection were both replaced.
 		{name: "record cannot be written", arrange: func(f *switchFixture) { f.Starting = func() {} }, want: "unsupported type"},
 		{name: "start fails", start: func(context.Context, string) error { return broken }, want: "fixture failure"},
@@ -156,6 +155,87 @@ func TestWindowsSwitchFailureRestartsPreviousRuntime(t *testing.T) {
 			}
 			if s := (Status{State: "error", Error: ShortError(fmt.Errorf("prepare temporary updater: %w", err))}); !s.WentBack() {
 				t.Fatalf("refusal does not tell that the node went back: %q", s.Error)
+			}
+		})
+	}
+}
+
+func TestWindowsSwitchPreservesSupersedingRequest(t *testing.T) {
+	for _, after := range []bool{false, true} {
+		t.Run(map[bool]string{false: "during shutdown", true: "during confirmation"}[after], func(t *testing.T) {
+			f := newSwitchFixture(t)
+			f.prepare()
+			later := f.Next
+			replace := func() {
+				f.write(f.Request, later)
+				f.write(runtimeFailureFile, RuntimeFailure{Error: "later preparation"})
+				f.write("runtime/control-next.exe", "later image")
+			}
+			want := f.Current
+			if after {
+				// Even the same selection is a new request once ours was consumed.
+				want = f.Next
+			} else {
+				later.Version = "later"
+				replace()
+			}
+			err := f.Run(t.Context(), succeed, f.restart, func(context.Context) error {
+				if !after {
+					t.Fatal("superseded switch reached confirmation")
+				}
+				replace()
+				return errors.New("not ready")
+			})
+			if err == nil || !strings.Contains(err.Error(), "request changed") || len(f.restarted) != 0 {
+				t.Fatalf("restarts = %q, %v", f.restarted, err)
+			}
+			f.selects(want)
+			var saved RuntimeBinary
+			var failure RuntimeFailure
+			var staged string
+			if store.Read(f.path(f.Request), &saved) != nil || saved != later ||
+				store.Read(f.path(runtimeFailureFile), &failure) != nil || failure.Error != "later preparation" ||
+				store.Read(f.staged(), &staged) != nil || staged != "later image" {
+				t.Fatal("recovery changed a later preparation")
+			}
+		})
+	}
+}
+
+func TestWindowsSwitchLocksInstallationBeforeRestore(t *testing.T) {
+	for _, busy := range []bool{false, true} {
+		t.Run(map[bool]string{false: "held through restart", true: "installer active"}[busy], func(t *testing.T) {
+			f := newSwitchFixture(t)
+			f.Config = f.path("profile.json")
+			f.prepare()
+			installer := flock.New(f.Config + ".install.lock")
+			defer func() { _ = installer.Close() }()
+			err := f.Run(t.Context(), succeed, func(ctx context.Context, executable string) error {
+				if locked, err := installer.TryLock(); err != nil || locked {
+					t.Fatalf("installation lock missing during restart: %v", err)
+				}
+				return f.restart(ctx, executable)
+			}, func(context.Context) error {
+				if busy {
+					if locked, err := installer.TryLock(); err != nil || !locked {
+						t.Fatalf("installer could not acquire lock: %v", err)
+					}
+				}
+				return errors.New("not ready")
+			})
+			if busy {
+				if err == nil || !strings.Contains(err.Error(), "another installation") || len(f.restarted) != 0 {
+					t.Fatalf("restarts = %q, %v", f.restarted, err)
+				}
+				f.selects(f.Next)
+				return
+			}
+			if err == nil || len(f.restarted) != 1 {
+				t.Fatalf("restarts = %q, %v", f.restarted, err)
+			}
+			f.selects(f.Current)
+			if locked, err := installer.TryLock(); err != nil || !locked {
+				t.Fatalf("installation lock retained after restart: %v", err)
 			}
 		})
 	}

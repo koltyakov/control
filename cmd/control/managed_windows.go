@@ -341,7 +341,7 @@ func runManagedHandoffIO(ctx context.Context, input io.ReadCloser, output io.Wri
 		}
 	}
 	marker := managedReady{ID: request.ID, SHA256: request.Next.Asset.SHA256}
-	change := update.WindowsSwitch{Dir: request.Dir, Current: request.Current, Next: request.Next, GUI: request.Mode == "user", Migration: request.Legacy, Request: "runtime-request.json", Starting: marker}
+	change := update.WindowsSwitch{Dir: request.Dir, Config: request.Config, Current: request.Current, Next: request.Next, GUI: request.Mode == "user", Migration: request.Legacy, Request: "runtime-request.json", Starting: marker}
 	if request.Legacy {
 		change.Request = "runtime-migration.json"
 	}
@@ -435,16 +435,8 @@ func runManagedHandoffIO(ctx context.Context, input io.ReadCloser, output io.Wri
 	})
 }
 
-// restartPrevious starts the runtime that a failed update restored. It leaves
-// the profile to an installer that is changing it.
+// restartPrevious runs under the installation lock held through restoration.
 func restartPrevious(ctx context.Context, request windowsHandoffRequest, service *mgr.Service, launcher string, switched bool, executable string) error {
-	if request.Config != "" && !request.Legacy { // Migration already holds this lock.
-		lock := flock.New(request.Config + ".install.lock")
-		defer func() { _ = lock.Close() }()
-		if locked, err := lock.TryLock(); err != nil || !locked {
-			return errors.Join(errors.New("another installation is changing this profile"), err)
-		}
-	}
 	if switched {
 		// The migrated entry already failed to start this same version.
 		return errors.New("startup was already migrated; inspect node.log and start it again")

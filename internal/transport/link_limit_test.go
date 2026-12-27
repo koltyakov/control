@@ -15,6 +15,7 @@ import (
 	"github.com/koltyakov/control/internal/gateway"
 	"github.com/koltyakov/control/internal/identity"
 	"github.com/koltyakov/control/internal/model"
+	"github.com/koltyakov/control/internal/protocol"
 	"github.com/pion/webrtc/v4"
 )
 
@@ -500,6 +501,75 @@ func TestDisplacedSessionIsDrained(t *testing.T) {
 	}
 	_ = busy.Close()
 	waitFor(t, ctx, func() bool { return old.mux.IsClosed() })
+}
+
+// Keep the winner registered while all the other contenders attempt to use
+// the same last slot. Signaled offers and shared channels race independently.
+func TestConcurrentRemoteLinkAdmission(t *testing.T) {
+	for _, mode := range []string{"channels", "offers", "both"} {
+		t.Run(mode, func(t *testing.T) {
+			p := New(Config{}, nil)
+			p.ctx, p.cancel = context.WithCancel(t.Context())
+			defer func() { _ = p.Close() }()
+			const remote = "peer"
+			p.cfg.Node.PeerChannels, p.channels[remote] = true, true
+			base, err := p.newLink(p.ctx, "base", remote, "webrtc", true, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i := 1; i < maxRemoteLinks-1; i++ {
+				id := fmt.Sprintf("held-%d", i)
+				p.links[id] = &link{id: id, remote: remote, conn: newConn(p.ctx, nil, nil)}
+			}
+			type result struct {
+				id      string
+				cleanup func()
+				err     error
+			}
+			const contenders = 16
+			start := make(chan struct{})
+			results := make(chan result, contenders)
+			for i := range contenders {
+				go func() {
+					<-start
+					r := result{id: fmt.Sprintf("%032x", i)}
+					if mode == "offers" || mode == "both" && i%2 == 0 {
+						_, r.cleanup, r.err = p.reserveIncoming(&protocol.Packet{From: remote, Session: r.id, Data: []byte("offer")})
+					} else {
+						_, r.err = p.newLink(p.ctx, r.id, remote, "webrtc", false, nil, base.carrier)
+					}
+					results <- r
+				}()
+			}
+			close(start)
+			var winners []result
+			for range contenders {
+				r := <-results
+				if r.err == nil {
+					winners = append(winners, r)
+					if r.cleanup != nil {
+						defer r.cleanup()
+					}
+				} else if !errors.Is(r.err, errLinkLimit) {
+					t.Errorf("unexpected refusal: %v", r.err)
+				}
+			}
+			if len(winners) != 1 {
+				t.Fatalf("%d contenders took the last slot", len(winners))
+			}
+			if winner := winners[0]; winner.cleanup != nil {
+				if _, err = p.newLink(p.ctx, winner.id, remote, "webrtc", true, nil); err != nil {
+					t.Fatalf("reserved offer could not register: %v", err)
+				}
+			}
+			p.mu.Lock()
+			count := p.remoteLinksLocked(remote)
+			p.mu.Unlock()
+			if count != maxRemoteLinks {
+				t.Fatalf("counted %d links, want %d", count, maxRemoteLinks)
+			}
+		})
+	}
 }
 
 // Channels on a shared carrier count toward the limit of links per remote.

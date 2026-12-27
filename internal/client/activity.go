@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -24,9 +25,16 @@ type poolActivityCache struct {
 	mu       sync.Mutex
 	key      string
 	readings map[string]*activityReading
-	// slots bound the machines observed at a time. Those that did not answer the
-	// last time have their own, and do not hold up the others.
-	slots [2]chan struct{}
+	ctx      context.Context
+	cancel   context.CancelFunc
+	// Machines that did not answer last time have a separate queue.
+	normal, silent observationQueue
+	next           int // First machine to consider after a full queue.
+}
+
+type observationQueue struct {
+	running int
+	waiting []func()
 }
 
 type activityReading struct {
@@ -46,36 +54,51 @@ const (
 	poolActivityMaxAge   = 30 * time.Second
 
 	poolObservationLimit   = 8
+	poolObservationQueue   = 8 * poolObservationLimit
 	poolObservationTimeout = 10 * time.Second
 	peerObservationTimeout = 6 * time.Second
 )
 
-// read observes subject unless a reading of it is fresh or pending. The result
+var errObservationQueueFull = errors.New("dashboard observation queue full")
+
+// readLocked observes subject unless a reading of it is fresh or pending. The result
 // waits for that observation, but only shortly if there is a recent reading to
 // show, and not at all if the subject did not answer the last time.
-func (p *poolActivityCache) read(c Client, key, subject string, observe func(ctx context.Context, silent bool) (data []byte, ready bool, err error)) func(context.Context) ([]byte, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.key != key || p.readings == nil {
-		p.key, p.readings = key, map[string]*activityReading{}
-	}
+func (p *poolActivityCache) readLocked(c Client, subject string, observe func(context.Context) ([]byte, bool, error)) func(context.Context) ([]byte, error) {
 	r := p.readings[subject]
 	if r == nil {
 		r = &activityReading{}
-		p.readings[subject] = r
 	}
 	shown, age := r.data, time.Since(r.at)
+	if age >= poolActivityMaxAge {
+		shown = nil
+	}
 	if shown != nil && age < poolActivityTTL {
 		return func(context.Context) ([]byte, error) { return shown, nil }
 	}
+	scope := p.ctx
 	if r.pending == nil {
+		queue := &p.normal
+		if r.data != nil && !r.ready {
+			queue = &p.silent
+		}
+		if len(queue.waiting) >= poolObservationQueue {
+			if shown != nil {
+				return func(context.Context) ([]byte, error) { return shown, nil }
+			}
+			return func(context.Context) ([]byte, error) { return nil, errObservationQueueFull }
+		}
+		p.readings[subject] = r
 		r.pending, r.asked = make(chan struct{}), time.Now()
-		silent := r.data != nil && !r.ready
-		c.background(func(ctx context.Context) {
-			data, ready, err := observe(ctx, silent)
+		p.enqueueLocked(c, queue, func() {
+			if scope.Err() != nil {
+				return
+			}
+			started := time.Now()
+			data, ready, err := observe(scope)
 			p.mu.Lock()
 			defer p.mu.Unlock()
-			r.data, r.ready, r.err, r.at = data, ready, err, r.asked
+			r.data, r.ready, r.err, r.at = data, ready, err, started
 			close(r.pending)
 			r.pending = nil
 		})
@@ -83,9 +106,6 @@ func (p *poolActivityCache) read(c Client, key, subject string, observe func(ctx
 	pending, patience := r.pending, r.asked
 	if r.ready {
 		patience = patience.Add(poolActivityPatience)
-	}
-	if age >= poolActivityMaxAge {
-		shown = nil
 	}
 	return func(ctx context.Context) ([]byte, error) {
 		var enough <-chan time.Time
@@ -98,6 +118,8 @@ func (p *poolActivityCache) read(c Client, key, subject string, observe func(ctx
 		case <-pending:
 		case <-enough:
 		case <-ctx.Done():
+		case <-scope.Done():
+			return nil, scope.Err()
 		}
 		// Waiting for another machine may have taken all the time meanwhile.
 		select {
@@ -114,28 +136,80 @@ func (p *poolActivityCache) read(c Client, key, subject string, observe func(ctx
 	}
 }
 
+// Each worker takes the next queued observation before retiring. The limits
+// include workers still returning from a canceled refresh.
+func (p *poolActivityCache) enqueueLocked(c Client, queue *observationQueue, job func()) {
+	if queue.running == poolObservationLimit {
+		queue.waiting = append(queue.waiting, job)
+		return
+	}
+	queue.running++
+	c.background(func() {
+		for {
+			job()
+			p.mu.Lock()
+			if len(queue.waiting) == 0 {
+				queue.running--
+				p.mu.Unlock()
+				return
+			}
+			job = queue.waiting[0]
+			queue.waiting[0] = nil
+			queue.waiting = queue.waiting[1:]
+			p.mu.Unlock()
+		}
+	})
+}
+
+func (p *poolActivityCache) scopeLocked(c Client, key string) {
+	if p.key != key {
+		p.expireLocked()
+		p.key = key
+		p.next = 0
+	}
+	if p.readings == nil {
+		p.readings = make(map[string]*activityReading)
+	}
+	if p.ctx == nil {
+		parent := context.Background()
+		if c.resources != nil {
+			parent = c.resources.ctx
+		}
+		p.ctx, p.cancel = context.WithCancel(parent)
+	}
+}
+
 // expire makes the next read observe again, also where one is pending.
 func (p *poolActivityCache) expire() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.expireLocked()
+}
+
+func (p *poolActivityCache) expireLocked() {
+	if p.cancel != nil {
+		p.cancel()
+		p.ctx, p.cancel = nil, nil
+	}
+	p.normal.waiting, p.silent.waiting = nil, nil
 	p.readings = nil
 }
 
 // background runs work that may outlive the call that started it, but not the
 // client.
-func (c Client) background(run func(context.Context)) {
+func (c Client) background(run func()) {
 	r := c.resources
 	if r == nil {
-		go run(context.Background())
+		go run()
 		return
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.closed {
-		go run(r.ctx) // Canceled, so this only reports that.
+		go run() // The scope is canceled, so this only retires the worker.
 		return
 	}
-	r.starts.Go(func() { run(r.ctx) })
+	r.starts.Go(run)
 }
 
 // observedActivities reuses the answer of a local API.
@@ -148,7 +222,9 @@ func (c Client) observedActivities(ctx context.Context, query model.PoolActivity
 		return snapshot, err
 	}
 	key := scope + "\x00" + c.URL + "\x00" + c.Token + "\x00" + string(model.JSON(query))
-	data, err := c.pool.read(c, key, "", func(ctx context.Context, _ bool) ([]byte, bool, error) {
+	c.pool.mu.Lock()
+	c.pool.scopeLocked(c, key)
+	read := c.pool.readLocked(c, "", func(ctx context.Context) ([]byte, bool, error) {
 		ctx, cancel := context.WithTimeout(ctx, poolObservationTimeout+time.Second)
 		defer cancel()
 		observed, err := c.Activities(ctx, query)
@@ -156,7 +232,9 @@ func (c Client) observedActivities(ctx context.Context, query model.PoolActivity
 			return nil, false, err
 		}
 		return model.JSON(observed), true, nil
-	})(ctx)
+	})
+	c.pool.mu.Unlock()
+	data, err := read(ctx)
 	if err == nil {
 		err = json.Unmarshal(data, &snapshot)
 	}
@@ -166,37 +244,33 @@ func (c Client) observedActivities(ctx context.Context, query model.PoolActivity
 // observedMachines returns a reading of each online machine. One without an
 // answer yet is unavailable.
 func (c Client) observedMachines(ctx context.Context, peer *transport.Peer, recent int, scope string, machines []model.NodeActivitySnapshot) model.PoolActivitySnapshot {
-	c.pool.mu.Lock()
-	for i := range c.pool.slots {
-		if c.pool.slots[i] == nil {
-			c.pool.slots[i] = make(chan struct{}, poolObservationLimit)
-		}
-	}
-	slots := c.pool.slots
-	c.pool.mu.Unlock()
 	key := fmt.Sprintf("%s\x00%d", scope, recent)
 	reads := make([]func(context.Context) ([]byte, error), len(machines))
-	for i, machine := range machines {
-		if !machine.Online {
-			continue
-		}
-		reads[i] = c.pool.read(c, key, machine.ID, func(ctx context.Context, silent bool) ([]byte, bool, error) {
-			// The deadline of the machine starts once it is asked.
-			slot := slots[0]
-			if silent {
-				slot = slots[1]
-			}
-			snapshot := model.NodeActivitySnapshot{ID: machine.ID, Online: true}
-			select {
-			case slot <- struct{}{}:
-				observePeer(ctx, peer, recent, &snapshot)
-				<-slot
-			case <-ctx.Done():
-				unobserved(&snapshot, ctx.Err())
-			}
+	p := c.pool
+	p.mu.Lock()
+	p.scopeLocked(c, key)
+	generation := p.ctx
+	schedule := func(id string) func(context.Context) ([]byte, error) {
+		return p.readLocked(c, id, func(ctx context.Context) ([]byte, bool, error) {
+			snapshot := model.NodeActivitySnapshot{ID: id, Online: true}
+			observePeer(ctx, peer, recent, &snapshot)
 			return model.JSON(snapshot), snapshot.Status == "ready", nil
 		})
 	}
+	start := p.next
+	p.next = 0
+	for offset := range machines {
+		i := (start + offset) % len(machines)
+		machine := machines[i]
+		if !machine.Online {
+			continue
+		}
+		reads[i] = schedule(machine.ID)
+		if p.next == 0 && (len(p.normal.waiting) == poolObservationQueue || len(p.silent.waiting) == poolObservationQueue) {
+			p.next = i + 1
+		}
+	}
+	p.mu.Unlock()
 	var pool model.PoolActivitySnapshot
 	for i, read := range reads {
 		if read == nil {
@@ -204,6 +278,16 @@ func (c Client) observedMachines(ctx context.Context, peer *transport.Peer, rece
 		}
 		snapshot := model.NodeActivitySnapshot{ID: machines[i].ID, Online: true}
 		data, err := read(ctx)
+		// A large fleet can fill the queue even when every machine is fast.
+		// Admit previously skipped work if earlier reads made room meanwhile.
+		if err == errObservationQueueFull && ctx.Err() == nil {
+			p.mu.Lock()
+			if generation.Err() == nil {
+				read = schedule(snapshot.ID)
+			}
+			p.mu.Unlock()
+			data, err = read(ctx)
+		}
 		if err == nil {
 			err = json.Unmarshal(data, &snapshot)
 		}
