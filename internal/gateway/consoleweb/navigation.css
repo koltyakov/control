@@ -46,7 +46,7 @@
   flex: 0 0 80px;
   align-items: center;
   justify-content: space-between;
-  padding-inline: 9px 2px;
+  padding-inline: 7px 2px;
 }
 #nav-toggle {
   display: none;
@@ -54,9 +54,9 @@
 .sidebar-gateway {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 13px;
   margin: 0 5px 10px;
-  padding: 16px 10px;
+  padding: 16px 10px 16px 9px;
   border-bottom: 1px solid var(--border);
   color: var(--muted);
   font-size: 13px;
@@ -129,11 +129,11 @@
   margin: 0;
   width: 256px;
   padding: 6px;
-  background: var(--panel);
+  background: var(--raised);
   color: var(--text);
   border: 1px solid var(--border);
   border-radius: 10px;
-  box-shadow: 0 12px 32px #0000002e;
+  box-shadow: var(--popover-shadow);
 }
 .menu-identity {
   display: grid;
@@ -276,7 +276,7 @@
   display: inline-flex;
   padding: 2px;
   border-radius: 7px;
-  background: var(--soft);
+  background: var(--input);
 }
 .segmented button {
   padding: 3px 8px;
@@ -289,11 +289,15 @@
   color: var(--text);
 }
 .segmented [aria-pressed="true"] {
-  background: var(--panel);
-  color: var(--text);
+  background: var(--action-soft);
+  color: var(--action);
   box-shadow:
     var(--shadow),
     0 0 0 1px var(--border);
+}
+[data-theme="dark"] .segmented [aria-pressed="true"] {
+  background: #30476a;
+  color: #e1eeff;
 }
 .avatar {
   display: grid;
@@ -393,7 +397,7 @@ nav a.active {
 @media (min-width: 961px) {
   .console-header {
     background: var(--rail);
-    border-color: var(--rail);
+    border-color: #ffffff0d;
     color: white;
   }
   .console-header :is(nav, .brand-row, .profile, .sidebar-gateway) {
@@ -407,9 +411,24 @@ nav a.active {
     --nav-text: var(--rail-icon);
     --sidebar: var(--rail);
   }
+  .nav-group {
+    color: #99a7be;
+    letter-spacing: 0.09em;
+  }
+  .nav-count {
+    font-weight: 550;
+  }
+  nav a {
+    border-radius: 8px;
+  }
   nav a.active {
     color: white;
-    background: var(--primary);
+    background: var(--rail-selected);
+    box-shadow: inset 0 0 0 1px #9ec4ff1a;
+  }
+  nav a.active .icon {
+    color: #9dc7ff;
+    stroke-width: 2;
   }
   nav a.active .nav-count {
     color: white;

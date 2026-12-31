@@ -8,7 +8,7 @@
 .fleet-summary {
   display: grid;
   align-content: center;
-  padding: 18px 22px;
+  padding: 18px var(--panel-gutter);
 }
 .summary-title {
   display: flex;
@@ -18,6 +18,7 @@
   margin-bottom: 10px;
   font-size: 14px;
   font-weight: 600;
+  letter-spacing: -0.012em;
 }
 .summary-title .icon {
   width: 18px;
@@ -52,7 +53,7 @@
 }
 .metric-heading strong {
   color: var(--text);
-  font-weight: 400;
+  font-weight: 550;
   font-variant-numeric: tabular-nums;
 }
 @container gateway (max-width: 520px) {
@@ -86,7 +87,7 @@
   width: 100%;
 }
 .metric-empty {
-  height: 6px;
+  height: 5px;
   background: var(--track);
   border-radius: 3px;
 }
@@ -123,9 +124,9 @@
 .availability-links .stat-value,
 .workload .stat-value {
   font-size: 26px;
-  letter-spacing: -0.04em;
+  letter-spacing: -0.025em;
   line-height: 1.15;
-  font-weight: 600;
+  font-weight: 640;
 }
 .availability .stat {
   white-space: nowrap;
@@ -178,7 +179,23 @@
   background: var(--bar-bad);
 }
 .availability-bar .offline {
-  background: color-mix(in srgb, var(--muted) 35%, var(--track));
+  background: color-mix(in srgb, var(--muted) 50%, var(--track));
+}
+/* Align headings and meters when the summary panels sit side by side. */
+@media (min-width: 1211px) {
+  .gateway-card {
+    align-content: space-between;
+  }
+  .gateway-card .summary-title {
+    margin-bottom: 0;
+  }
+  .gateway-metrics {
+    padding-bottom: 2px;
+  }
+  .availability .availability-bar {
+    height: 5px;
+    margin-top: 14px;
+  }
 }
 .workload {
   border-left: 1px solid var(--border);
@@ -251,11 +268,37 @@
   .machine-table tbody :focus {
     scroll-margin-top: 46px;
   }
+  /* Hang padded badges outside the status text column. */
+  .machine-table .badge:is(.work, .wait) {
+    margin-left: -8px;
+  }
+  .machine-table .badge.held {
+    margin-left: -10px;
+    padding-inline: 7px;
+    gap: 4px;
+  }
+  .machine-table .resource {
+    line-height: 22px;
+  }
+}
+:where(.machine-table .status-column) .badge {
+  color: var(--muted);
 }
 .counter-heads {
+  text-align: center;
   margin-top: 1px;
   font-size: 11px;
   font-weight: 500;
+}
+/* Keep the sort arrow out of the centered connection heading. */
+.sort-button[data-sort="peers"] {
+  display: flex;
+  position: relative;
+  margin-inline: auto;
+}
+.sort-button[data-sort="peers"] > span {
+  position: absolute;
+  left: calc(100% + 5px);
 }
 .machine-table tr:hover :is(.counter.zero, .unknown) {
   color: var(--muted);
@@ -271,18 +314,15 @@
 .machine-table :is(th, td) {
   padding-inline: 7px;
 }
-.machine-table :is(th, td):first-child {
-  padding-left: 22px;
-}
 .machine-table th {
-  font-weight: 600;
+  font-weight: 550;
+  line-height: 1.3;
   /* A collapsed border scrolls away with the table. */
   border-bottom: 0;
   box-shadow: inset 0 -1px var(--border);
 }
 .machine-table td {
   padding-block: 11px;
-  border-color: color-mix(in srgb, var(--border) 75%, var(--panel));
 }
 .machine-table .actions-track {
   width: 46px;
@@ -324,7 +364,7 @@
 .machine-cell {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
 }
 .machine-text {
   flex: 1;
@@ -353,7 +393,11 @@
   width: 36px;
   height: 36px;
   background: var(--mark-background);
-  border-radius: 9px;
+  border-radius: 8px;
+  box-shadow:
+    inset 0 1px var(--key-light),
+    inset 0 -2px color-mix(in srgb, var(--key-edge) 75%, transparent),
+    0 1px 2px #0c14220a;
   color: var(--platform-mark);
   flex-shrink: 0;
 }
@@ -363,8 +407,8 @@
   stroke-width: 2;
 }
 .machine-drag-handle {
-  border: 1px solid transparent;
-  padding: 0;
+  border: 1px solid var(--key-edge);
+  padding: 0 0 1px;
   cursor: grab;
   touch-action: none;
   user-select: none;
@@ -455,7 +499,7 @@
   position: relative;
   flex-shrink: 0;
   align-self: center;
-  color: var(--muted);
+  color: var(--subtle);
 }
 .install-icon .icon {
   width: 14px;
@@ -514,7 +558,9 @@
   background: transparent;
   color: var(--text);
   padding: 0;
-  font-size: 14px;
+  font-size: 15px;
+  line-height: 21px;
+  letter-spacing: -0.015em;
   font-weight: 600;
   text-align: left;
 }
@@ -529,21 +575,16 @@ tr:hover .machine-name {
   color: var(--muted);
 }
 .machine-table .resource-column small {
-  margin-top: 0;
   font-variant-numeric: tabular-nums;
 }
 .gpu-usage + .gpu-usage {
   margin-top: 12px;
 }
-.gpu-usage small {
-  display: block;
-  margin-top: 4px;
-  color: var(--muted);
-}
 
 .table-tools:has(#machine-search) {
   flex-wrap: wrap;
   justify-content: space-between;
+  padding-block: 16px;
 }
 .table-tools:has(#machine-search) .search {
   flex-basis: 260px;
@@ -555,14 +596,10 @@ tr:hover .machine-name {
 .table-tools:has(#machine-search) .state-filter {
   background: var(--table-head);
   border: 1px solid var(--border);
-  padding: 3px;
+  border-radius: 9px;
 }
 
 @media (max-width: 1330px) {
-  .fleet-summary,
-  .gateway-card {
-    padding-inline: 16px;
-  }
   .availability {
     padding-right: 14px;
   }
@@ -619,7 +656,7 @@ tr:hover .machine-name {
     min-width: 0;
   }
   .table-tools:has(#machine-search) {
-    padding: 14px;
+    padding-block: 14px;
   }
   .table-tools:has(#machine-search) .state-filter {
     display: none;
@@ -629,8 +666,15 @@ tr:hover .machine-name {
     field-sizing: content;
     width: auto;
     margin: 0;
-    font-size: 13px;
+    min-height: 40px;
+    padding-block: 6px;
+    padding-right: 32px;
+    font-size: 16px;
     font-weight: 500;
+    appearance: none;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 16 16'%3E%3Cpath d='M4 6l4 4 4-4' fill='none' stroke='%2377869e' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 9px center;
   }
   .machine-table table,
   .machine-table tbody {
@@ -653,7 +697,7 @@ tr:hover .machine-name {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 2px 14px;
-    padding: 10px 16px 12px;
+    padding: 13px 16px 14px;
     border-top: 1px solid var(--border);
   }
   .machine-table tr:first-child {
@@ -675,7 +719,7 @@ tr:hover .machine-name {
   }
   .machine-table .machine-drag-handle {
     position: absolute;
-    top: 12px;
+    top: 16px;
     left: 16px;
   }
   .machine-table .machine-platform {
@@ -687,6 +731,7 @@ tr:hover .machine-name {
     flex-wrap: wrap;
     align-items: center;
     gap: 2px 8px;
+    padding-top: 2px;
     padding-left: 46px;
   }
   .machine-table .status-column small {
@@ -695,16 +740,25 @@ tr:hover .machine-name {
   }
   .machine-table .machine-actions {
     position: absolute;
-    top: 8px;
+    top: 11px;
     right: 6px;
     width: auto;
   }
   .machine-table .machine-menu-button {
-    min-width: 40px;
-    min-height: 40px;
+    min-width: 44px;
+    min-height: 44px;
   }
   .machine-table tr td.resource-column {
-    margin-top: 6px;
+    margin-top: 9px;
+  }
+  .machine-table .resource {
+    font-size: 12px;
+  }
+  .machine-table .resource span {
+    min-width: 31px;
+  }
+  .machine-table .resource-column small {
+    margin-top: 0;
   }
   .machine-table .gpu-column {
     grid-column: 1 / -1;
@@ -728,6 +782,33 @@ tr:hover .machine-name {
   .machine-table meter {
     width: 100%;
     max-width: 120px;
+  }
+}
+
+/* A single memory reading fits on one line. Keep extra devices, compute
+   and inventory-only reports in the stacked layout. */
+@media (min-width: 375px) and (max-width: 650px) {
+  .machine-table .gpu-column:has(> .gpu-usage:only-child meter):not(:has(.gpu-compute)) {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    &::before {
+      /* Align the meter with Memory in the three-column row above. */
+      flex: 0 0 calc((100% - 28px) / 3 + 4px);
+      margin: 0;
+    }
+    & .gpu-usage {
+      display: flex;
+      flex: 1;
+      align-items: baseline;
+      gap: 10px;
+    }
+    & .resource {
+      flex: 1;
+    }
+    & meter {
+      max-width: none;
+    }
   }
 }
 

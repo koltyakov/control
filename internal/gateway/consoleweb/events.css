@@ -156,6 +156,9 @@
   font-size: 11px;
   white-space: nowrap;
 }
+.unread .bell-age {
+  color: var(--muted);
+}
 .bell-notice .unread-dot {
   grid-column: 4;
   grid-row: 1;

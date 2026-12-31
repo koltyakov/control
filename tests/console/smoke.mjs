@@ -1216,7 +1216,7 @@ async function assertFirstPaintTheme(browser) {
           canvas: document.querySelector("meta[name=color-scheme]").getAttribute("content"),
           background: getComputedStyle(document.body).backgroundColor,
         })),
-        { theme: want, canvas: want, background: want === "light" ? "rgb(245, 247, 251)" : "rgb(13, 21, 37)" },
+        { theme: want, canvas: want, background: want === "light" ? "rgb(244, 245, 248)" : "rgb(17, 21, 28)" },
         `Theme before console.js runs, stored ${stored || "system"} on a ${system} system`,
       );
     } finally {

@@ -224,10 +224,6 @@
 .keys-table td {
   padding-inline: 14px;
 }
-.keys-table th:first-child,
-.keys-table td:first-child {
-  padding-left: 20px;
-}
 .keys-table th:last-child,
 .keys-table td:last-child {
   padding-right: 12px;
@@ -344,7 +340,7 @@
   .lock-allowances tr:first-child {
     border-top: 0;
   }
-  :is(.updates-table, .lock-allowances) td {
+  .panel :is(.updates-table, .lock-allowances) td {
     display: block;
     padding: 0;
     border: 0;

@@ -125,10 +125,16 @@ wait_for "User commands after the refresh" control exec workstation -- true
 node_pid=$(as_user 'systemctl --user show control-node.service -p MainPID --value')
 as_user 'systemctl --user set-property --runtime control-node.service MemoryMax=200M MemorySwapMax=0'
 control task start workstation '{"id":"oom-survivor","capability":"exec.run","args":{"command":"sleep","args":["15"]}}' >/dev/null
-# tail keeps a line without an end in memory until the kernel kills it.
-control exec workstation -- sh -c 'head -c 2G /dev/zero | tail >/dev/null' >/dev/null 2>&1 || true
-as_user 'grep -q "^oom_kill [1-9]" "/sys/fs/cgroup$(systemctl --user show control-node.service -p ControlGroup --value)/memory.events"' || fail "the fixture did not run out of memory"
+# One reader faults in a buffer larger than MemoryMax. Prefer it as the OOM
+# victim without changing the node's score. The parent shell reports SIGKILL.
+status=0
+control exec workstation --raw -- sh -c '
+    (echo 1000 > /proc/self/oom_score_adj && exec dd if=/dev/zero of=/dev/null bs=256M count=1)
+    exit $?
+' || status=$?
 [ "$(as_user 'systemctl --user show control-node.service -p MainPID --value')" = "$node_pid" ] || fail "the node did not survive"
+[ "$status" -eq 137 ] || fail "expected SIGKILL for the memory hog, got exit status $status"
+as_user 'grep -q "^oom_kill [1-9]" "/sys/fs/cgroup$(systemctl --user show control-node.service -p ControlGroup --value)/memory.events"' || fail "the fixture did not run out of memory"
 control task wait workstation oom-survivor | grep -Eq '"state": ?"succeeded"' || fail "another task did not survive"
 as_user 'rm -r /run/user/1000/systemd/user.control/control-node.service.d && systemctl --user daemon-reload'
 

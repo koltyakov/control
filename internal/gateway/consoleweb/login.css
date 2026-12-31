@@ -43,6 +43,9 @@
   opacity: 0.45;
 }
 /* Color pools around hubs; login.js alternates the two gradients. */
+.net-pools {
+  opacity: 0.65;
+}
 #login-glow-a stop {
   stop-color: var(--action);
   stop-opacity: 0.2;
@@ -59,7 +62,10 @@
 #login-glow-b stop:last-child {
   stop-opacity: 0;
 }
-/* Link opacity comes from login.js, stronger near hubs. */
+/* login.js also varies individual link opacity with proximity to hubs. */
+.net-links {
+  opacity: 0.75;
+}
 .net-links line {
   stroke: var(--subtle);
   stroke-width: 1;
@@ -185,7 +191,7 @@
 .login-card {
   width: 100%;
   max-width: 414px;
-  padding: 32px 34px 26px;
+  padding: 34px 36px 28px;
   background: var(--panel);
   border: 1px solid var(--border);
   border-radius: 16px;
@@ -219,7 +225,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  margin-bottom: 26px;
+  margin-bottom: 28px;
 }
 .login-host {
   display: flex;
@@ -257,7 +263,7 @@
   flex-shrink: 0;
   background: url("/console/static/apple-touch-icon.png") center / contain
     no-repeat;
-  filter: drop-shadow(0 6px 10px #0000002e);
+  filter: drop-shadow(0 4px 4px #13192824);
   animation:
     key-in 0.7s 0.35s var(--ease-out) both,
     key-press 0.5s 1.15s ease-in-out;
@@ -285,7 +291,6 @@
 }
 .login-card input:focus {
   border-color: var(--focus);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--focus) 12%, transparent);
 }
 .login-card .primary {
   min-height: 45px;
@@ -377,9 +382,6 @@
   }
   .login-backdrop {
     mask-image: linear-gradient(transparent, black 16%, transparent 36% 65%, black 88%);
-  }
-  .login-card {
-    padding: 24px;
   }
   .login-main {
     padding-bottom: 80px;
