@@ -2069,22 +2069,36 @@ async function assertAccountRefreshRecovery(page) {
 
 async function assertBackgrounds(page) {
   const image = () => page.locator(".content-scroll").evaluate((el) => getComputedStyle(el).backgroundImage);
+  const canvas = () => page.locator("#app").evaluate((el) => getComputedStyle(el).backgroundImage);
+  const theme = (scope, name) => page.locator(scope).getByRole("group", { name: "Theme" }).getByRole("button", { name });
   const choose = (scope, id) => page.locator(`${scope} [data-action=background][data-id=${id}]`).click();
   const selected = (scope) => page.locator(`${scope} [data-action=background][aria-pressed=true]`).getAttribute("data-id");
   const input = page.locator("#account-form input[name=confirm]");
   await input.fill("unfinished");
   assert.equal(await selected("#content"), "plain");
   assert.equal(await image(), "none");
+  assert.equal(await theme("#content", "Simple").getAttribute("aria-pressed"), "true");
+  assert.equal(await canvas(), "none");
+  await theme("#content", "Prism").click();
+  const lightPrism = await canvas();
+  assert.match(lightPrism, /linear-gradient/);
   await choose("#content", "drift");
   const drift = await image();
   assert.ok(drift.includes("data:image/svg+xml"));
   await page.locator("#account-button").click();
+  assert.equal(await theme("#account-menu", "Prism").getAttribute("aria-pressed"), "true");
   assert.equal(await selected("#account-menu"), "drift");
   await page.locator('[data-theme-choice="dark"]').click();
+  assert.notEqual(await canvas(), lightPrism, "Prism follows the selected color mode");
+  assert.match(await canvas(), /linear-gradient/);
   assert.notEqual(await image(), drift, "The artwork follows the color theme");
   await choose("#account-menu", "keycaps");
   assert.equal(await selected("#content"), "keycaps");
   await page.locator('[data-theme-choice="light"]').click();
+  await theme("#account-menu", "Simple").click();
+  assert.equal(await canvas(), "none");
+  assert.equal(await theme("#content", "Simple").getAttribute("aria-pressed"), "true");
+  assert.equal(await selected("#account-menu"), "keycaps", "Switching themes preserves artwork");
   await page.keyboard.press("Escape");
   assert.equal(await input.inputValue(), "unfinished");
   const keycaps = await image();
@@ -2097,11 +2111,15 @@ async function assertBackgrounds(page) {
   assert.equal(await selected("#content"), "keycaps");
   await choose("#content", "plain");
   assert.equal(await image(), "none");
+  await theme("#content", "Prism").click();
+  assert.equal(await canvas(), lightPrism);
   await choose("#content", "relay");
   const relay = await image();
   assert.ok(relay.includes("data:image/svg+xml") && relay !== keycaps);
   await page.reload();
   await page.locator("#account-form").waitFor();
+  assert.equal(await theme("#content", "Prism").getAttribute("aria-pressed"), "true");
+  assert.equal(await canvas(), lightPrism, "Reload restores Prism");
   assert.equal(await selected("#content"), "relay");
   assert.equal(await image(), relay, "Reload restores the same composition");
   await pageLink(page, "machines");
@@ -2118,18 +2136,31 @@ async function assertProfilePicture(page) {
   const typed = page.locator("#account-form input[name=confirm]");
   const profile = page.locator("#avatar");
   const current = page.locator(".avatar-current");
-  const chosen = page.locator('.avatar-choices [aria-pressed="true"]');
+  const choices = page.locator(".avatar-choices:not([hidden])");
+  const chosen = choices.locator('[aria-pressed="true"]');
+  const people = page.getByRole("button", { name: "People", exact: true });
+  const animals = page.getByRole("button", { name: "Animals", exact: true });
+  const shuffle = page.getByRole("button", { name: "Shuffle", exact: true });
   const initial = page.getByRole("button", { name: "Initial", exact: true });
+  const checkRow = async (pattern) => {
+    assert.equal(await choices.locator("svg").count(), 7);
+    const buttons = await choices.locator("button").evaluateAll((items) =>
+      items.map((button) => [button.getAttribute("aria-label"), button.dataset.id]));
+    const names = buttons.map(([name]) => name);
+    assert.equal(new Set(names).size, 8, `The picker repeats a character: ${names}`);
+    assert.ok(names.every((name) => /^[A-Z][a-z]+( [a-z]+)*$/.test(name)), `Choices need readable names: ${names}`);
+    assert.deepEqual(buttons[0], ["Initial", ""]);
+    for (const [, seed] of buttons.slice(1)) assert.match(seed, pattern);
+    return names;
+  };
   await typed.fill("typed before choosing");
   assert.equal(await profile.textContent(), "B");
+  assert.equal(await people.getAttribute("aria-pressed"), "true");
   assert.equal(await chosen.getAttribute("aria-label"), "Initial");
-  const offered = await page.locator(".avatar-choices").innerHTML();
-  await page.getByRole("button", { name: "Shuffle", exact: true }).click();
-  assert.notEqual(await page.locator(".avatar-choices").innerHTML(), offered);
-  assert.equal(await page.locator(".avatar-choices svg").count(), 7);
-  const names = await page.locator(".avatar-choices button").evaluateAll((buttons) => buttons.map((button) => button.getAttribute("aria-label")));
-  assert.equal(new Set(names).size, 8, `The picker repeats a character: ${names}`);
-  assert.ok(names.every((name) => /^[A-Z][a-z]+$/.test(name)), `Choices need readable names: ${names}`);
+  const offered = await choices.innerHTML();
+  await shuffle.click();
+  assert.notEqual(await choices.innerHTML(), offered);
+  const names = await checkRow(/^p1:[0-9a-f]{16}$/);
   assert.equal(await profile.textContent(), "B", "Shuffling must not change the picture");
 
   const choice = page.getByRole("button", { name: names[3], exact: true });
@@ -2138,7 +2169,16 @@ async function assertProfilePicture(page) {
   await until(async () => (await chosen.getAttribute("aria-label")) === names[3], "The chosen picture was not saved");
   assert.equal(await profile.innerHTML(), picture);
   assert.equal(await current.innerHTML(), picture);
-  await page.getByRole("button", { name: "Shuffle", exact: true }).click();
+  await animals.click();
+  assert.equal(await animals.getAttribute("aria-pressed"), "true");
+  const original = await choices.innerHTML();
+  await shuffle.click();
+  assert.notEqual(await choices.innerHTML(), original);
+  await checkRow(/^[0-9a-f]{16}$/);
+  assert.equal(await chosen.count(), 0);
+  await people.click();
+  assert.equal(await chosen.innerHTML(), picture, "Switching back should keep the previous choices");
+  await shuffle.click();
   assert.equal(await profile.innerHTML(), picture, "Shuffling must keep the saved picture");
   assert.equal(await typed.inputValue(), "typed before choosing", "Choosing a picture must keep the password form");
 
@@ -2158,6 +2198,13 @@ async function assertProfilePicture(page) {
     await other.close();
   }
 
+  await animals.click();
+  const animal = choices.locator("button").nth(1);
+  const animalPicture = await animal.innerHTML();
+  await animal.click();
+  await until(async () => (await profile.innerHTML()) === animalPicture, "The original character was not saved");
+  await people.click();
+  assert.equal(await current.innerHTML(), animalPicture);
   await initial.click();
   await until(async () => (await profile.textContent()) === "B", "The initial was not restored");
   await typed.fill("");
@@ -4649,7 +4696,9 @@ try {
   await assertAccountRefreshRecovery(page);
   await page.locator("#account-form button[type=submit]").click();
   await page.locator("#login").waitFor({ state: "visible" });
+  assert.equal(await page.locator("html").getAttribute("data-appearance"), null);
   await login(page, "browser-owner", "new isolated browser password");
+  assert.equal(await page.locator("html").getAttribute("data-appearance"), "prism");
   await pageLink(page, "keys");
   const originalKey = page.locator("tr").filter({hasText: "Fleet account key"});
   await keyAction(page, originalKey, "Rename");
@@ -4684,6 +4733,8 @@ try {
 
   await login(page, "admin");
   await pageLink(page, "users");
+  assert.equal(await page.locator("html").getAttribute("data-appearance"), "simple",
+    "The operator does not inherit the fleet owner's theme");
   assert.equal(await page.locator(".content-scroll").evaluate((el) => getComputedStyle(el).backgroundImage), "none",
     "The operator does not inherit the fleet owner's background");
   assert.equal(await page.getByText("legacy", { exact: true }).count(), 0, "An unused operator fleet is not an account");

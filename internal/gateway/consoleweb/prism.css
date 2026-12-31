@@ -1,0 +1,131 @@
+/* The color scheme still follows System / Light / Dark. Simple uses tokens.css
+   unchanged. Apply Prism at the root so dialogs and popovers share its palette. */
+:root[data-appearance="prism"] {
+  --bg: light-dark(#ebf5fc, #0b1726);
+  --panel: light-dark(#fff, #142235);
+  --text: light-dark(#10233b, #f0f7ff);
+  --muted: light-dark(#465e77, #afc4dc);
+  --subtle: light-dark(#566c83, #96afca);
+  --border: light-dark(#bed4e9, #324b68);
+  --row-border: light-dark(#e3edf6, #293c52);
+  --table-head: light-dark(#edf5fc, #1b3046);
+  --track: light-dark(#dce9f5, #354b63);
+  --action: light-dark(#045aaf, #97d1ff);
+  --action-soft: light-dark(#e1effe, #173e65);
+  --bar: linear-gradient(100deg, #125cc6, #0082bd);
+  --primary: linear-gradient(170deg, #1477db, #0852b3 77%, #044a99);
+  --shadow: 0 1px 2px #12325610, 0 5px 12px -7px #1f518844, 0 20px 40px -26px #285c9847;
+  --rail-hover: light-dark(#1e4d78, #17344d);
+  --rail-icon: light-dark(#e2efff, #c0d5ee);
+  --rail-selected: linear-gradient(115deg, #f5fbff, #bbdefd 84%, #d3f5ff);
+  --summary-title: #fff;
+  --summary-detail: #f5fcff;
+  --summary-icon: #bceaff;
+  --summary-border: light-dark(#255f96, #326890);
+  --prism-band: linear-gradient(
+    108deg, light-dark(#10396d, #143662), light-dark(#10599f, #114d87) 54%, light-dark(#075985, #0c4664)
+  );
+  --summary-heading:
+    linear-gradient(128deg, transparent 45%, #80dbff25 64%, #bfefff4a 64.2%, transparent 64.6%),
+    linear-gradient(139deg, transparent 59%, #021d4e38 59.3%, transparent 72%),
+    linear-gradient(128deg, transparent 68%, #5cc8ff2b 72%, transparent 72.2%),
+    var(--prism-band);
+  --prism-sheen: light-dark(#8ecaff32, #449def22);
+  --prism-edge: light-dark(#ffffffde, #93caff22);
+  --prism-surface: linear-gradient(110deg, transparent 30%, var(--prism-sheen) 105%), var(--panel);
+
+  &[data-theme="dark"] {
+    --bar: linear-gradient(105deg, #61a4ff, #51d7f5);
+    --rail-selected: linear-gradient(112deg, #164c89, #0e5a91 81%, #146999);
+    --shadow: 0 1px 3px #0003, 0 12px 28px -14px #020b17b3, inset 0 1px #aad9ff12;
+    --input: #0b192a;
+    --field-border: #3b5876;
+  }
+
+  /* The first layers fade the diagonal reflections behind the page controls.
+     Optional artwork is on .content-scroll, above this default background. */
+  & .app,
+  & .background-choices [data-id="plain"] span:first-child {
+    --sky: light-dark(#d1e7fc, #0e2949);
+    --horizon: light-dark(#f4f9ff, #081627);
+    --glint: light-dark(#ffffffcf, #92e2ff9e);
+    background:
+      radial-gradient(ellipse 36% 45% at 101% -8%, light-dark(#6acaff40, #0f70ac48), transparent),
+      linear-gradient(172deg, var(--sky) -12%, transparent 48%),
+      linear-gradient(180deg, var(--horizon), transparent 69%),
+      linear-gradient(128deg, transparent 50%, #b9e9ff32 57.85%, var(--glint) 57.94%, transparent 58.07%),
+      linear-gradient(128deg, transparent 57.97%, #0156b32b 58%, transparent 64%),
+      linear-gradient(138deg, transparent 58%, #4dbbff22 66.3%, #d1faff91 66.39%, #005eb02b 66.48%, transparent 72%),
+      linear-gradient(121deg, transparent 62%, #baf8ff35 70.9%, var(--glint) 71%, #008cd13b 71.13%, transparent 81%),
+      linear-gradient(148deg, transparent 65%, #117ed122 79.9%, light-dark(#ddffff61, #a6f3ff31) 80%, transparent 92%),
+      radial-gradient(ellipse 45% 45% at 81% 105%, light-dark(#d4fbff, #259ed4), transparent 82%),
+      linear-gradient(120deg, var(--sky), var(--horizon) 40%, light-dark(#b6ddff, #0b3768) 73%, light-dark(#87c7fa, #034780));
+  }
+  & :is(.gateway-card, .fleet-summary) {
+    background: linear-gradient(175deg, var(--prism-sheen), transparent 85%), var(--panel);
+  }
+  & .workload {
+    border-left-color: light-dark(#bcd3e7, #36597a);
+  }
+  & .fleet-summary::before,
+  & .gateway-card .summary-title {
+    box-shadow: inset 0 1px #bde7ff45, inset 0 -1px #001b4230;
+  }
+  & .fleet-summary::before {
+    background: linear-gradient(128deg, transparent 77%, #81d9ff23 92%, transparent 92.5%), var(--prism-band);
+  }
+  & :is(.panel-heading, .table-tools) {
+    background: var(--prism-surface);
+    border-radius: 11px 11px 0 0;
+    box-shadow: inset 0 1px var(--prism-edge);
+  }
+  & .machine-count {
+    background: var(--action-soft);
+    color: var(--action);
+  }
+  & .state-filter {
+    background: light-dark(#e5eff9, #0d1d2f);
+    box-shadow: inset 0 0 0 1px light-dark(#175b9a19, #90bdf338);
+  }
+  & .state-filter [aria-pressed="true"] {
+    background: light-dark(#fff, #205082);
+    color: light-dark(#0b519d, #f2f9ff);
+    box-shadow: 0 1px 4px #061c3c22, inset 0 0 0 1px var(--prism-edge);
+  }
+  & .primary {
+    border-color: #0a4fa77d;
+    box-shadow: inset 0 1px #ffffff52, inset 0 -1px #00255d4d, 0 2px 4px #042f651c, 0 5px 11px -4px #085bb255;
+  }
+  & .heading-actions .secondary.square:not(:hover) {
+    background: linear-gradient(165deg, var(--panel), var(--table-head));
+    box-shadow: inset 0 1px var(--prism-edge), 0 2px 4px -2px #022f6433;
+  }
+  @media (min-width: 961px) {
+    & .console-header {
+      background:
+        linear-gradient(180deg, transparent 59%, light-dark(#0b284a, #071526) 88%),
+        linear-gradient(139deg, transparent 65%, #248fec45 77.7%, #85dbff75 77.8%, transparent 78%),
+        linear-gradient(128deg, transparent 70%, #3caaff38 78%, #00153440 78.1%, transparent 86%),
+        radial-gradient(ellipse 150% 23% at 110% 78%, #0496da8c, transparent),
+        linear-gradient(158deg, light-dark(#124a81, #0f345a), light-dark(#0b2544, #061423) 52%, #093a6b);
+      border-color: #ffffff0e;
+      box-shadow: inset -1px 0 #b1dbff12;
+    }
+    & nav a.active {
+      background: linear-gradient(128deg, transparent 59%, #aff0ff2e 75%, transparent 75.7%), var(--rail-selected);
+      box-shadow: inset 0 1px #ffffff4a, inset 0 0 0 1px #bcecff33, 0 3px 8px -2px #00142742;
+    }
+    & nav a.active .icon {
+      color: light-dark(#064f9c, #bdedff);
+    }
+    & .sidebar-gateway {
+      border-color: #9ed5ff30;
+    }
+  }
+  @media (max-width: 960px) {
+    --summary-heading: linear-gradient(128deg, transparent 38%, #87dfff1f 55%, transparent 55.5%), var(--prism-band);
+    & .console-header {
+      background: linear-gradient(128deg, transparent 34%, var(--prism-sheen) 49%, transparent 49.5%), var(--prism-surface);
+    }
+  }
+}

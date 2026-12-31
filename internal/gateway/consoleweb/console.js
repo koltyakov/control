@@ -11,7 +11,7 @@ import { closeDialog, formDialog, closeRowMenu, syncRowMenu, toggleRowMenu } fro
 import { lockActionsByName, loadLockView, renderLock } from "./access-lock.js";
 import { activityActions, auditPath, mergeAudit, activityPageActions, renderActivityPage } from "./activity.js";
 import { avatarActions, showAvatar } from "./avatar.js";
-import { applyBackground, chooseBackground, loadBackground, updateBackgroundChoices } from "./backgrounds.js";
+import { applyBackground, chooseAppearance, loadAppearance, updateAppearanceChoices } from "./appearance.js";
 import { accountActions, keyPageActions, renderAccount, renderKeys, renderUpdates, renderUsers, updatePageActions, userPageActions } from "./accounts.js";
 import { machineActions, refreshMachineDetails, machineDetails } from "./machine-details.js";
 import { secretActions } from "./secrets.js";
@@ -113,6 +113,7 @@ export function showLogin() {
   clearToast();
   closeRowMenu();
   state.session = null;
+  loadAppearance(null);
   state.snapshot = null;
   $("#nav-update-alert").hidden = true;
   resetNotices();
@@ -142,7 +143,7 @@ export function showLogin() {
 /** @param {ConsoleSession} session @returns {void} */
 function showApp(session) {
   state.session = session;
-  loadBackground(session);
+  loadAppearance(session);
   state.machineOrder = loadMachineOrder();
   state.sort = state.machineOrder.length ? "custom" : "name";
   state.descending = false;
@@ -263,7 +264,7 @@ export function render() {
   if (state.page === "events") renderEventsPage(content);
   if (state.page === "account") {
     content.innerHTML = renderAccount();
-    updateBackgroundChoices();
+    updateAppearanceChoices();
   }
   if (["invitations", "keys", "users", "updates", "lock"].includes(state.page)) {
     const auxiliary = state.auxiliary;
@@ -486,8 +487,11 @@ const actions = {
   ...avatarActions,
   ...lockActionsByName,
 
+  appearance({ id }) {
+    chooseAppearance("appearance", id);
+  },
   background({ id }) {
-    chooseBackground(id);
+    chooseAppearance("background", id);
   },
   theme({ button }) {
     // The sign-in page has a single toggle instead of the menu's choices.

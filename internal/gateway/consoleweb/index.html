@@ -18,6 +18,7 @@
     <link rel="stylesheet" href="/console/static/events.css" />
     <link rel="stylesheet" href="/console/static/login.css" />
     <link rel="stylesheet" href="/console/static/navigation.css" />
+    <link rel="stylesheet" href="/console/static/prism.css" />
     <script type="module" src="/console/static/console.js"></script>
   </head>
   <body>
@@ -261,8 +262,9 @@
             <a href="#account" data-page="account" class="menu-item"
               ><span data-icon="settings"></span>Account settings</a
             >
+            <div id="menu-appearance"></div>
             <div class="menu-theme">
-              <span id="theme-label">Theme</span>
+              <span id="theme-label">Mode</span>
               <div class="segmented" role="group" aria-labelledby="theme-label">
                 <button data-action="theme" data-theme-choice="system">
                   System

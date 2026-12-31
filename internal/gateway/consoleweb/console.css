@@ -891,12 +891,21 @@ textarea:focus {
 .content-card form .primary {
   margin-top: 20px;
 }
+.avatar-controls,
 .avatar-picker {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 16px 24px;
-  margin-block: 20px;
+  margin-top: 20px;
+}
+.avatar-controls {
+  justify-content: space-between;
+  gap: 8px;
+}
+.avatar-controls .segmented button {
+  padding: 7px 12px;
+  font-size: 13px;
 }
 .avatar-picker .avatar-current {
   width: 72px;
@@ -1025,6 +1034,13 @@ textarea:focus {
 }
 
 @media (max-width: 360px) {
+  .avatar-controls .segmented button {
+    padding-inline: 8px;
+  }
+  .avatar-picker {
+    justify-content: center;
+    column-gap: 12px;
+  }
   .page-heading h1 {
     font-size: 21px;
   }

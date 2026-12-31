@@ -295,9 +295,9 @@ func (g *Gateway) consoleWhoami(w http.ResponseWriter, r *http.Request) {
 	consoleJSON(w, map[string]any{"username": username, "role": c.Role, "admin": c.administers(), "userId": c.UserID, "avatar": avatar, "csrf": s.CSRF})
 }
 
-// validAvatar matches the random seed that browsers draw a picture from. The
-// gateway stores no image, and nothing a browser could treat as markup.
-var validAvatar = regexp.MustCompile(`^[0-9a-f]{16}$`)
+// Bare seeds always draw the original characters. The prefix selects the
+// first people renderer without reinterpreting any saved picture.
+var validAvatar = regexp.MustCompile(`^(p1:)?[0-9a-f]{16}$`)
 
 // setConsoleAvatar changes the signed-in account's generated picture. An empty
 // seed restores its initial. The picture confers nothing, so it stays out of
@@ -307,7 +307,7 @@ func (g *Gateway) setConsoleAvatar(w http.ResponseWriter, r *http.Request) {
 		Avatar *string `json:"avatar"`
 	}
 	if !decodeStrict(w, r, 1024, &q) || q.Avatar == nil || (*q.Avatar != "" && !validAvatar.MatchString(*q.Avatar)) {
-		http.Error(w, "avatar must be empty or 16 lowercase hexadecimal digits", http.StatusBadRequest)
+		http.Error(w, "avatar must be empty or 16 lowercase hexadecimal digits optionally prefixed with p1:", http.StatusBadRequest)
 		return
 	}
 	g.mu.Lock()

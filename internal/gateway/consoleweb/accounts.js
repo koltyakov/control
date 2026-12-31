@@ -7,7 +7,7 @@ import { esc, icon, date, when, percent, plural, badge, empty, table, toast } fr
 import { updateStateText } from "./machines.js";
 import { allowanceExpired } from "./access-lock.js";
 import { accountAvatar, renderAvatarSettings } from "./avatar.js";
-import { backgroundChoices } from "./backgrounds.js";
+import { appearanceChoices, backgroundChoices } from "./appearance.js";
 import { formDialog, showSecret, confirmAction, accessKeyName } from "./dialogs.js";
 
 /** @param {FleetKey[]} keys @returns {string} */
@@ -190,7 +190,9 @@ export function renderUpdates(result) {
 export function renderAccount() {
   if (!state.session) return "";
   return `${renderAvatarSettings()}
-    <section class="panel content-card"><h2>Background</h2><p>Saved for this account in this browser.</p>${backgroundChoices()}</section>
+    <section class="panel content-card"><h2>Appearance</h2><p>Saved for this account in this browser.</p>
+      ${appearanceChoices()}<h3>Background</h3>${backgroundChoices()}
+    </section>
     <section class="panel content-card"><h2>Browser password</h2><p>Signed in as ${esc(state.session.username)}. Changing your password signs out every browser session for this login. CLI keys stay unchanged.</p><form id="account-form"><label>Current password<input name="currentPassword" type="password" autocomplete="current-password" required maxlength="1024"></label><label>New password<input name="password" type="password" autocomplete="new-password" required minlength="12" maxlength="1024"></label><label>Confirm new password<input name="confirm" type="password" autocomplete="new-password" required minlength="12" maxlength="1024"></label><p class="field-help">Use at least 12 characters. Spaces and password managers are supported.</p><p class="form-error" role="alert"></p><button class="primary" type="submit">Change password</button></form></section>`;
 }
 
