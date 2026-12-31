@@ -105,6 +105,7 @@ Peers try a direct WebRTC connection first. If that fails, the gateway relays th
 ## Documentation
 
 - [Installation and enrollment](docs/installation.md) · [Users and private fleets](docs/users.md) · [Managed updates](docs/updates.md) · [Gateway behind expose](docs/expose.md)
+- [Prepare a Linux machine for agents](docs/agent-machines.md) with an audit and a setup skill
 - [Dashboard](docs/dashboard.md) · [Remote terminals without SSH](docs/protocol.md#interactive-shells) · [Wake-on-LAN](docs/wake.md) · [File uploads and downloads](docs/uploads.md) · [Clipboard](docs/clipboard.md)
 - [Configuration and protocol](docs/protocol.md) · [Worker proxies](docs/gateway-proxy.md) · [Streaming](docs/streaming.md) · [Workflow examples](examples)
 - [Architecture](docs/architecture.md) · [Terminology](docs/terminology.md) · [Engineering principles](docs/principles.md) · [Design decisions](docs/decisions.md)
