@@ -133,8 +133,19 @@ func (r Request) CheckPlatform(goos string) error {
 var (
 	accessLink  = regexp.MustCompile(`:([0-9]{1,5})/[tT]/([0-9A-Za-z_-]{4,64})`)
 	accessToken = regexp.MustCompile(`(?m)^([ \t]*(?:Auth )?Token:[ \t]*)(\S+)`)
-	directPort  = regexp.MustCompile(`(?m)^[ \t]*Direct:[ \t]*enabled \(port ([0-9]{1,5})`)
+	// Unlike directPort, this matches one line of an encoded result.
+	directEnabled = regexp.MustCompile(`Direct:[ \t]*enabled \(port [0-9]{1,5}\)`)
+	directPort    = regexp.MustCompile(`(?m)^[ \t]*Direct:[ \t]*enabled \(port ([0-9]{1,5})`)
 )
+
+// ExitedPrefix starts the error for a command that ran and failed.
+const ExitedPrefix = "TailRemote exited with code "
+
+// Sharing reports whether status output, also inside a JSON result, describes a
+// running host with its Direct listener on.
+func Sharing(status string) bool {
+	return directEnabled.MatchString(status)
+}
 
 // Redact removes access codes from CLI output.
 func Redact(output string) string {

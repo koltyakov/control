@@ -2,11 +2,13 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"strings"
 
 	"github.com/koltyakov/control/internal/client"
 	"github.com/koltyakov/control/internal/model"
@@ -15,10 +17,13 @@ import (
 
 const screenUsage = "usage: control screen host NODE | control screen view NODE [--listen 127.0.0.1:0] | control screen run NODE -- COMMAND [ARG...]"
 
+var screenStatus = screen.Request{Args: []string{"status"}}
+
 // screenFront separates the commands from how each client reaches the worker.
 type screenFront struct {
 	stderr io.Writer
 	pin    func(ctx context.Context, node string) (context.Context, error)
+	status func(ctx context.Context, node string) (json.RawMessage, error)
 	run    func(ctx context.Context, node string, request screen.Request) error
 	view   func(spec client.ScreenViewSpec) error
 }
@@ -27,6 +32,9 @@ func screenCLI(ctx context.Context, c client.Client, args []string) error {
 	return screenFront{
 		stderr: os.Stderr,
 		pin:    c.PinTarget,
+		status: func(ctx context.Context, node string) (result json.RawMessage, err error) {
+			return result, c.Call(ctx, node, "screen.run", screenStatus, &result)
+		},
 		run: func(ctx context.Context, node string, request screen.Request) error {
 			return callPrint(ctx, c, node, "screen.run", request)
 		},
@@ -65,17 +73,26 @@ func (s screenFront) command(ctx context.Context, args []string) error {
 		if f.NArg() != 0 {
 			return errors.New(screenUsage)
 		}
-		// Both steps belong to one machine, even if its name moves in between.
+		// All steps belong to one machine, even if its name moves in between.
 		ctx, err := s.pin(ctx, node)
 		if err != nil {
 			return err
 		}
-		for _, command := range [][]string{{"start"}, {"direct", "on"}} {
-			if err := s.run(ctx, node, screen.Request{Args: command}); err != nil {
-				return err
+		status, err := s.status(ctx, node)
+		if err != nil && !strings.Contains(err.Error(), screen.ExitedPrefix) {
+			return err
+		}
+		if err != nil || !screen.Sharing(string(status)) {
+			// While TailRemote runs on Windows, changing its listener asks for an
+			// administrator on the worker's own screen. A stopped one saves the
+			// setting without that, so it comes before start.
+			for _, command := range [][]string{{"direct", "on"}, {"start"}} {
+				if err := s.run(ctx, node, screen.Request{Args: command}); err != nil {
+					return err
+				}
 			}
 		}
-		_, _ = fmt.Fprintf(s.stderr, "TailRemote now also listens on every network interface of %s, protected by its own access code.\nOpen the screen: control screen view %s\nStop sharing:    control screen run %s -- direct off, then control screen run %s -- stop\n", node, node, node, node)
+		_, _ = fmt.Fprintf(s.stderr, "TailRemote shares the screen and listens on every network interface of %s, protected by its own access code.\nOpen the screen: control screen view %s\nStop sharing:    control screen run %s -- stop, then control screen run %s -- direct off\n", node, node, node, node)
 		return nil
 	case "run":
 		f := flag.NewFlagSet("screen run", flag.ContinueOnError)

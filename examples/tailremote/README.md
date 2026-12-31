@@ -10,8 +10,8 @@ control screen view worker
 Open the printed URL in a browser on the same computer. Ctrl+C closes the view, but the worker keeps sharing its screen. To end that:
 
 ```sh
-control screen run worker -- direct off
 control screen run worker -- stop
+control screen run worker -- direct off
 ```
 
 See [live screen](../../docs/screen.md) for paths, security and limits.

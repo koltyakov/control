@@ -654,6 +654,9 @@ func (cli vaultFront) screen(ctx context.Context, args []string) error {
 	return screenFront{
 		stderr: cli.stderr,
 		pin:    cli.v.PinTarget,
+		status: func(ctx context.Context, node string) (result json.RawMessage, err error) {
+			return result, cli.v.Call(ctx, node, "screen.run", screenStatus, &result)
+		},
 		run: func(ctx context.Context, node string, request screen.Request) error {
 			return cli.callPrint(ctx, node, "screen.run", request)
 		},

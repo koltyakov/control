@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"reflect"
 	"strings"
@@ -18,7 +19,15 @@ func TestScreenCommands(t *testing.T) {
 	var stderr bytes.Buffer
 	var failure error
 	type pinned struct{}
+	statusErr := errors.New(screen.ExitedPrefix + "1; never replay automatically")
+	var status string
 	front := screenFront{stderr: &stderr,
+		status: func(ctx context.Context, node string) (json.RawMessage, error) {
+			if ctx.Value(pinned{}) != node {
+				t.Error("status ran without a pinned machine")
+			}
+			return json.RawMessage(status), statusErr
+		},
 		pin: func(ctx context.Context, node string) (context.Context, error) {
 			return context.WithValue(ctx, pinned{}, node), nil
 		},
@@ -43,7 +52,7 @@ func TestScreenCommands(t *testing.T) {
 			t.Fatalf("%v: %v", args, err)
 		}
 	}
-	if want := [][]string{{"display", "add", "literal ; $(no-shell)"}, {"start"}, {"direct", "on"}}; !reflect.DeepEqual(ran, want) {
+	if want := [][]string{{"display", "add", "literal ; $(no-shell)"}, {"direct", "on"}, {"start"}}; !reflect.DeepEqual(ran, want) {
 		t.Errorf("ran %q, want %q", ran, want)
 	}
 	if want := []client.ScreenViewSpec{{Node: "worker", Listen: "127.0.0.1:0"}, {Node: "worker", Listen: "127.0.0.1:9000"}}; !reflect.DeepEqual(viewed, want) {
@@ -62,9 +71,23 @@ func TestScreenCommands(t *testing.T) {
 	if len(ran)+len(viewed) != 0 {
 		t.Errorf("invalid commands reached the worker: %v %v", ran, viewed)
 	}
-	// A host that did not start must not get an open network listener.
-	failure = errors.New("no desktop session")
-	if err := front.command(t.Context(), []string{"host", "worker"}); !errors.Is(err, failure) || len(ran) != 1 {
-		t.Errorf("failed start: %v after %q", err, ran)
+	host := []string{"host", "worker"}
+	failure = errors.New("cannot save settings")
+	if err := front.command(t.Context(), host); !errors.Is(err, failure) || len(ran) != 1 {
+		t.Errorf("failed setting: %v after %q", err, ran)
+	}
+	// On Windows, repeating direct on would wait for an administrator.
+	ran, failure, statusErr = nil, nil, nil
+	status = `{"data":{"stdout":"Status:   Ready\r\nDirect:   enabled (port 7444)\r\n  - http://192.0.2.7:7444/t/[REDACTED]\r\n"},"ok":true}`
+	if err := front.command(t.Context(), host); err != nil || len(ran) != 0 {
+		t.Errorf("host that already shares: %v after %q", err, ran)
+	}
+	status = `{"data":{"stdout":"Status:   Ready\r\nDirect:   disabled\r\n"},"ok":true}`
+	if err := front.command(t.Context(), host); err != nil || len(ran) != 2 {
+		t.Errorf("host without a listener: %v after %q", err, ran)
+	}
+	ran, statusErr = nil, errors.New("node worker is offline")
+	if err := front.command(t.Context(), host); !errors.Is(err, statusErr) || len(ran) != 0 {
+		t.Errorf("unreachable worker: %v after %q", err, ran)
 	}
 }

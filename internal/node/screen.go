@@ -89,7 +89,7 @@ func (n *Node) screenRun(ctx context.Context, raw json.RawMessage, e Execution) 
 		return nil, errors.New("cannot sanitize TailRemote output")
 	}
 	if exit != 0 {
-		return json.RawMessage(clean), fmt.Errorf("TailRemote exited with code %d; never replay automatically; sanitized result: %s", exit, clipDiagnostic(string(clean)))
+		return json.RawMessage(clean), fmt.Errorf(screen.ExitedPrefix+"%d; never replay automatically; sanitized result: %s", exit, clipDiagnostic(string(clean)))
 	}
 	return json.RawMessage(clean), nil
 }

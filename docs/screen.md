@@ -21,7 +21,7 @@ TailRemote supports macOS, Windows and Linux with Wayland. Its [README](https://
    }
    ```
 
-   The Linux packages install `/usr/bin/tailremote`. If you changed the port of TailRemote's Direct listener, also set `screen.port`. The default is 7444. TailRemote does not accept 7443 and 17581, which it uses itself.
+   The Linux packages install `/usr/bin/tailremote`. On Windows, use `C:\\Program Files\\TailRemote\\tailremote.com`. If you changed the port of TailRemote's Direct listener, also set `screen.port`. The default is 7444. TailRemote does not accept 7443 and 17581, which it uses itself.
 3. Restart the node while it is idle.
 
 The node must run as the user whose desktop you want to see. In a Hybrid installation, that is the User context.
@@ -33,16 +33,18 @@ control screen host worker
 control screen view worker
 ```
 
-`host` runs `tailremote start` and `tailremote direct on`. `view` prints a URL such as `http://127.0.0.1:52100/open/...`. Open it in a browser on the same computer. The view lasts until you press Ctrl+C. Use `--listen 127.0.0.1:17444` for a fixed port.
+`host` does nothing if TailRemote already shares the screen. Otherwise it runs `tailremote direct on` and `tailremote start`. `view` prints a URL such as `http://127.0.0.1:52100/open/...`. Open it in a browser on the same computer. The view lasts until you press Ctrl+C. Use `--listen 127.0.0.1:17444` for a fixed port.
 
 `view` itself never starts TailRemote and never changes its settings. Opening the page can still change the desktop: if the worker shows a virtual display, TailRemote may resize it to fit your browser. If TailRemote is not running, or its Direct listener is off, `view` fails and says so.
 
 Closing a view does not end sharing. TailRemote is a program of its own and also survives restarts of the node. To stop it:
 
 ```sh
-control screen run worker -- direct off
 control screen run worker -- stop
+control screen run worker -- direct off
 ```
+
+Use both, in this order. TailRemote can start again by itself, on Windows by default at every login, and then shares the screen again if its Direct listener is still on.
 
 `control screen run` passes any other command to the TailRemote CLI, for example `status`, `display add` or `update`. It refuses `up` and `panel`, which run in the foreground, and `direct token`, which prints the access code. On a Windows worker it also refuses commands that TailRemote does not know, including `--version`, because TailRemote would open its window instead of returning an error.
 
@@ -86,10 +88,11 @@ The local sockets are bound to loopback and to up to three of this computer's ow
 - Control's streams are reliable and ordered. When the network loses a packet, later packets wait for it, which shows as a short freeze instead of a broken picture. If a stream cannot keep up, Control drops packets, and TailRemote lowers its bitrate.
 - A busy screen can use several Mbps. Over the relay, that traffic passes the gateway.
 - One client process holds at most 32 forwards, including views. Each view relays up to eight media sessions. A relay closes after a minute without packets from a browser.
+- TailRemote serves one viewing device at a time, and takes every view for a device of its own, also on the same computer. Opening the screen in a second view therefore ends the session in the first, whose page then offers to reconnect.
 - `view` needs an account login. Explicit local API routing and retained tunnels do not support it.
 - In Vault mode, the broker holds the view, as it does for other forwards.
 
-This was verified with TailRemote 2.6.0 on Linux with Sway, viewed from macOS with Chrome 159, Firefox 157 and WebKit 27.2, over direct connections and the relay. TailRemote hosts on macOS and Windows, and sound, have not been tested with Control yet.
+This was verified with TailRemote 2.6.0 on Linux with Sway, viewed from macOS with Chrome 159, Firefox 157 and WebKit 27.2, and on Windows 11 with an AMD graphics card, viewed with Chrome. Both used direct connections and the relay. TailRemote hosts on macOS have not been tested with Control yet.
 
 ## Troubleshooting
 
@@ -97,8 +100,9 @@ This was verified with TailRemote 2.6.0 on Linux with Sway, viewed from macOS wi
 | --- | --- |
 | `live screen access is not configured on this worker` | Set `screen.cli` and restart the node |
 | `TailRemote is not running`, `Direct listener is off` or `does not answer` | Run `control screen host NODE` |
+| `Timed out waiting for TailRemote host to update Direct Network settings` | On Windows, a running TailRemote asks for an administrator on the worker's own screen before it changes its listener. Run `control screen run NODE -- stop`, then `control screen host NODE` |
 | `has no network address to share` | Connect the worker to a network. On macOS and Windows, TailRemote prints its access code only as part of a share link |
-| `Direct listener uses port N` | Set `screen.port` to N, or run `control screen run NODE -- direct on --port 7444` |
+| `Direct listener uses port N` | Set `screen.port` to N, or stop TailRemote and run `control screen run NODE -- direct on --port 7444` |
 | `refused the sign-in with HTTP 429` | Wait a minute. TailRemote limits failed attempts |
 | The page loads, but the picture does not | Look at `lastError` in `control_forward_list`, which shows when Control could not reach TailRemote or lost a video stream. Errors from TailRemote itself appear in the page. Also check TailRemote's own permissions with `control screen run NODE -- status` |
 | `open the address that Control printed` | Use the complete URL, including `/open/...`. A new view has a new URL |

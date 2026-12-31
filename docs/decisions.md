@@ -2334,4 +2334,4 @@ The worker signs in with TailRemote's access code and hands out only the resulti
 
 A lease neither blocks a view nor is blocked by one, unlike an interactive shell ([D131](#d131-lease-sensitive-upload-and-clipboard-admission)). A lease reserves a worker for one agent's tasks, and that is when its owner most needs to watch and take over. The view therefore follows the exemption for TCP tunnels. The cost is that input mixes, and that TailRemote can resize a virtual display as soon as its page opens, so agents are told to observe the desktop again. Signing in runs TailRemote's CLI, one process at a time, outside of the execution slots, so that a view also opens on a worker whose slots are all taken.
 
-Hosting is a separate, explicit command. Its Direct listener opens a port on all of the worker's networks, which a request to view a screen must not cause.
+Hosting is a separate, explicit command. Its Direct listener opens a port on all of the worker's networks, which a request to view a screen must not cause. It changes the listener before it starts TailRemote, because a running TailRemote on Windows asks for an administrator on the worker's own screen.

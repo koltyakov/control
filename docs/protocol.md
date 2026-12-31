@@ -294,7 +294,7 @@ Opt-in `screen.run` accepts `{args:[COMMAND,...]}` with 1..64 strings of at most
 
 These streams count as active work for maintenance. Like `tcp.open`, they also open while the node is leased. JSON calls to `screen.open` are refused, and providers cannot use its name.
 
-CLI `control screen view NODE [--listen 127.0.0.1:0]` and MCP `control_screen_view` with `node` and optional `listen` start a forward with `screen: true` and a `url`. The client signs in before it returns, so a stopped TailRemote fails the call. The listener accepts loopback addresses only and requires the secret from `url`. Views need account routing and cannot be retained tunnels. `control screen run NODE -- COMMAND [ARG...]` routes `screen.run`; over MCP use `control_call`. `control screen host NODE` runs `start` and `direct on` on the machine that NODE named when it began. See [security and limits](screen.md).
+CLI `control screen view NODE [--listen 127.0.0.1:0]` and MCP `control_screen_view` with `node` and optional `listen` start a forward with `screen: true` and a `url`. The client signs in before it returns, so a stopped TailRemote fails the call. The listener accepts loopback addresses only and requires the secret from `url`. Views need account routing and cannot be retained tunnels. `control screen run NODE -- COMMAND [ARG...]` routes `screen.run`; over MCP use `control_call`. `control screen host NODE` runs `direct on` and `start`, unless `status` shows that the host already shares, on the machine that NODE named when it began. See [security and limits](screen.md).
 
 ## Operations
 
