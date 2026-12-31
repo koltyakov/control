@@ -41,7 +41,7 @@ func (c Client) mcpServer(push *eventPush) *mcp.Server {
 	caps.AddExtension(mcpSkillsExtension, nil)
 	caps.AddExtension(mcpEventsExtension, nil)
 	server := mcp.NewServer(&mcp.Implementation{Name: "control", Version: buildinfo.Version}, &mcp.ServerOptions{Instructions: serverInstructions, Capabilities: caps})
-	if err := addControlSkill(server); err != nil {
+	if err := c.addControlSkill(server); err != nil {
 		// All inputs are compile-time assets, independent of the host or client.
 		panic(fmt.Sprintf("invalid embedded Control skill: %v", err))
 	}

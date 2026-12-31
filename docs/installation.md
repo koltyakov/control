@@ -464,6 +464,10 @@ For full upstream functionality, additionally install the verified native CLI an
 
 Both integrations prefer a [cursor overlay at size 0.75](desktop.md#cursor-overlay-for-visible-ui) for user-visible UI actions when supported, not for background-only accessibility work. This guidance does not enable tracing, authorize physical input, or require changing an unsupported desktop session.
 
+### One skill per client
+
+OpenCode and Claude Code can load the skill from disk as `control` and from the MCP server as `control:control`. To avoid showing both, the server leaves its skill out of the list when the client already has the identical bundle in a global skill directory. OpenCode reads `~/.config/opencode/skills`, `~/.agents/skills` and `~/.claude/skills`; Claude Code reads `~/.claude/skills`. An outdated, edited or incomplete copy does not count, and neither does a project-local one, so both entries can still appear. Run `control install-skill CLIENT` to refresh a global copy. To use the MCP skill instead, delete the `control` folder from each of those directories. `control install-self` and new releases install the OpenCode copy again. Reconnect the MCP server or restart the client after a change.
+
 ### Check server-delivered skills in Claude Code
 
 1. Use an empty project and a clean host profile with no Control skill in user, project or plugin skill directories. Use an [interactive Claude Code session with MCP Skills enabled](https://code.claude.com/docs/en/mcp#use-skills-from-mcp-servers). Use regular Control mode, not Vault.

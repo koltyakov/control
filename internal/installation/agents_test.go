@@ -170,6 +170,75 @@ func TestSkillBundleInstallAllClients(t *testing.T) {
 	}
 }
 
+func TestHasHostSkill(t *testing.T) {
+	setup := func(t *testing.T, agents ...string) func(agent string) string {
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		t.Setenv("USERPROFILE", home)
+		t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "xdg"))
+		core := func(agent string) string {
+			paths, err := AgentLocations(agent, home, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			return paths.Skill
+		}
+		for _, agent := range agents {
+			if err := installSkill(t.Context(), core(agent)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return core
+	}
+	for _, test := range []struct {
+		client    string
+		installed []string
+		want      bool
+	}{
+		{"opencode", nil, false},
+		{"opencode", []string{"opencode"}, true},
+		{"opencode", []string{"agents"}, true},
+		{"opencode", []string{"claude"}, true},
+		{"opencode", []string{"codex"}, false},
+		{"claude-code", []string{"claude"}, true},
+		{"claude-code", []string{"opencode", "agents"}, false},
+		{"other", []string{"opencode", "agents", "claude"}, false},
+		{"", []string{"opencode", "agents", "claude"}, false},
+	} {
+		t.Run(test.client+" "+strings.Join(test.installed, ","), func(t *testing.T) {
+			setup(t, test.installed...)
+			if got := HasHostSkill(test.client); got != test.want {
+				t.Fatalf("got %v, want %v", got, test.want)
+			}
+		})
+	}
+	// The copy that OpenCode loads decides, even when another one is current.
+	for _, name := range []string{"SKILL.md", "references/desktop.md"} {
+		t.Run("outdated "+name, func(t *testing.T) {
+			core := setup(t, "opencode", "claude")("opencode")
+			file := filepath.Join(filepath.Dir(core), filepath.FromSlash(name))
+			if err := os.WriteFile(file, []byte("<!-- Managed by control -->\nstale\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if HasHostSkill("opencode") {
+				t.Fatal("an outdated copy counts as current")
+			}
+			if !HasHostSkill("claude-code") {
+				t.Fatal("another client's copy changed the result")
+			}
+		})
+	}
+	t.Run("missing reference", func(t *testing.T) {
+		core := setup(t, "opencode")("opencode")
+		if err := os.Remove(filepath.Join(filepath.Dir(core), "references", "browser.md")); err != nil {
+			t.Fatal(err)
+		}
+		if HasHostSkill("opencode") {
+			t.Fatal("an incomplete copy counts as current")
+		}
+	})
+}
+
 func TestSkillBundleManagedFiles(t *testing.T) {
 	for _, conflict := range []string{"SKILL.md", "references/desktop.md"} {
 		t.Run(conflict, func(t *testing.T) {

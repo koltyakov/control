@@ -1,6 +1,7 @@
 package installation
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -178,6 +179,57 @@ func InstallHostSkills(ctx context.Context, refresh bool) error {
 	return result
 }
 
+// hostSkillClients maps the name an MCP client reports to the installers whose
+// global skill directories it reads, in the order in which a copy wins.
+var hostSkillClients = map[string][]string{
+	"opencode":    {"opencode", "agents", "claude"},
+	"claude-code": {"claude"},
+}
+
+// HasHostSkill reports whether an MCP client loads this build's Control skill
+// from a global skill directory. An outdated, edited, incomplete, or unreadable
+// copy does not count, so the client still gets the current one over MCP.
+func HasHostSkill(mcpClient string) bool {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return false
+	}
+	for _, agent := range hostSkillClients[mcpClient] {
+		paths, err := AgentLocations(agent, home, "")
+		if err != nil {
+			return false
+		}
+		if _, err = os.Stat(paths.Skill); errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		return err == nil && currentSkill(paths.Skill)
+	}
+	return false
+}
+
+// currentSkill reports whether every bundled file is installed unchanged.
+func currentSkill(path string) bool {
+	return fs.WalkDir(skills.ControlFiles, "control", func(name string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		want, err := skills.ControlFiles.ReadFile(name)
+		if err != nil {
+			return err
+		}
+		got, err := os.ReadFile(skillFilePath(path, name))
+		if err == nil && !bytes.Equal(got, want) {
+			err = errors.New("skill file differs: " + name)
+		}
+		return err
+	}) == nil
+}
+
+// skillFilePath locates an embedded skill file beside the installed core skill.
+func skillFilePath(core, name string) string {
+	return filepath.Join(filepath.Dir(core), filepath.FromSlash(strings.TrimPrefix(name, "control/")))
+}
+
 func existingManagedSkill(path string) (bool, error) {
 	info, err := os.Lstat(path)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -221,7 +273,7 @@ func installSkill(ctx context.Context, path string) error {
 		if entry.IsDir() {
 			return nil
 		}
-		dest := filepath.Join(filepath.Dir(path), filepath.FromSlash(strings.TrimPrefix(name, "control/")))
+		dest := skillFilePath(path, name)
 		if err = checkManaged(dest); err != nil {
 			return err
 		}

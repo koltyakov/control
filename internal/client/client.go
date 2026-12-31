@@ -36,6 +36,9 @@ type Client struct {
 	eventSessions *eventSessions
 	eventSupport  *eventSupport
 	tagSupport    *tagSupport
+	// HasHostSkill reports whether the named MCP client already loads an
+	// identical Control skill from disk. Nil always lists the MCP copy.
+	HasHostSkill func(mcpClient string) bool
 }
 
 // WithLifetime owns local listeners and streams until Close or cancellation.

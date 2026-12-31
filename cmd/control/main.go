@@ -369,6 +369,7 @@ func run(ctx context.Context, args []string) error {
 	case "node":
 		return nodeCLI(ctx, args[1:], commandArgs, *token)
 	case "mcp":
+		c.HasHostSkill = installation.HasHostSkill
 		return c.ServeMCP(ctx, &mcp.StdioTransport{})
 	case "machines":
 		return machinesCLI(ctx, admin(), args[1:])

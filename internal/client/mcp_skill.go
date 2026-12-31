@@ -35,7 +35,7 @@ type mcpSkillResult struct {
 	mcp.ResultBase
 	*mcp.Cacheable
 	ResultType string      `json:"resultType,omitempty"`
-	Skills     []*mcpSkill `json:"skills,omitempty"`
+	Skills     []*mcpSkill `json:"skills,omitzero"` // An empty catalog is still listed.
 	Skill      *mcpSkill   `json:"skill,omitempty"`
 }
 
@@ -48,7 +48,7 @@ func skillResult(meta mcp.Meta) *mcpSkillResult {
 	return result
 }
 
-func addControlSkill(server *mcp.Server) error {
+func (c Client) addControlSkill(server *mcp.Server) error {
 	const root = "control/SKILL.md"
 	entry := &mcpSkill{URI: "skill://" + root}
 	total := 0
@@ -90,7 +90,7 @@ func addControlSkill(server *mcp.Server) error {
 	if err != nil {
 		return err
 	}
-	list := func(_ context.Context, _ *mcp.ServerSession, params *mcp.ListResourcesParams) (*mcpSkillResult, error) {
+	list := func(_ context.Context, session *mcp.ServerSession, params *mcp.ListResourcesParams) (*mcpSkillResult, error) {
 		if params == nil {
 			params = &mcp.ListResourcesParams{}
 		}
@@ -99,6 +99,15 @@ func addControlSkill(server *mcp.Server) error {
 		}
 		result := skillResult(params.Meta)
 		result.Skills = []*mcpSkill{entry}
+		if result.Cacheable != nil {
+			result.CacheScope = "private" // The list depends on the client.
+		}
+		request := &mcp.ServerRequest[*mcp.ListResourcesParams]{Session: session, Params: params}
+		if info := request.ClientInfo(); info != nil && c.HasHostSkill != nil && c.HasHostSkill(info.Name) {
+			// A second copy would only repeat the same skill as control:control.
+			// skills/get and resources/read still serve it by URI.
+			result.Skills = []*mcpSkill{}
+		}
 		return result, nil
 	}
 	get := func(_ context.Context, _ *mcp.ServerSession, params *mcp.ReadResourceParams) (*mcpSkillResult, error) {

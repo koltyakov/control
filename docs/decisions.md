@@ -1796,7 +1796,7 @@ The User profile must be fresh. Extension never adopts an existing or retired Us
 
 ## D206: Serve the packaged skill on regular MCP connections
 
-The regular stdio server and local skill installer share one embedded bundle so hosts can verify and read the same references through either route. Use the MCP Skills extension for discovery and exact resource registrations for file reads. Local installation remains available for hosts without extension support. Runbooks retain their source-qualified access checks; Vault retains its separate catalog. See the [MCP contract](protocol.md#ai-cli-and-mcp-configuration).
+The regular stdio server and local skill installer share one embedded bundle so hosts can verify and read the same references through either route. Use the MCP Skills extension for discovery and exact resource registrations for file reads. Local installation remains available for hosts without extension support. [D270](#d270-one-control-skill-per-ai-client) covers clients that would load both copies. Runbooks retain their source-qualified access checks; Vault retains its separate catalog. See the [MCP contract](protocol.md#ai-cli-and-mcp-configuration).
 
 Control originally pinned an untagged Go SDK commit for `extensions/skills`. The `v1.9.1` release omits that package, so Control registers `skills/list` and `skills/get` as custom methods for its single static catalog. This lets the SDK follow normal dependency updates. The stdio skill test checks the manifest and file contents against the installer bundle.
 
@@ -2335,3 +2335,11 @@ The worker signs in with TailRemote's access code and hands out only the resulti
 A lease neither blocks a view nor is blocked by one, unlike an interactive shell ([D131](#d131-lease-sensitive-upload-and-clipboard-admission)). A lease reserves a worker for one agent's tasks, and that is when its owner most needs to watch and take over. The view therefore follows the exemption for TCP tunnels. The cost is that input mixes, and that TailRemote can resize a virtual display as soon as its page opens, so agents are told to observe the desktop again. Signing in runs TailRemote's CLI, one process at a time, outside of the execution slots, so that a view also opens on a worker whose slots are all taken.
 
 Hosting is a separate, explicit command. Its Direct listener opens a port on all of the worker's networks, which a request to view a screen must not cause. It changes the listener before it starts TailRemote, because a running TailRemote on Windows asks for an administrator on the worker's own screen.
+
+## D270: One Control skill per AI client
+
+[D206](#d206-serve-the-packaged-skill-on-regular-mcp-connections) serves the skill over MCP, and the installers also write it to disk. OpenCode and Claude Code load both, as `control` and `control:control`, so the agent sees the same description twice. `skills/list` therefore returns an empty list to a client that already loads the identical bundle from a global skill directory. The client is recognized by the name it reports over MCP.
+
+Changing the installers instead would not be enough. OpenCode also reads the skills of Claude Code and generic agents, so skipping or removing its own copy only brings up another one. The installers also cannot tell whether a client's version supports skills over MCP.
+
+The local copy wins only while every bundled file matches this build. With an outdated, edited, or incomplete copy the client gets both, because the current instructions matter more than a short list. The check covers global directories only, so a project-local copy still appears next to the MCP one. Unknown clients always get the skill. `skills/get` and `resources/read` do not change, and the result of `skills/list` is now cached as `private`, because it depends on the client.

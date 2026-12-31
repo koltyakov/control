@@ -39,8 +39,8 @@ type skillResponse struct {
 	Skill      *skillEntry  `json:"skill"`
 }
 
-func (r *skillResponse) complete() bool {
-	return r.ResultType == "complete" && r.CacheScope == "public" && r.TTLMs != nil && *r.TTLMs == 0
+func (r *skillResponse) complete(scope string) bool {
+	return r.ResultType == "complete" && r.CacheScope == scope && r.TTLMs != nil && *r.TTLMs == 0
 }
 
 func TestMCPStdioServesEmbeddedSkill(t *testing.T) {
@@ -80,7 +80,7 @@ func TestMCPStdioServesEmbeddedSkill(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !page.complete() || len(page.Skills) != 1 || page.NextCursor != "" || page.Skill != nil {
+	if !page.complete("private") || len(page.Skills) != 1 || page.NextCursor != "" || page.Skill != nil {
 		t.Fatalf("unexpected catalog: %+v", page)
 	}
 	entry := page.Skills[0]
@@ -88,7 +88,7 @@ func TestMCPStdioServesEmbeddedSkill(t *testing.T) {
 		t.Fatalf("unexpected skill: %+v", entry)
 	}
 	got, err := get(ctx, session, "skills/get", &mcp.ReadResourceParams{URI: entry.URI})
-	if err != nil || !got.complete() || got.Skills != nil || !reflect.DeepEqual(got.Skill, &entry) {
+	if err != nil || !got.complete("public") || got.Skills != nil || !reflect.DeepEqual(got.Skill, &entry) {
 		t.Fatalf("skills/get differs from skills/list: %+v, %v", got, err)
 	}
 

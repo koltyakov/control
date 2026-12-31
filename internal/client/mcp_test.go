@@ -41,6 +41,50 @@ func TestMCPSkillsLegacyResponses(t *testing.T) {
 	}
 }
 
+func TestMCPSkillListLeavesOutHostCopy(t *testing.T) {
+	t.Parallel()
+	c := Client{HasHostSkill: func(name string) bool { return name == "installed" }}
+	const get = `{"jsonrpc":"2.0","id":3,"method":"skills/get","params":{"uri":"skill://control/SKILL.md"}}`
+	for name, want := range map[string]int{"installed": 0, "other": 1} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			check := func(raw *rawMCP) {
+				t.Helper()
+				message := raw.response("2")
+				var result struct {
+					Skills     *[]json.RawMessage
+					CacheScope string
+				}
+				if err := json.Unmarshal(message.Result, &result); err != nil || result.Skills == nil || len(*result.Skills) != want {
+					t.Fatalf("want %d skills: %s, %+v", want, message.Result, message.Error)
+				}
+				if result.CacheScope != "" && result.CacheScope != "private" {
+					t.Fatalf("a list that depends on the client is cached as %q", result.CacheScope)
+				}
+			}
+			legacy, _ := serveRawMCP(t, c.ServeMCP)
+			legacy.write(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"` + name + `","version":"1"}}}`)
+			if message := legacy.response("1"); message.Error != nil {
+				t.Fatal(message.Error)
+			}
+			legacy.write(`{"jsonrpc":"2.0","method":"notifications/initialized"}`)
+			legacy.write(`{"jsonrpc":"2.0","id":2,"method":"skills/list"}`)
+			check(legacy)
+			// The skill stays available to a client that asks for its URI.
+			legacy.write(get)
+			if message := legacy.response("3"); message.Error != nil || !strings.Contains(string(message.Result), "skill://control/SKILL.md") {
+				t.Fatalf("skills/get: %s, %+v", message.Result, message.Error)
+			}
+			modern, _ := serveRawMCP(t, c.ServeMCP)
+			modern.request(2, "skills/list", map[string]any{"_meta": map[string]any{
+				mcp.MetaKeyProtocolVersion: modernMCPProtocol, mcp.MetaKeyClientCapabilities: map[string]any{},
+				mcp.MetaKeyClientInfo: map[string]any{"name": name, "version": "1"},
+			}})
+			check(modern)
+		})
+	}
+}
+
 func TestMCPAndSkillInstructions(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
