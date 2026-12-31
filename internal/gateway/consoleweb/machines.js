@@ -561,7 +561,10 @@ export function renderOverview() {
   return `<div class="overview-summary">
     <section class="fleet-summary" aria-label="Fleet status">
       <div class="availability">
-        <div class="summary-title">${icon("machine")}Availability</div>
+        <div class="summary-title">
+          ${icon("machine")}Availability
+          ${updating ? `<a class="stat warn-text" href="#machines" data-action="filter-machines" data-filter="updating"><span class="stat-value">${updating}</span> updating</a>` : ""}
+        </div>
         <div class="availability-links">
           <a class="stat online" href="#machines" data-action="filter-machines" data-filter="online"><span class="stat-value">${online}</span> online</a>
           <a class="stat" href="#machines" data-action="filter-machines" data-filter="offline"><span class="stat-value">${offline}</span> offline</a>
@@ -571,7 +574,6 @@ export function renderOverview() {
           ${restarting ? `<svg width="${percent(restarting, nodes.length)}%" class="restarting"></svg>` : ""}
           ${offline ? `<svg width="${percent(offline, nodes.length)}%" class="offline"></svg>` : ""}
         </div>
-        ${updating ? `<a class="stat warn-text" href="#machines" data-action="filter-machines" data-filter="updating"><span class="stat-value">${updating}</span> updating</a>` : ""}
       </div>
       <a class="stat workload" href="#machines" data-action="filter-machines" data-filter="work">
         <span class="summary-title">${icon("activity")}Active operations</span>

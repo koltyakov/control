@@ -96,9 +96,16 @@
   grid-template-columns: repeat(2, minmax(0, 1fr));
   font-variant-numeric: tabular-nums;
 }
+.availability,
+.workload {
+  container: summary / inline-size;
+}
 .availability {
   min-width: 0;
   padding-right: 22px;
+}
+.availability .warn-text {
+  margin-left: auto;
 }
 .stat {
   font-weight: 500;
@@ -120,9 +127,20 @@
   line-height: 1.15;
   font-weight: 600;
 }
-.availability-links .stat {
+.availability .stat {
   white-space: nowrap;
   font-size: 13px;
+}
+@container summary (max-width: 200px) {
+  .summary-title .icon {
+    display: none;
+  }
+  .availability .summary-title {
+    gap: 4px;
+  }
+  .availability .warn-text {
+    font-size: 12px;
+  }
 }
 .availability-links [data-filter="offline"] {
   color: var(--muted);
@@ -136,11 +154,6 @@
   gap: 3px;
   height: 7px;
   margin-top: 12px;
-}
-.availability .warn-text {
-  display: inline-block;
-  margin-top: 6px;
-  font-size: 13px;
 }
 .availability-bar:empty {
   border-radius: 4px;
@@ -578,6 +591,9 @@ tr:hover .machine-name {
   .gateway-card {
     row-gap: 4px;
   }
+  .fleet-summary {
+    grid-template-columns: minmax(176px, 1fr) minmax(0, 1fr);
+  }
   .summary-title {
     gap: 6px;
     margin-bottom: 8px;
@@ -590,7 +606,7 @@ tr:hover .machine-name {
   .workload .stat-value {
     font-size: 21px;
   }
-  .availability-links .stat,
+  .availability .stat,
   .workload small {
     font-size: 12px;
   }

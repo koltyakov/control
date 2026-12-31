@@ -2316,11 +2316,22 @@ async function assertOverviewSummary(page, snapshot) {
     await page.locator('[data-action="filter-state"][data-filter="all"]').click();
     await refreshPage(page);
     assert.equal(await page.locator('.state-filter [data-filter="reserved"]').count(), 0, "Reserved appears only while a machine is reserved");
-    for (const width of [390, 320]) {
+    await page.locator('.brand[href="#overview"]').click();
+    await page.locator(".gateway-card").waitFor();
+    const summary = page.locator(".fleet-summary");
+    for (const width of [1440, 390, 320]) {
       await page.setViewportSize({ width, height: 844 });
-      await page.locator('.brand[href="#overview"]').click();
-      await page.locator(".gateway-card").waitFor();
+      const before = await summary.boundingBox();
+      nodes[2].status = "update";
+      await refreshPage(page);
+      const heading = summary.locator(".availability .summary-title");
+      const updating = heading.getByRole("link", { name: "1 updating" });
+      const title = await heading.boundingBox(), link = await updating.boundingBox();
+      assert.equal(link.x + link.width, title.x + title.width, `Updating must align right at ${width}px`);
+      assert.equal((await summary.boundingBox()).height, before.height, `Updating must not resize the summary at ${width}px`);
       assert.ok(await page.evaluate(() => document.querySelector(".content-scroll").scrollWidth <= document.querySelector(".content-scroll").clientWidth), `Overview overflows at ${width}px`);
+      nodes[2].status = "stale";
+      await refreshPage(page);
     }
   } finally {
     await page.setViewportSize({ width: 1440, height: 1000 });
