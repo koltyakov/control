@@ -102,6 +102,54 @@ A common key runs what that role can: the gateway, version, clock and fleet chec
 
 Doctor composes existing reads, so its limits are theirs. `diagnostics.get` reports how many MCP sessions are starting, not why a server failed to start. Transport counters are cumulative since the worker started, not a recent window. Owner health such as leases is visible to account keys only. There is no MCP tool; agents run the CLI.
 
+## Check the machine itself
+
+Doctor checks Control, not the operating system. To look for blocked kernel tasks and a pending restart on a Linux worker, ask for it:
+
+```sh
+control diagnostics ubuntu --health
+```
+
+MCP `control_diagnostics` takes `health: true`. The result has a `machineHealth` object:
+
+```json
+{
+  "checkedAt": "2026-12-31T17:40:00Z",
+  "blockedTasks": {
+    "state": "observed", "threads": 1148, "blocked": 16, "blockedThroughout": 16,
+    "sampleMillis": 3000, "hungTaskDetections": 36060, "load1": 16.07
+  },
+  "pendingRestart": {
+    "state": "marker-present", "markedAt": "2026-12-29T06:49:00Z",
+    "packages": ["libc6", "linux-base", "linux-image-7.3.0-23-generic"]
+  },
+  "hints": ["kernel-tasks-stuck-unconfirmed", "load-from-blocked-tasks-unconfirmed", "restart-needed-unconfirmed"]
+}
+```
+
+Everything outside of `hints` is a reading:
+
+| Field | Meaning |
+| --- | --- |
+| `blocked` | Threads in uninterruptible sleep, kernel state `D`, at the first look. A few are normal, because every disk access can cause one |
+| `blockedThroughout` | Those that did not run at all between two looks, `sampleMillis` apart. The kernel's context switch counters prove this. Without blocked threads there is no second look, and the answer is immediate |
+| `hungTaskDetections` | The kernel's own count since boot. It counts a task again at each check and includes tasks that have recovered, so it is not a number of tasks. Kernels without this counter omit it |
+| `partial` | Why threads can be missing: `restricted-process-view` in a container or with `hidepid`, `thread-limit` at 65536 threads, `time-limit` after 4 seconds |
+| `pendingRestart.state` | `marker-present` if a Debian or Ubuntu package asked for a restart since boot, otherwise `no-marker`. Other distributions report `unsupported` |
+
+`hints` are possible explanations that Control cannot confirm:
+
+| Hint | Given when | Could also be |
+| --- | --- | --- |
+| `kernel-tasks-stuck-unconfirmed` | Threads were blocked throughout, and the kernel has detected hung tasks since boot | An old, unrelated detection and a slow disk now |
+| `blocked-tasks-waiting-for-io-unconfirmed` | Threads were blocked throughout, without a known detection | The start of a hang, or a driver that waits in this state by design |
+| `load-from-blocked-tasks-unconfirmed` | The blocked threads are at least half of the load average | A short overlap, since the average covers a minute |
+| `restart-needed-unconfirmed` | The restart marker is present | A package that asks for a restart although only a service needs one |
+
+`no-marker` does not prove that no restart is needed. Only packages with a hook create the marker, and some minimal systems have none of them. A state of `unknown` or `unsupported`, and a missing count, are not zero. macOS and Windows workers report `unsupported`. Older workers ignore the request and return no `machineHealth`.
+
+The check runs only on request, reads `/proc`, `/run` and `/etc/debian_version`, and starts no program. It repairs nothing and never restarts anything. Results contain no process names, process IDs or paths. Package names are included. Requests that arrive during a check share its result. It needs the same permission as the rest of `diagnostics.get`.
+
 ## Explain a lost session
 
 When a peer session ends under active streams, their readers get `peer session closed: CAUSE`. The node counts these by cause since it started. `control diagnostics NODE` returns the counts as `transport.sessionCloses`, and `control doctor NODE` includes them.

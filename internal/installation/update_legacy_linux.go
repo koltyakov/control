@@ -67,7 +67,7 @@ func legacyUnixBinding(ctx context.Context, profile UpdateStartup) (func() error
 		if err != nil {
 			return err
 		}
-		if !bytes.Equal(unit, []byte(expected)) {
+		if !matchesSystemdNodeUnit(string(unit), expected) {
 			return errors.New("systemd definition is not the exact owned restart-on-failure profile")
 		}
 		status, err := os.ReadFile(filepath.Join(proc, "status"))

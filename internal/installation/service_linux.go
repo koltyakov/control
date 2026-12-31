@@ -18,8 +18,11 @@ import (
 )
 
 const (
-	userSystemdService    = "control-node.service"
-	userSystemdUnitFormat = "# Managed by control\n[Unit]\nDescription=Control peer node\nAfter=network-online.target\n[Service]\nExecStart=%s node --config %s\nEnvironment=CONTROL_TOKEN=\nRestart=on-failure\nRestartSec=3\n[Install]\nWantedBy=default.target\n"
+	userSystemdService = "control-node.service"
+	// The default, stop, ends the node and all its work when the kernel kills
+	// one command that ran out of memory.
+	systemdNodeService    = "[Service]\nOOMPolicy=continue\n"
+	userSystemdUnitFormat = "# Managed by control\n[Unit]\nDescription=Control peer node\nAfter=network-online.target\n" + systemdNodeService + "ExecStart=%s node --config %s\nEnvironment=CONTROL_TOKEN=\nRestart=on-failure\nRestartSec=3\n[Install]\nWantedBy=default.target\n"
 )
 
 func detach(cmd *exec.Cmd)                      { cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true} }
@@ -74,6 +77,13 @@ func userSystemdUnit(binary, config string) string {
 	return fmt.Sprintf(userSystemdUnitFormat, systemdQuote(binary), systemdQuote(config))
 }
 
+// matchesSystemdNodeUnit accepts exactly the generated unit, or the same unit as
+// versions before OOMPolicy wrote it. The policy precedes every path, so a path
+// cannot change what is compared.
+func matchesSystemdNodeUnit(unit, generated string) bool {
+	return unit == generated || unit == strings.Replace(generated, systemdNodeService, "[Service]\n", 1)
+}
+
 func checkUserSystemdUnit(path, config string) (bool, error) {
 	data, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
@@ -94,7 +104,7 @@ func checkUserSystemdUnit(path, config string) (bool, error) {
 	quotedBinary, ok := strings.CutSuffix(line, " node --config "+quotedConfig)
 	binary, unquoteErr := strconv.Unquote(quotedBinary)
 	binary = strings.NewReplacer("%%", "%", "$$", "$").Replace(binary)
-	if !ok || unquoteErr != nil || !filepath.IsAbs(binary) || unit != userSystemdUnit(binary, config) {
+	if !ok || unquoteErr != nil || !filepath.IsAbs(binary) || !matchesSystemdNodeUnit(unit, userSystemdUnit(binary, config)) {
 		return false, fmt.Errorf("startup registration belongs to another profile or has been customized: %s", path)
 	}
 	return true, nil
@@ -142,7 +152,7 @@ func uninstallService(ctx context.Context, config string) error {
 }
 
 func systemdSystemUnit(binary, config string) string {
-	return fmt.Sprintf("# Managed by control\n[Unit]\nDescription=Control peer node\nWants=network-online.target\nAfter=network-online.target\n[Service]\nExecStart=%s node --config %s\nEnvironment=CONTROL_TOKEN=\nRestart=on-failure\nRestartSec=3\nUMask=0077\n[Install]\nWantedBy=multi-user.target\n", systemdQuote(binary), systemdQuote(config))
+	return fmt.Sprintf("# Managed by control\n[Unit]\nDescription=Control peer node\nWants=network-online.target\nAfter=network-online.target\n"+systemdNodeService+"ExecStart=%s node --config %s\nEnvironment=CONTROL_TOKEN=\nRestart=on-failure\nRestartSec=3\nUMask=0077\n[Install]\nWantedBy=multi-user.target\n", systemdQuote(binary), systemdQuote(config))
 }
 
 // Private launchers under /usr/local/lib otherwise inherit lib_t and can leave

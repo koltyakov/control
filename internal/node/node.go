@@ -153,6 +153,7 @@ type Node struct {
 	// eventMonitors are probed by monitorRuns.
 	eventMonitors  *eventMonitors
 	monitorRuns    *monitorScheduler
+	machineHealth  system.HealthProbe
 	taskDisk       diskGuard     // Cached free space for task admission.
 	stepSubmitTime time.Duration // workflowSubmitTime; tests shorten it before Start.
 	// journalDirty records that a tombstone journal write failed and the file
@@ -762,7 +763,8 @@ func (n *Node) dispatch(ctx context.Context, caller, method string, args json.Ra
 		return n.poolActivities(ctx, caller, args)
 	case "diagnostics.get":
 		var q struct {
-			Peer string `json:"peer"`
+			Peer   string `json:"peer"`
+			Health bool   `json:"health"`
 		}
 		if len(args) != 0 && string(args) != "null" {
 			if err := json.Unmarshal(args, &q); err != nil {
@@ -772,7 +774,15 @@ func (n *Node) dispatch(ctx context.Context, caller, method string, args json.Ra
 		if len(q.Peer) > 256 {
 			return nil, errors.New("invalid diagnostics peer")
 		}
-		return n.diagnostics(ctx, q.Peer), nil
+		report := n.diagnostics(ctx, q.Peer)
+		if q.Health {
+			health, err := n.machineHealth.Check(ctx, n.ctx)
+			if err != nil {
+				return nil, fmt.Errorf("machine health check: %w", err)
+			}
+			report["machineHealth"] = health
+		}
+		return report, nil
 	case "nodes.list":
 		return n.Peer.Nodes(ctx)
 	case "nodes.select":

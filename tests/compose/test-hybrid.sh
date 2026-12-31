@@ -109,6 +109,39 @@ host 'jq -e ".metricsIntervalSeconds == 60" /var/lib/control/hybrid/*/node.json'
 host 'jq -e ".listen == \"127.0.0.1:7332\"" /var/lib/control/hybrid/*/node.json' || fail "companion uses the wrong API port"
 [ "$(host 'stat -c %a /var/lib/control/hybrid/*/node.json' | tr -d '\r')" = 600 ] || fail "companion profile is readable by others"
 
+echo "== A command that runs out of memory does not end the node or its other tasks"
+user_policy() {
+    as_user 'systemctl --user show control-node.service -p OOMPolicy --value' | tr -d '\r'
+}
+host 'for unit in /etc/systemd/system/control-node-*.service; do test "$(systemctl show "$(basename "$unit")" -p OOMPolicy --value)" = continue || exit 1; done' || fail "System unit lacks OOMPolicy=continue"
+[ "$(user_policy)" = continue ] || fail "User unit lacks OOMPolicy=continue"
+# The unit of an earlier version is still owned, and a stop and start refreshes it.
+as_user 'sed -i /^OOMPolicy=/d ~/.config/systemd/user/control-node.service && systemctl --user daemon-reload'
+[ "$(user_policy)" = stop ] || fail "the fixture does not have the earlier policy"
+as_user '$HOME/.local/bin/control service stop && $HOME/.local/bin/control service start --mode user' || fail "a unit from an earlier version was refused"
+[ "$(user_policy)" = continue ] || fail "restarting did not refresh the earlier unit"
+wait_for "User context after the refresh" online workstation
+wait_for "User commands after the refresh" control exec workstation -- true
+node_pid=$(as_user 'systemctl --user show control-node.service -p MainPID --value')
+as_user 'systemctl --user set-property --runtime control-node.service MemoryMax=200M MemorySwapMax=0'
+control task start workstation '{"id":"oom-survivor","capability":"exec.run","args":{"command":"sleep","args":["15"]}}' >/dev/null
+# tail keeps a line without an end in memory until the kernel kills it.
+control exec workstation -- sh -c 'head -c 2G /dev/zero | tail >/dev/null' >/dev/null 2>&1 || true
+as_user 'grep -q "^oom_kill [1-9]" "/sys/fs/cgroup$(systemctl --user show control-node.service -p ControlGroup --value)/memory.events"' || fail "the fixture did not run out of memory"
+[ "$(as_user 'systemctl --user show control-node.service -p MainPID --value')" = "$node_pid" ] || fail "the node did not survive"
+control task wait workstation oom-survivor | grep -Eq '"state": ?"succeeded"' || fail "another task did not survive"
+as_user 'rm -r /run/user/1000/systemd/user.control/control-node.service.d && systemctl --user daemon-reload'
+
+echo "== The health check reads the machine and separates hints from readings"
+health() {
+    control diagnostics workstation --health | compose exec -T hybrid-host jq -e ".machineHealth | $1" >/dev/null
+}
+health '.blockedTasks.state == "observed" and .blockedTasks.threads > 0 and .pendingRestart.state == "no-marker" and (.hints | index("restart-needed-unconfirmed") == null)' || fail "wrong health of a machine without a marker"
+host 'touch /run/reboot-required && echo linux-base > /run/reboot-required.pkgs'
+health '.pendingRestart.state == "marker-present" and .pendingRestart.packages == ["linux-base"] and (.hints | index("restart-needed-unconfirmed") != null)' || fail "restart marker not reported"
+host 'rm /run/reboot-required /run/reboot-required.pkgs'
+control diagnostics workstation | compose exec -T hybrid-host jq -e 'has("machineHealth") | not' >/dev/null || fail "diagnostics checked the machine without being asked"
+
 echo "== Uninstalling a different User profile cannot remove the Hybrid User service"
 as_user 'mkdir -p ~/other-control && echo "{\"listen\":\"127.0.0.1:7333\"}" > ~/other-control/node.json'
 if other_output=$(as_user '$HOME/.local/bin/control --config "$HOME/other-control/node.json" service uninstall' 2>&1); then

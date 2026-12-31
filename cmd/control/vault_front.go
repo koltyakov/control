@@ -62,7 +62,7 @@ const vaultFrontUsage = `control vault frontend: requests go through the approve
   machines [--compact] [--node NAME_OR_ID]
   session
   system NODE [--refresh]
-  diagnostics NODE [--peer NAME|ID]
+  diagnostics NODE [--peer NAME|ID] [--health]
   call NODE METHOD [JSON|@file]
   exec NODE [--detach] [--id ID] [--timeout DURATION] [--] COMMAND [ARG...]
   task start NODE JSON|@file [--wait] [--spec] [--check]

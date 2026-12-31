@@ -218,6 +218,8 @@ Services start with a soft limit of 1024 open files and a much higher hard limit
 
 With `OOMPolicy=stop`, the systemd default, the kernel kills one process that used too much memory, and systemd then ends the whole service. For `control-node.service`, that is every task on the node. `Restart=` brings the node back, but not the work.
 
+First look at the unit: `systemctl --user cat control-node.service`. If it has the line `OOMPolicy=continue`, there is nothing to do, and a default of the manager would not count for it. Units from older versions of Control lack it. If this Control version writes the line, refreshing the service adds it, but that restarts a User node. The default of the manager works without a restart.
+
 Set the default of the manager. Do not add a drop-in to `control-node.service`: when Control migrates an older installation, it refuses a unit with custom drop-ins.
 
 - **User services:** `~/.config/systemd/user.conf.d/90-agent-machine.conf`, no root needed:

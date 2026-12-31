@@ -22,6 +22,10 @@ func TestLinuxUserServiceProfileOwnership(t *testing.T) {
 		{name: "uninstall rejects extra arguments", operation: "uninstall", unit: "extra", conflict: true},
 		{name: "start refreshes launcher for same profile", operation: "start", unit: "owned"},
 		{name: "uninstall removes owned unit", operation: "uninstall", unit: "owned"},
+		{name: "start refreshes unit from before OOMPolicy", operation: "start", unit: "earlier"},
+		{name: "uninstall removes unit from before OOMPolicy", operation: "uninstall", unit: "earlier"},
+		{name: "start refuses edited OOMPolicy", operation: "start", unit: "policy", conflict: true},
+		{name: "uninstall refuses edited OOMPolicy", operation: "uninstall", unit: "policy", conflict: true},
 		{name: "start creates missing unit", operation: "start"},
 		{name: "uninstall accepts missing unit", operation: "uninstall"},
 	} {
@@ -47,6 +51,10 @@ func TestLinuxUserServiceProfileOwnership(t *testing.T) {
 			switch tt.unit {
 			case "owned":
 				before = userSystemdUnit(oldBinary, profile)
+			case "earlier":
+				before = earlierUserUnit(oldBinary, profile)
+			case "policy":
+				before = strings.Replace(userSystemdUnit(oldBinary, profile), "OOMPolicy=continue", "OOMPolicy=kill", 1)
 			case "other":
 				before = userSystemdUnit(oldBinary, other)
 			case "comment":
@@ -86,6 +94,40 @@ func TestLinuxUserServiceProfileOwnership(t *testing.T) {
 			checkServiceFixtureFile(t, path, wantUnit)
 			checkServiceFixtureFile(t, calls, wantCalls)
 		})
+	}
+}
+
+// The exact units that versions before OOMPolicy wrote. Spelled out, so that a
+// change to the current template cannot hide a break with existing machines.
+func earlierUserUnit(binary, config string) string {
+	return "# Managed by control\n[Unit]\nDescription=Control peer node\nAfter=network-online.target\n[Service]\nExecStart=" + systemdQuote(binary) + " node --config " + systemdQuote(config) + "\nEnvironment=CONTROL_TOKEN=\nRestart=on-failure\nRestartSec=3\n[Install]\nWantedBy=default.target\n"
+}
+
+func earlierSystemUnit(binary, config string) string {
+	return "# Managed by control\n[Unit]\nDescription=Control peer node\nWants=network-online.target\nAfter=network-online.target\n[Service]\nExecStart=" + systemdQuote(binary) + " node --config " + systemdQuote(config) + "\nEnvironment=CONTROL_TOKEN=\nRestart=on-failure\nRestartSec=3\nUMask=0077\n[Install]\nWantedBy=multi-user.target\n"
+}
+
+func TestSystemdNodeUnitsSurviveAnOutOfMemoryCommand(t *testing.T) {
+	const binary, config = `/opt/a "b"/control`, "/home/user/[Service]\nOOMPolicy=continue\n/node.json"
+	for name, unit := range map[string]struct{ current, earlier string }{
+		"user":   {userSystemdUnit(binary, config), earlierUserUnit(binary, config)},
+		"system": {systemdSystemUnit(binary, config), earlierSystemUnit(binary, config)},
+	} {
+		if !strings.Contains(unit.current, "\n[Service]\nOOMPolicy=continue\nExecStart=") {
+			t.Errorf("%s unit lacks the policy: %s", name, unit.current)
+		}
+		if !matchesSystemdNodeUnit(unit.current, unit.current) || !matchesSystemdNodeUnit(unit.earlier, unit.current) {
+			t.Errorf("%s unit of this or an earlier version rejected", name)
+		}
+		for _, changed := range []string{
+			"", unit.earlier + "OOMPolicy=stop\n", unit.current + "OOMPolicy=stop\n",
+			strings.Replace(unit.current, "OOMPolicy=continue\nExec", "OOMPolicy=stop\nExec", 1),
+			strings.Replace(unit.earlier, "Restart=on-failure", "Restart=always", 1),
+		} {
+			if matchesSystemdNodeUnit(changed, unit.current) {
+				t.Errorf("customized %s unit accepted: %q", name, changed)
+			}
+		}
 	}
 }
 

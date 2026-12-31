@@ -542,6 +542,24 @@ control service uninstall
 
 `stop` stops the local node. Windows system mode uses SCM; user mode uses the local API and completes the scheduled task after the runtime stops. `uninstall` also removes the selected startup registration while retaining state. `scripts/uninstall.sh` and `scripts/uninstall.ps1` additionally remove the executable. Remove MCP `control` entries and installed skills manually when no longer needed.
 
+### Linux commands that run out of memory
+
+Both Linux units set `OOMPolicy=continue`. When the kernel kills one command because memory ran out, the node and its other tasks keep running. With systemd's default, `stop`, that one kill ends the whole service.
+
+- The command is still lost. If only a child process of it was killed, the command can go on and even report success.
+- The kernel can also pick the node itself. systemd then restarts it, and its running tasks are interrupted.
+- `systemd-oomd`, where it watches the service, ends the whole service at once. This setting does not change that.
+- It sets no memory limit and does not keep the machine responsive. Give heavy commands a [limit of their own](../skills/agent-machine-setup/references/catalog.md#limitsoom-policy).
+- It needs systemd 243 or newer. Older versions ignore the line.
+
+A managed update does not rewrite existing units, so an installation from an earlier version keeps the old policy. To see it, run `systemctl --user show control-node.service -p OOMPolicy`, or without `--user` for a System unit. To refresh it, use an executable that has this change. Check it with its `version` command, because a managed update can leave an older launcher in place:
+
+- **User:** when the node is idle, run `control --config PATH service stop`, then `control --config PATH service start --mode user`. While the node runs, `start` leaves the unit as it is. Do this from a terminal on the machine or over SSH, not in a Control task, because the first command ends that task.
+- **System:** `service start --mode system` with the same `--config`, as root and with the executable that the unit names in `ExecStart`, rewrites the unit and reloads systemd. The running node is not restarted.
+- **Without a new unit:** set the default of the service manager, as in the [setup catalog](../skills/agent-machine-setup/references/catalog.md#limitsoom-policy).
+
+Control accepts its earlier units without the line for start, uninstall, retirement and migration, but no other edits to a User unit. An older CLI treats the new User unit as customized and refuses to change it, so use the current CLI after a downgrade.
+
 ### Windows firewall
 
 Generated Windows worker scripts pass `enroll --firewall`. After verified installation and redemption, enrollment adds or refreshes profile-scoped firewall rules before starting the node. If not already elevated, it requests UAC for a separate `service firewall` invocation with absolute executable and profile paths. Approving that prompt does not elevate enrollment or the user-login node. Cancellation or firewall errors fail installation visibly and retain pending enrollment for recovery. Publish a bundle with `--firewall` support before serving the new scripts; an older installer rejects the flag before redeeming the invitation.

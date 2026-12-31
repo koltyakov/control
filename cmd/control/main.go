@@ -784,7 +784,9 @@ Environment: CONTROL_API, CONTROL_TOKEN
   monitor set NODE JSON|@file          Probe NODE periodically and emit an event when its state changes
   monitor list NODE
   monitor remove|pause|resume NODE ID
-  diagnostics NODE [--peer NAME|ID]    Read bounded operational counters; --peer adds direct-setup detail
+  diagnostics NODE [--peer NAME|ID] [--health]
+                                       Read bounded operational counters; --peer adds direct-setup detail,
+                                       --health checks a Linux machine for blocked tasks and a pending restart
   artifact list NODE [--limit N --cursor C | --all]  Newest-first summaries, or every full reference
   artifact export NODE PATH
   artifact deliver NODE ID DEST_NODE   Peer-to-peer transfer

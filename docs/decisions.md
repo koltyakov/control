@@ -2343,3 +2343,21 @@ Hosting is a separate, explicit command. Its Direct listener opens a port on all
 Changing the installers instead would not be enough. OpenCode also reads the skills of Claude Code and generic agents, so skipping or removing its own copy only brings up another one. The installers also cannot tell whether a client's version supports skills over MCP.
 
 The local copy wins only while every bundled file matches this build. With an outdated, edited, or incomplete copy the client gets both, because the current instructions matter more than a short list. The check covers global directories only, so a project-local copy still appears next to the MCP one. Unknown clients always get the skill. `skills/get` and `resources/read` do not change, and the result of `skills/list` is now cached as `private`, because it depends on the client.
+
+## D271: One command that runs out of memory does not end the node
+
+systemd's default `OOMPolicy=stop` ends a whole service when the kernel kills one of its processes for lack of memory. For a node, that is every task on the machine because of one of them. Both generated Linux units now set `OOMPolicy=continue`. The node waits for each command and sees that it ended, so it needs no help from systemd. The policy is a line in the unit and not a drop-in, because legacy migration refuses custom drop-ins ([D138](#d138-validate-inert-vendor-systemd-drop-ins-during-legacy-migration)).
+
+Ownership checks and legacy migration compare the whole unit. They accept exactly two texts: the current one, and the same without this line. Every other difference is still a customization. Existing units keep their policy until the service is installed again. A managed update does not rewrite them, since it promises to leave the job definition alone.
+
+`continue` hides nothing that the node could repair, but it is no protection against a full machine. The kernel can still choose the node, and a command that loses only a child can report success. Limits for each command stay separate work ([D183](#d183-per-invocation-command-resource-accounting)). The tunnel service keeps systemd's default, because it runs no commands.
+
+## D272: Machine health is an explicit request
+
+On an audited worker, 16 kernel threads hung in a graphics driver. The load average was 16 while the CPU was idle, and an agent took the machine for busy. `diagnostics.get` with `health: true` now looks for blocked threads and for a pending restart.
+
+It is an option, not part of every `diagnostics.get` or of the resource sample. It enumerates all threads, which [D154](#d154-in-process-resource-sampling) forbids for periodic samples, and it can need three seconds. Doctor therefore does not ask for it. Callers share a running check.
+
+Seeing a thread twice in state `D` does not show that it is stuck, because a busy disk thread looks the same. The context switch counters do show whether it ran in between. The kernel's counter of hung tasks supports the reading, but it repeats tasks: it was 36060 for those 16 threads. So the report keeps readings apart from `hints`, whose names end in `-unconfirmed`, as for direct connections. What could not be read is `unknown`, `unsupported` or `partial`, never zero.
+
+The check reads only `stat` and `status` of a process. Files such as `cmdline` wait for a lock that a stuck process can hold. It reports no process names. A pending restart is read from the marker of Debian and Ubuntu, and other systems report `unsupported` instead of a guess from kernel versions. Control does not act on any of this. When to restart a machine is its owner's decision.
