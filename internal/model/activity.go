@@ -114,7 +114,7 @@ func ActiveTunnelCounts(active []Activity) *TunnelCounts {
 			continue
 		}
 		switch a.Operation {
-		case "tcp.open", "tcp.accept":
+		case "tcp.open", "tcp.accept", "screen.open":
 			counts.Forward++
 		case "tcp.listen":
 			counts.Reverse++

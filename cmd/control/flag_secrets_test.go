@@ -77,7 +77,7 @@ func TestHelpAndBadFlagsNeverPrintCredentials(t *testing.T) {
 		{"secrets", "set", "name"}, {"secrets", "list"}, {"secrets", "delete", "name"}, {"secrets", "policy", "name"},
 		{"system", "node"}, {"exec", "node"}, {"task", "start", "node"}, {"task", "logs", "node", "id"}, {"task", "list", "node"}, {"task", "get", "node", "id"}, {"task", "cancel", "node", "id"},
 		{"artifact", "get", "node", "id", "path"}, {"artifact", "list", "node"}, {"upload", "start", "node", "local", "remote"}, {"tunnel", "start", "node", "host:1"}, {"tunnel", "node", "host:1"},
-		{"dashboard"}, {"speedtest", "node"}, {"diagnostics", "node"}, {"wake", "node"}, {"runbooks"}, {"browser", "run", "node"}, {"browser", "view", "node"},
+		{"dashboard"}, {"speedtest", "node"}, {"diagnostics", "node"}, {"wake", "node"}, {"runbooks"}, {"browser", "run", "node"}, {"browser", "view", "node"}, {"screen", "host", "node"}, {"screen", "run", "node"}, {"screen", "view", "node"},
 		{"doctor"}, {"event", "read", "node"}, {"monitor", "list", "node"}, {"clipboard", "paste", "node"}, {"completion"},
 	}
 	for _, selected := range credentials {

@@ -19,6 +19,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/koltyakov/control/internal/model"
 	"github.com/koltyakov/control/internal/runbooks"
+	"github.com/koltyakov/control/internal/screen"
 	"github.com/koltyakov/control/internal/transport"
 )
 
@@ -92,6 +93,9 @@ func (c Client) Call(ctx context.Context, target, method string, params any, res
 func (c Client) call(ctx context.Context, target, method string, params any, result any) error {
 	if method == model.ShellOpenMethod {
 		return unsent(errors.New("use control shell for interactive shell streams"))
+	}
+	if method == screen.OpenMethod {
+		return unsent(errors.New("use control screen view for live screen streams"))
 	}
 	switch method {
 	case "tasks.start", model.TaskCheckMethod, "peers.call", "workflow.run":

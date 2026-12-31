@@ -53,6 +53,7 @@ func TestCompletionParsesHelpCommands(t *testing.T) {
 		"artifact":         {"list", "export", "deliver", "get"},
 		"service":          {"start", "stop", "status", "uninstall", "firewall"},
 		"browser":          {"run", "view"},
+		"screen":           {"host", "view", "run"},
 		"clipboard":        {"paste"},
 		"completion":       {"bash", "zsh", "fish", "powershell"},
 		"machines":         {"add", "proxies", "invites", "revoke", "enable", "disable", "rename", "label", "unregister"},
@@ -83,6 +84,7 @@ func TestCompletionParsesHelpCommands(t *testing.T) {
 		"update":       {"--version"},
 		"upgrade":      {"--version"},
 		"browser view": {"--port", "--listen"},
+		"screen view":  {"--listen"},
 	}
 	for path, want := range flags {
 		got := completionNodeAt(t, s, path).flags

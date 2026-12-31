@@ -12,6 +12,7 @@ import (
 
 	"github.com/koltyakov/control/internal/model"
 	"github.com/koltyakov/control/internal/runbooks"
+	"github.com/koltyakov/control/internal/screen"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -351,6 +352,29 @@ func TestVaultBrowserViewPinsMachineID(t *testing.T) {
 	}
 }
 
+func TestVaultScreenView(t *testing.T) {
+	peer := &fakeVaultPeer{respond: func(string, json.RawMessage) (json.RawMessage, error) {
+		return json.RawMessage(`{"id":"f1","node":"w1","screen":true,"url":"http://127.0.0.1:9000/open/x","listen":"127.0.0.1:9000","activeConnections":0,"capacityRejections":0}`), nil
+	}}
+	v, _ := NewVault(peer)
+	for _, invalid := range []ScreenViewSpec{{}, {Node: "w1", Listen: "0.0.0.0:0"}} {
+		if _, err := v.StartScreenView(t.Context(), invalid); err == nil {
+			t.Errorf("accepted %+v", invalid)
+		}
+	}
+	info, err := v.StartScreenView(t.Context(), ScreenViewSpec{Node: "w1"})
+	if err != nil || info.URL != "http://127.0.0.1:9000/open/x" {
+		t.Fatalf("screen view = %+v, %v", info, err)
+	}
+	sent := peer.sent()
+	if len(sent) != 1 || sent[0].Op != VaultOpForwardStart || string(sent[0].Params) != `{"node":"w1","address":"","screen":true}` {
+		t.Fatalf("sent %v", sent)
+	}
+	if err := ValidateVaultMethod(screen.OpenMethod); err == nil {
+		t.Error("a raw screen stream passed as a vault call")
+	}
+}
+
 func TestVaultRunbooksRejectWorkerIdentityMismatch(t *testing.T) {
 	peer := &fakeVaultPeer{respond: func(_ string, params json.RawMessage) (json.RawMessage, error) {
 		var call VaultCall
@@ -469,6 +493,7 @@ func TestVaultMCPEveryToolNeedsLiveGrant(t *testing.T) {
 		{"control_system", map[string]any{"node": "w1", "refrsh": true}},
 		{"control_call", map[string]any{"node": "w1", "method": "shell.open"}},
 		{"control_browser_view", map[string]any{"node": "w1", "listen": "0.0.0.0:0"}},
+		{"control_screen_view", map[string]any{"node": "w1", "listen": "0.0.0.0:0"}},
 		{"control_upload_status", map[string]any{"node": "w1", "id": "../x"}},
 		{"control_forward_list", map[string]any{}},
 	}

@@ -14,6 +14,7 @@ import (
 	"github.com/koltyakov/control/internal/gateway"
 	"github.com/koltyakov/control/internal/identity"
 	"github.com/koltyakov/control/internal/model"
+	"github.com/koltyakov/control/internal/screen"
 	"github.com/koltyakov/control/internal/upload"
 	"github.com/koltyakov/control/internal/wire"
 )
@@ -39,7 +40,7 @@ func (p *Peer) OpenRPCWithReceipt(ctx context.Context, target, method string, pa
 	if method == "artifacts.open" || method == "clipboard.open" || method == "clipboard.paste" || method == model.ConnectionOpenMethod || method == upload.OpenMethod {
 		lane = BulkLane
 	}
-	if method == "tcp.open" || method == "tcp.listen" || method == model.ShellOpenMethod {
+	if method == "tcp.open" || method == "tcp.listen" || method == screen.OpenMethod || method == model.ShellOpenMethod {
 		lane = InteractiveLane
 	}
 	raw := model.JSON(params)

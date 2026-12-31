@@ -16,6 +16,7 @@ import (
 	"github.com/koltyakov/control/internal/client"
 	"github.com/koltyakov/control/internal/identity"
 	"github.com/koltyakov/control/internal/model"
+	"github.com/koltyakov/control/internal/screen"
 	"github.com/koltyakov/control/internal/vaultwire"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -87,6 +88,9 @@ const vaultFrontUsage = `control vault frontend: requests go through the approve
   runbooks [--node NAME] [--local] [--source SOURCE --file FILE]
   browser run NODE [--session NAME] -- COMMAND [ARG...]
   browser view NODE [--port 4848] [--listen 127.0.0.1:0]
+  screen host NODE
+  screen view NODE [--listen 127.0.0.1:0]
+  screen run NODE -- COMMAND [ARG...]
   tunnel NODE HOST:PORT [--reverse] [--listen ADDRESS]
   tunnel NODE (--socks | --https-proxy) [--listen ADDRESS] [--max-connections N]
   tunnel start NODE HOST:PORT --listen ADDRESS [--reverse] [--id ID] [--ttl DURATION]
@@ -247,6 +251,8 @@ func runVaultFrontend(ctx context.Context, args []string, peer vaultPeer, stdout
 		return cli.print(catalog)
 	case "browser":
 		return cli.browser(ctx, args[1:])
+	case "screen":
+		return cli.screen(ctx, args[1:])
 	case "tunnel":
 		return cli.tunnel(ctx, args[1:])
 	case "event":
@@ -642,6 +648,25 @@ func (cli vaultFront) browser(ctx context.Context, args []string) error {
 		return cli.holdForward(ctx, info.ID)
 	}
 	return errors.New(usage)
+}
+
+func (cli vaultFront) screen(ctx context.Context, args []string) error {
+	return screenFront{
+		stderr: cli.stderr,
+		pin:    cli.v.PinTarget,
+		run: func(ctx context.Context, node string, request screen.Request) error {
+			return cli.callPrint(ctx, node, "screen.run", request)
+		},
+		view: func(spec client.ScreenViewSpec) error {
+			info, err := cli.v.StartScreenView(ctx, spec)
+			if err != nil {
+				return err
+			}
+			_, _ = fmt.Fprintln(cli.stdout, info.URL)
+			_, _ = fmt.Fprintln(cli.stderr, "Live screen with full input, held by the vault broker. The link admits any browser on this computer. Ctrl+C closes this view, not the worker's screen host.")
+			return cli.holdForward(ctx, info.ID)
+		},
+	}.command(ctx, args)
 }
 
 func (cli vaultFront) tunnel(ctx context.Context, args []string) error {

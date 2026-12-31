@@ -26,6 +26,7 @@ import (
 	"github.com/koltyakov/control/internal/model"
 	"github.com/koltyakov/control/internal/processutil"
 	"github.com/koltyakov/control/internal/runbooks"
+	"github.com/koltyakov/control/internal/screen"
 	"github.com/koltyakov/control/internal/store"
 	"github.com/koltyakov/control/internal/system"
 	"github.com/koltyakov/control/internal/transport"
@@ -94,6 +95,7 @@ type Node struct {
 	artifactBudgetMu sync.Mutex
 	// browserVersion remembers a compatible agent-browser executable.
 	browserVersion browserVersionCache
+	screenSignIn   chan struct{} // One TailRemote sign-in at a time.
 	// artifactMetadata caches decoded metadata for artifacts.list.
 	artifactMetadata    artifactMetadataCache
 	artifactUsed        int64
@@ -308,6 +310,9 @@ func (n *Node) Register(p Provider) error {
 	}
 	if c.Name == model.ShellOpenMethod {
 		return errors.New("shell.open is reserved for interactive shell streams")
+	}
+	if c.Name == screen.OpenMethod {
+		return errors.New("screen.open is reserved for live screen streams")
 	}
 	if _, exists := n.providers[c.Name]; exists {
 		return fmt.Errorf("duplicate capability %s", c.Name)
@@ -562,6 +567,10 @@ func (n *Node) handle(caller string, conn net.Conn) {
 		n.serveTCP(ctx, caller, conn, request.Params)
 		return
 	}
+	if request.Method == screen.OpenMethod {
+		n.serveScreen(ctx, caller, conn, request.Params)
+		return
+	}
 	if request.Method == "tcp.listen" {
 		n.serveTCPListener(ctx, caller, conn, request.Params)
 		return
@@ -612,6 +621,9 @@ func (n *Node) Call(ctx context.Context, target, method string, params any, resu
 func (n *Node) callWithReceipt(ctx context.Context, target, method string, params any, result any) (*model.TaskSubmissionReceipt, error) {
 	if method == model.ShellOpenMethod {
 		return nil, model.OperationError(errors.New("use control shell for interactive shell streams"), "not_sent")
+	}
+	if method == screen.OpenMethod {
+		return nil, model.OperationError(errors.New("use control screen view for live screen streams"), "not_sent")
 	}
 	local := target == "" || target == n.Config.Name || target == n.Identity.ID
 	if requiresAdmission(method) && (!local || method != "tasks.start") {

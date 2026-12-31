@@ -16,6 +16,7 @@ import (
 	"github.com/koltyakov/control/internal/identity"
 	"github.com/koltyakov/control/internal/model"
 	"github.com/koltyakov/control/internal/runbooks"
+	"github.com/koltyakov/control/internal/screen"
 	"github.com/koltyakov/control/internal/upload"
 )
 
@@ -165,6 +166,8 @@ func ValidateVaultMethod(method string) error {
 		return errors.New("interactive shell streams are unavailable in vault mode")
 	case method == "tcp.open" || method == "tcp.listen" || method == "tcp.accept":
 		return errors.New("raw TCP streams are unavailable through vault calls; use forward or tunnel management")
+	case method == screen.OpenMethod:
+		return errors.New("raw screen streams are unavailable through vault calls; use control screen view or control_screen_view")
 	case method == "artifacts.open" || method == upload.OpenMethod || method == clipboard.OpenMethod || method == clipboard.PasteMethod ||
 		method == model.ConnectionOpenMethod || method == model.ConnectionTestMethod:
 		return fmt.Errorf("%s streams bytes through this client and is unavailable in vault mode", method)
@@ -415,6 +418,17 @@ func (v *Vault) StartBrowserView(ctx context.Context, spec BrowserViewSpec) (Bro
 		return BrowserViewInfo{}, err
 	}
 	return BrowserViewInfo{ForwardInfo: info, URL: "http://" + info.Listen}, nil
+}
+
+func (v *Vault) StartScreenView(ctx context.Context, spec ScreenViewSpec) (ForwardInfo, error) {
+	if spec.Node == "" {
+		return ForwardInfo{}, vaultNotSent(errors.New("a screen view requires a target machine"))
+	}
+	if err := validateScreenForward(spec.forward()); err != nil {
+		return ForwardInfo{}, vaultNotSent(err)
+	}
+	// The broker pins the machine ID before it publishes the listener.
+	return v.StartForward(ctx, spec.forward())
 }
 
 // machineID resolves an exact name or ID to one stable machine ID.

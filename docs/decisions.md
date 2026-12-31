@@ -2319,3 +2319,19 @@ The simulation covered neither fast networks nor real bottlenecks. The decision 
 A larger window helps at 48 ms and beyond, but not reliably, and it costs more on short paths than it gains there. A window that follows the measured round trip could combine both. It is not implemented; yamux fixes the window when a session starts. The cause of the slowdown was not identified. The receiver on the 3 ms path reported no dropped UDP packets.
 
 The later refill of the sender's buffer from D264 stays. In the same comparison, the median download from workers that have it was 13% faster at 48 ms and 24% faster at 140 ms, and unchanged at 3 ms.
+
+## D269: Live screens come from TailRemote and their media from Control streams
+
+People asked to see and operate a worker's real desktop. Control does not capture or encode screens itself. It uses TailRemote, as it uses agent-desktop for automation and agent-browser for websites. TailRemote is licensed under AGPL-3.0, so it stays a separate program that the owner installs. Control does not include or download it.
+
+A TCP forward opens TailRemote's page but not its video, which is WebRTC over UDP to an address that the viewer often cannot reach. A general UDP forward would have solved this, but would also let a caller reach any UDP service. `screen.open` is therefore limited to TailRemote's configured listener and to WebRTC packets, on the worker itself. The client puts the addresses of its own UDP sockets into TailRemote's answer, and removes the browser's addresses from the offer so that no media goes around Control.
+
+The media travels on an ordered, reliable stream, as all peer traffic does. Lost packets therefore delay later ones. Unreliable channels would avoid that, but the relay does not have them, and the direct transport would need a second path with its own admission and shutdown. TailRemote lowers its bitrate when packets arrive late or when a full queue drops them.
+
+The worker sends media to one of its own network addresses, not to loopback. TailRemote reports the source address back to the browser, and Firefox rejects a loopback address there. The worker first checks that it can reach itself at that address, and uses loopback otherwise. For the same reason, the client also offers network addresses to the browser.
+
+The worker signs in with TailRemote's access code and hands out only the resulting session, because the code also admits devices that Control does not know. The client keeps that session from the browser as well. The local URL carries its own secret, since every user and web page on a computer can reach a loopback port.
+
+A lease neither blocks a view nor is blocked by one, unlike an interactive shell ([D131](#d131-lease-sensitive-upload-and-clipboard-admission)). A lease reserves a worker for one agent's tasks, and that is when its owner most needs to watch and take over. The view therefore follows the exemption for TCP tunnels. The cost is that input mixes, and that TailRemote can resize a virtual display as soon as its page opens, so agents are told to observe the desktop again. Signing in runs TailRemote's CLI, one process at a time, outside of the execution slots, so that a view also opens on a worker whose slots are all taken.
+
+Hosting is a separate, explicit command. Its Direct listener opens a port on all of the worker's networks, which a request to view a screen must not cause.

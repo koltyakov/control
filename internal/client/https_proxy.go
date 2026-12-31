@@ -108,19 +108,23 @@ func (f *Forward) serveHTTPSProxy() {
 }
 
 // Track the underlying TLS connections separately from their CONNECT streams.
-// StateNew is called synchronously by Serve before it starts a handler.
 func (f *Forward) httpsProxyConnState(conn net.Conn, state http.ConnState) {
+	f.trackHTTPConn(conn, state, httpsProxyCarriers, "HTTPS proxy TLS connection limit reached")
+}
+
+// StateNew is reported synchronously by Serve before it starts a handler.
+func (f *Forward) trackHTTPConn(conn net.Conn, state http.ConnState, limit int, limited string) {
 	switch state {
 	case http.StateNew:
 		f.mu.Lock()
-		if f.ctx.Err() == nil && len(f.connections) < httpsProxyCarriers {
+		if f.ctx.Err() == nil && len(f.connections) < limit {
 			f.connections[conn] = nil
 			f.mu.Unlock()
 			return
 		}
 		if f.ctx.Err() == nil {
 			f.info.CapacityRejections++
-			f.info.LastError = "HTTPS proxy TLS connection limit reached"
+			f.info.LastError = limited
 		}
 		f.mu.Unlock()
 		_ = conn.Close()

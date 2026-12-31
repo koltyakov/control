@@ -69,6 +69,7 @@ Set up the automation tool or [MCP server](docs/protocol.md#ai-cli-and-mcp-confi
 | [Desktop automation (RPA)](docs/desktop.md) | Use agent-desktop on `win-office` to open the accounting app, export last month's invoices as CSV, and send the file back here. |
 | [An existing Chrome tab](https://github.com/koltyakov/browser-bridge) | Use Browser Bridge in the Chrome window I enabled on `office`. In the Reports tab, filter by region and export the results. |
 | [A new browser session](docs/browser.md) | Use agent-browser to open the internal portal on `office`. Let me sign in, then download the monthly report. |
+| [A live view of the whole desktop](docs/screen.md) | Show me the screen of `office` so I can operate it myself. |
 
 ### Manage and test across machines
 

@@ -272,6 +272,7 @@ func TestSecretValueCallSites(t *testing.T) {
 		"internal/node/node.go New secretValues",
 		"internal/node/providers.go httpRequest Masking",
 		"internal/node/providers.go httpRequest secretResolver",
+		"internal/node/screen.go screenRun secretValues",
 		"internal/node/secrets.go secretResolver Resolver",
 		"internal/node/secrets.go secretValues Snapshot",
 	}

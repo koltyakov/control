@@ -140,6 +140,13 @@ var vaultLocalTools = map[string]vaultLocalTool{
 		}
 		return v.StartBrowserView(ctx, spec)
 	},
+	"control_screen_view": func(v *Vault, ctx context.Context, raw json.RawMessage, _ VaultScope) (any, error) {
+		var spec ScreenViewSpec
+		if err := decodeStrict(raw, &spec); err != nil {
+			return nil, vaultNotSent(err)
+		}
+		return v.StartScreenView(ctx, spec)
+	},
 	"control_runbooks": func(v *Vault, ctx context.Context, raw json.RawMessage, _ VaultScope) (any, error) {
 		var q runbooks.Query
 		if err := decodeStrict(raw, &q); err != nil {

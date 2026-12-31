@@ -1,0 +1,104 @@
+# Live screen
+
+[README](../README.md) · [Protocol](protocol.md#live-screen) · [Tunnels](tunnels.md) · [Desktop automation](desktop.md) · [Browser](browser.md)
+
+`control screen view` opens a worker's real desktop in a browser on your computer, with keyboard, mouse, sound and clipboard. The screen is captured and encoded by [TailRemote](https://github.com/LewisOrton/tailremote), a separate program that you install on the worker. Control carries its page and its video over the connection that it already has to the worker. You need neither Tailscale nor a direct route, and no open ports.
+
+This is for people. To let an AI agent operate a desktop, use [desktop automation](desktop.md).
+
+## Setup
+
+TailRemote supports macOS, Windows and Linux with Wayland. Its [README](https://github.com/LewisOrton/tailremote#readme) lists the versions and desktop environments. It is licensed under AGPL-3.0. Control does not include, download or update it.
+
+1. Install TailRemote on the worker and give it the permissions that it asks for, such as Screen Recording and Accessibility on macOS.
+2. Add the absolute path of its executable to the worker's node profile:
+
+   ```json
+   {
+     "screen": {
+       "cli": "/Applications/TailRemote.app/Contents/MacOS/TailRemote"
+     }
+   }
+   ```
+
+   The Linux packages install `/usr/bin/tailremote`. If you changed the port of TailRemote's Direct listener, also set `screen.port`. The default is 7444. TailRemote does not accept 7443 and 17581, which it uses itself.
+3. Restart the node while it is idle.
+
+The node must run as the user whose desktop you want to see. In a Hybrid installation, that is the User context.
+
+## Share and open a screen
+
+```sh
+control screen host worker
+control screen view worker
+```
+
+`host` runs `tailremote start` and `tailremote direct on`. `view` prints a URL such as `http://127.0.0.1:52100/open/...`. Open it in a browser on the same computer. The view lasts until you press Ctrl+C. Use `--listen 127.0.0.1:17444` for a fixed port.
+
+`view` itself never starts TailRemote and never changes its settings. Opening the page can still change the desktop: if the worker shows a virtual display, TailRemote may resize it to fit your browser. If TailRemote is not running, or its Direct listener is off, `view` fails and says so.
+
+Closing a view does not end sharing. TailRemote is a program of its own and also survives restarts of the node. To stop it:
+
+```sh
+control screen run worker -- direct off
+control screen run worker -- stop
+```
+
+`control screen run` passes any other command to the TailRemote CLI, for example `status`, `display add` or `update`. It refuses `up` and `panel`, which run in the foreground, and `direct token`, which prints the access code. On a Windows worker it also refuses commands that TailRemote does not know, including `--version`, because TailRemote would open its window instead of returning an error.
+
+## With an AI client
+
+Ask your agent to show you a screen, for example "Show me the screen of `office`". The agent reads the `screen` topic of `control_guide`, then uses `control_screen_view` and gives you the URL. It operates the TailRemote CLI through `control_call` with the `screen.run` capability. `control_forward_stop` closes the view.
+
+Agents are told to ask before they start sharing. While you operate the desktop, an agent should pause its own work on it.
+
+## Security
+
+Whoever holds a view has full control of that desktop, so these limits apply:
+
+- The worker opts in through its own configuration. A restricted caller needs permission for `screen.open` to view and `screen.run` to operate the CLI. `tcp.open` alone reaches the listener on port 7444 as well, but TailRemote then asks for an access code.
+- A `screen.open` caller cannot choose a host. The HTTP port comes from the worker's configuration. Video can use any port from 1024 of the worker itself, and only packets that look like WebRTC pass.
+- The view listens on loopback only. Its URL contains a random secret and admits any browser on your computer until the view ends. Requests from other websites and other local ports are refused.
+- Browsers send the cookie of a view to every port on `127.0.0.1`. On a computer that you share with other users, do not open their local servers in the same browser while a view is open.
+- The worker signs in to TailRemote by itself. TailRemote's access code never leaves the worker, and `screen.run` masks it in its output. The TailRemote session stays in the client process and is not given to the browser.
+- [Leases](protocol.md) do not block a view, and a view does not block a lease, as with TCP tunnels. You can watch and take over a desktop while an agent holds the worker. Input from both then mixes, and TailRemote may resize a virtual display when you open the page. An agent must look at the desktop again before it continues.
+- The browser's network addresses are removed before the worker sees them, so TailRemote cannot contact the browser outside of Control.
+
+`direct on` has an effect beyond Control: TailRemote then listens on **every network interface of the worker**. Its access code protects that listener, but on an untrusted network you should also block port 7444 in the worker's firewall. Control reaches the page over loopback. Video goes through one of the worker's own addresses, but does not leave the worker that way.
+
+Control does not record or mask what the screen shows. TailRemote's page can also transfer files, read and write the clipboard, and install TailRemote updates.
+
+## How it works
+
+TailRemote's page is ordinary HTTP, but its video is WebRTC over UDP, which a TCP tunnel cannot carry.
+
+1. The client opens a loopback listener and signs in through the worker.
+2. The listener forwards each HTTP request to `127.0.0.1:7444` on the worker, on a `screen.open` stream.
+3. When the page starts a session, the client replaces the addresses in TailRemote's answer with those of local UDP sockets.
+4. The browser sends its media to these sockets. The client passes the packets to the worker on another `screen.open` stream, and the worker sends them to TailRemote.
+
+The browser and TailRemote still encrypt the media end to end. Control sees only encrypted packets, and encrypts them again between client and worker. Both [direct connections and the gateway relay](streaming.md) work.
+
+The local sockets are bound to loopback and to up to three of this computer's own network addresses, because Firefox does not combine a network address with loopback. They ignore packets from other computers.
+
+## Limits
+
+- Control's streams are reliable and ordered. When the network loses a packet, later packets wait for it, which shows as a short freeze instead of a broken picture. If a stream cannot keep up, Control drops packets, and TailRemote lowers its bitrate.
+- A busy screen can use several Mbps. Over the relay, that traffic passes the gateway.
+- One client process holds at most 32 forwards, including views. Each view relays up to eight media sessions. A relay closes after a minute without packets from a browser.
+- `view` needs an account login. Explicit local API routing and retained tunnels do not support it.
+- In Vault mode, the broker holds the view, as it does for other forwards.
+
+This was verified with TailRemote 2.6.0 on Linux with Sway, viewed from macOS with Chrome 159, Firefox 157 and WebKit 27.2, over direct connections and the relay. TailRemote hosts on macOS and Windows, and sound, have not been tested with Control yet.
+
+## Troubleshooting
+
+| Message or symptom | What to do |
+| --- | --- |
+| `live screen access is not configured on this worker` | Set `screen.cli` and restart the node |
+| `TailRemote is not running`, `Direct listener is off` or `does not answer` | Run `control screen host NODE` |
+| `has no network address to share` | Connect the worker to a network. On macOS and Windows, TailRemote prints its access code only as part of a share link |
+| `Direct listener uses port N` | Set `screen.port` to N, or run `control screen run NODE -- direct on --port 7444` |
+| `refused the sign-in with HTTP 429` | Wait a minute. TailRemote limits failed attempts |
+| The page loads, but the picture does not | Look at `lastError` in `control_forward_list`, which shows when Control could not reach TailRemote or lost a video stream. Errors from TailRemote itself appear in the page. Also check TailRemote's own permissions with `control screen run NODE -- status` |
+| `open the address that Control printed` | Use the complete URL, including `/open/...`. A new view has a new URL |

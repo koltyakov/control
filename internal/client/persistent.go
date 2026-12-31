@@ -86,6 +86,9 @@ func validatePersistentTunnel(spec PersistentTunnelSpec) error {
 	if spec.Node == "" || len(spec.Node) > 128 {
 		return errors.New("a named target machine is required")
 	}
+	if spec.Screen {
+		return errors.New("retained tunnels do not support screen views; use foreground control screen view or control_screen_view")
+	}
 	if spec.SOCKS || spec.HTTPSProxy || spec.AllowNonLoopback || spec.MaxConnections != 0 {
 		return errors.New("retained tunnels do not support browser proxy modes; use foreground control tunnel or control_forward_start")
 	}

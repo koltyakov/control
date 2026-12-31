@@ -41,6 +41,13 @@ type BrowserConfig struct {
 	Config string `json:"config,omitempty"`
 }
 
+// ScreenConfig opts into an installed TailRemote host. Port is the Direct
+// Network port that viewers reach over loopback; zero selects 7444.
+type ScreenConfig struct {
+	CLI  string `json:"cli"`
+	Port int    `json:"port,omitempty"`
+}
+
 // HybridSystemMetricsSeconds is a Hybrid System companion's default sampling
 // interval. Grouped host displays use companion telemetry only while User is
 // offline, so it samples less often. Explicit refreshes stay immediate.
@@ -111,6 +118,8 @@ type Config struct {
 	// Desktop opts into worker-local agent-desktop control.
 	Desktop *DesktopConfig `json:"desktop,omitempty"`
 	Browser *BrowserConfig `json:"browser,omitempty"`
+	// Screen opts into live screen viewing through a worker-local TailRemote.
+	Screen *ScreenConfig `json:"screen,omitempty"`
 	// ShellEnabled opts into an interactive terminal as the worker OS account.
 	ShellEnabled bool `json:"shellEnabled,omitempty"`
 }

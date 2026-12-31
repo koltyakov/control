@@ -1,0 +1,5 @@
+{
+  "screen": {
+    "cli": "/absolute/path/to/tailremote"
+  }
+}

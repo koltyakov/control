@@ -33,6 +33,7 @@ var (
 	configuredCapabilities = map[string]string{
 		"desktop.run": "registered only with desktop.library, desktop.command or desktop.cli",
 		"browser.run": "registered only with browser.cli; documented in the browser section",
+		"screen.run":  "registered only with screen.cli; documented in the live screen section",
 	}
 )
 

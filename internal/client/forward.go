@@ -7,12 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"slices"
 	"sort"
 	"sync"
 	"time"
 
 	"github.com/koltyakov/control/internal/identity"
+	"github.com/koltyakov/control/internal/screen"
 	"github.com/koltyakov/control/internal/transport"
 )
 
@@ -30,6 +32,7 @@ type ForwardSpec struct {
 	// instead of Address. AllowNonLoopback opts in to an open proxy listener.
 	SOCKS            bool `json:"socks,omitempty"`
 	HTTPSProxy       bool `json:"httpsProxy,omitempty"`
+	Screen           bool `json:"screen,omitempty"` // Serves the node's live screen; see screenView.
 	AllowNonLoopback bool `json:"allowNonLoopback,omitempty"`
 	MaxConnections   int  `json:"maxConnections,omitempty"` // Browser proxies only; zero selects the default.
 }
@@ -45,6 +48,8 @@ type ForwardInfo struct {
 	HTTPSProxy         bool   `json:"httpsProxy,omitempty"`
 	ProxyURL           string `json:"proxyUrl,omitempty"`
 	ProxySPKI          string `json:"proxySpki,omitempty"`
+	Screen             bool   `json:"screen,omitempty"`
+	URL                string `json:"url,omitempty"` // Opens the screen; it admits any browser on this host.
 	Active             int    `json:"activeConnections"`
 	ConnectionLimit    int    `json:"connectionLimit,omitempty"`
 	WaitingConnections int    `json:"waitingConnections,omitempty"`
@@ -102,6 +107,7 @@ type Forward struct {
 	connections map[net.Conn]net.Conn
 	socksSlots  chan struct{} // When non-nil, connections also includes bounded SOCKS waiters.
 	httpsProxy  *httpsForwardProxy
+	screen      *screenView
 	wg          sync.WaitGroup
 	done        chan struct{}
 	once        sync.Once
@@ -131,6 +137,9 @@ func (f *Forward) closeConnections() {
 	if f.httpsProxy != nil {
 		_ = f.httpsProxy.server.Close()
 	}
+	if f.screen != nil {
+		f.screen.close()
+	}
 	f.mu.Lock()
 	connections := make([]net.Conn, 0, 2*len(f.connections))
 	for local, remote := range f.connections {
@@ -150,6 +159,9 @@ func (f *Forward) Close() {
 		f.cancel()
 		f.closeConnections()
 		f.wg.Wait()
+		if f.screen != nil {
+			f.screen.wait()
+		}
 		if f.retire != nil {
 			f.retire()
 		}
@@ -203,6 +215,12 @@ func (c Client) startForward(ctx context.Context, spec ForwardSpec, expired func
 	switch {
 	case spec.SOCKS && spec.HTTPSProxy:
 		return nil, errors.New("socks and httpsProxy are mutually exclusive")
+	case spec.Screen && (spec.SOCKS || spec.HTTPSProxy):
+		return nil, errors.New("screen and browser proxies are mutually exclusive")
+	case spec.Screen:
+		if err := validateScreenForward(spec); err != nil {
+			return nil, err
+		}
 	case spec.SOCKS:
 		if err := validateSOCKSForward(spec); err != nil {
 			return nil, err
@@ -222,8 +240,12 @@ func (c Client) startForward(ctx context.Context, spec ForwardSpec, expired func
 	}
 	// Select the backend before publishing a local port. Never create a dummy
 	// remote TCP connection just to probe readiness or replay a failed stream.
-	if _, err := c.backend(ctx); err != nil {
+	peer, err := c.backend(ctx)
+	if err != nil {
 		return nil, err
+	}
+	if spec.Screen && peer == nil {
+		return nil, errScreenAccount
 	}
 	// Resolve the name once. A machine that takes it over later must not receive
 	// this forward's sockets. A reverse forward holds one stream to its machine.
@@ -272,11 +294,13 @@ func (c Client) startForward(ctx context.Context, spec ForwardSpec, expired func
 		stop()
 	} else {
 		listener, err = net.Listen("tcp", spec.Listen)
-		if err == nil && (spec.HTTPSProxy || spec.SOCKS && !spec.AllowNonLoopback) && !loopbackListener(listener.Addr()) {
+		if err == nil && (spec.HTTPSProxy || spec.Screen || spec.SOCKS && !spec.AllowNonLoopback) && !loopbackListener(listener.Addr()) {
 			_ = listener.Close()
 			err = errSOCKSNonLoopback
 			if spec.HTTPSProxy {
 				err = errHTTPSProxyNonLoopback
+			} else if spec.Screen {
+				err = errScreenNonLoopback
 			}
 		}
 	}
@@ -289,6 +313,19 @@ func (c Client) startForward(ctx context.Context, spec ForwardSpec, expired func
 	if spec.HTTPSProxy {
 		certificate, pin, err = newHTTPSProxyCertificate(listener.Addr().(*net.TCPAddr).IP)
 		if err != nil {
+			_ = listener.Close()
+			cancel()
+			return nil, err
+		}
+	}
+	var view *screenView
+	if spec.Screen {
+		asked = true
+		view = newScreenView(forwardCtx, listener.Addr(), func(ctx context.Context, request screen.OpenRequest) (net.Conn, json.RawMessage, error) {
+			return c.openScreen(ctx, peer, machineID, request)
+		})
+		// Report a missing or stopped screen host now, not in the browser.
+		if _, err := view.signIn(ctx); err != nil {
 			_ = listener.Close()
 			cancel()
 			return nil, err
@@ -318,6 +355,13 @@ func (c Client) startForward(ctx context.Context, spec ForwardSpec, expired func
 			f.httpsProxy = newHTTPSForwardProxy(c, f, limit, certificate)
 		}
 	}
+	if view != nil {
+		f.screen, view.failed = view, f.recordError
+		f.info.Screen, f.info.URL = true, view.url()
+		view.server.ConnState = func(conn net.Conn, state http.ConnState) {
+			f.trackHTTPConn(conn, state, screenConnections, "screen view connection limit reached")
+		}
+	}
 	r.forwards[f.info.ID] = f
 	f.retire = func() {
 		r.mu.Lock()
@@ -331,12 +375,25 @@ func (c Client) startForward(ctx context.Context, spec ForwardSpec, expired func
 		r.mu.Unlock()
 	}
 	f.wg.Add(1)
-	if f.httpsProxy != nil {
+	switch {
+	case f.httpsProxy != nil:
 		go f.serveHTTPSProxy()
-	} else {
+	case f.screen != nil:
+		go f.serveScreen()
+	default:
 		go f.serve(c)
 	}
 	return f, nil
+}
+
+func (f *Forward) serveScreen() {
+	defer f.wg.Done()
+	defer func() { go f.Close() }()
+	err := f.screen.server.Serve(f.listener)
+	if err != nil && f.ctx.Err() == nil && !errors.Is(err, http.ErrServerClosed) {
+		f.recordError(err)
+	}
+	f.cancel()
 }
 
 func (f *Forward) serve(c Client) {

@@ -278,7 +278,7 @@ func run(ctx context.Context, args []string) error {
 			}
 		}
 		switch args[0] {
-		case "mcp", "system", "call", "exec", "shell", "task", "artifact", "upload", "tunnel", "session", "clipboard", "dashboard", "speedtest", "diagnostics", "wake", "runbooks", "browser", "doctor", "event", "monitor":
+		case "mcp", "system", "call", "exec", "shell", "task", "artifact", "upload", "tunnel", "session", "clipboard", "dashboard", "speedtest", "diagnostics", "wake", "runbooks", "browser", "screen", "doctor", "event", "monitor":
 			if !explicitAPI && os.Getenv("CONTROL_API") == "" {
 				var override *string
 				if explicitToken {
@@ -303,6 +303,8 @@ func run(ctx context.Context, args []string) error {
 	switch args[0] {
 	case "browser":
 		return browserCLI(ctx, c, args[1:])
+	case "screen":
+		return screenCLI(ctx, c, args[1:])
 	case "runbooks":
 		return runbooksCLI(ctx, c, args[1:])
 	case "login":
@@ -749,6 +751,10 @@ Environment: CONTROL_API, CONTROL_TOKEN
                                        Operate an opt-in worker agent-browser CLI
   browser view NODE [--port 4848] [--listen 127.0.0.1:0]
                                        Forward a worker browser dashboard to a local URL
+  screen host NODE                     Share a worker's live screen through its opt-in TailRemote
+  screen view NODE [--listen 127.0.0.1:0]
+                                       Open that screen on a local URL, with its media over Control
+  screen run NODE -- COMMAND [ARG...]  Operate the worker's TailRemote CLI
   exec NODE [--detach | --raw | --follow] [--stdin] [--id ID] [--timeout DURATION] [--] COMMAND [ARG...]
                                        Run a command as a task and print its record; --raw prints only
                                        its stdout and stderr, --follow prints both live on stdout, and

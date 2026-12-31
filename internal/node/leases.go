@@ -112,8 +112,8 @@ func (n *Node) lockLeaseSettled(ctx context.Context) error {
 }
 
 // reserveLeaseSensitiveStream orders uploads, clipboard, and interactive
-// shells against lease acquisition. Artifact and TCP streams deliberately do
-// not use this guard. Maintenance admission must already be held.
+// shells against lease acquisition. Artifact, TCP and live screen streams
+// deliberately do not use this guard. Maintenance admission must already be held.
 func (n *Node) reserveLeaseSensitiveStream(ctx context.Context) (func(), error) {
 	if err := n.lockLeaseSettled(ctx); err != nil {
 		return nil, err
