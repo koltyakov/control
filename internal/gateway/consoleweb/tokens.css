@@ -17,25 +17,25 @@
   --table-head: #19263c;
   --accent: #7dd3ac;
   --accent-soft: #4cd5a21c;
-  --action: #9dbdff;
+  --action: #8fc4fa;
   --action-text: #0f1d38;
-  --action-soft: #243960;
+  --action-soft: #1d3d5f;
   --track: #2d3e5c;
-  --bar: #82a2ff;
+  --bar: #5caaf2;
   --bar-warn: #e3bc77;
   --bar-bad: #ed9692;
   --yellow: #e3bc77;
   --yellow-soft: #f5b6421c;
   --red: #ed9692;
   --red-soft: #ed969214;
-  --focus: #91b7ed;
+  --focus: #86bdf0;
   --shadow: 0 1px 2px #00000033;
   --elevated: 0 1px 2px #00000040, 0 32px 80px -28px #000000b3;
   --overlay: #05080db3;
   --nav-text: #c1cde2;
   --platform: #33435f;
   --platform-mark: #d3dcea;
-  --primary: linear-gradient(#4978fa, #3058db);
+  --primary: linear-gradient(#2b78d8, #1c5cb8);
 }
 :root[data-theme="light"] {
   color-scheme: light;

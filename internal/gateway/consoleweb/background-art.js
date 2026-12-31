@@ -13,12 +13,12 @@ function wash(id, color, opacity, x, y, rx, ry) {
 
 /** @param {boolean} light @returns {string} */
 function drift(light) {
-  const blue = light ? "#487ee6" : "#649bff", teal = light ? "#249894" : "#60d8cd";
+  const blue = light ? "#487ee6" : "#4f9fee", teal = light ? "#249894" : "#60d8cd";
   let art = `<linearGradient id="thread">
     <stop stop-color="${teal}" stop-opacity=".82"/><stop offset=".33" stop-color="${blue}" stop-opacity=".59"/>
-    <stop offset=".67" stop-color="${light ? "#8276ea" : "#a195ff"}" stop-opacity=".75"/><stop offset="1" stop-color="${blue}" stop-opacity=".9"/>
+    <stop offset=".67" stop-color="${light ? "#8276ea" : "#7ccbf5"}" stop-opacity=".75"/><stop offset="1" stop-color="${blue}" stop-opacity=".9"/>
     </linearGradient>`;
-  art += wash("iris", light ? "#9885ef" : "#673dd1", .24, 1065, 679, 780, 415);
+  art += wash("iris", light ? "#9885ef" : "#1f66b0", .24, 1065, 679, 780, 415);
   art += wash("ice", teal, .22, 191, 830, 680, 355);
   art += wash("sky", blue, .17, 943, 541, 587, 224);
   art += '<g fill="none" stroke="url(#thread)">';
@@ -40,10 +40,10 @@ function drift(light) {
 function keycaps(light) {
   const [edge, top, front, side, text] = light
     ? ["#90abd5", "#e6effe", "#cfdef5", "#bdcfed", "#547abd"]
-    : ["#415e89", "#213657", "#172946", "#13233b", "#82a8e3"];
+    : ["#415e89", "#213657", "#172946", "#13233b", "#7eaedf"];
   const ctrl = "M-18-4C-29-10-29 10-18 5M-11-10V2Q-11 7-6 5M-15-5H-6 M1 6V-5M1 0Q3-6 8-5 M15-11V6";
   const tab = "M-12 0H9M2-7L9 0 2 7M13-8V8";
-  let art = wash("sky", light ? "#487ee6" : "#649bff", .18, 958, 749, 700, 461);
+  let art = wash("sky", light ? "#487ee6" : "#4f9fee", .18, 958, 749, 700, 461);
   art += wash("mint", light ? "#249894" : "#60d8cd", .09, 508, 862, 510, 345);
   art += `<defs>
     <pattern id="pitch" width="168" height="88" patternUnits="userSpaceOnUse">
@@ -91,9 +91,9 @@ function keycaps(light) {
     if (mark === null) art += '<use href="#socket"/>';
     else {
       art += main
-        ? `<use href="#cap" color="${light ? "#a8c8fc" : "#385b9d"}" fill="${light ? "#799fe4" : "#26447e"}" stroke="${light ? "#6489c8" : "#638cd1"}"/>`
+        ? `<use href="#cap" color="${light ? "#a8c8fc" : "#2d6199"}" fill="${light ? "#799fe4" : "#1e4776"}" stroke="${light ? "#6489c8" : "#5994cc"}"/>`
         : `<use href="#cap" color="${top}" fill="${front}" stroke="${edge}"/>`;
-      if (mark) art += `<path transform="matrix(1.04 .545 -1.04 .545 0 -20)" d="${mark}" fill="none" stroke="${main ? (light ? "#284f9e" : "#bbd5ff") : text}" stroke-linejoin="round" stroke-linecap="round" stroke-width="3.5"/>`;
+      if (mark) art += `<path transform="matrix(1.04 .545 -1.04 .545 0 -20)" d="${mark}" fill="none" stroke="${main ? (light ? "#284f9e" : "#bbdcfa") : text}" stroke-linejoin="round" stroke-linecap="round" stroke-width="3.5"/>`;
     }
     art += "</g>";
   }));
@@ -108,16 +108,16 @@ function relay(light) {
   const random = () => (seed = seed * 16807 % 2147483647) / 2147483647;
   const colors = light
     ? ["#c2d5f0", "#adc6e6", "#93b5dc", "#789cc8", "#5e84b1"]
-    : ["#424567", "#313961", "#222f53", "#172442", "#101c34"];
+    : ["#3d5166", "#2c435c", "#20354f", "#162840", "#101c34"];
   const sun = 839, left = 184, right = 1032;
   const signal = light ? "#5480b8" : "#c9e1ff";
   let art = `<linearGradient id="dusk" x2="0" y2="1">
     <stop offset=".35" stop-color="${light ? "#f5f7fb" : "#0d1525"}"/>
     <stop offset=".63" stop-color="${light ? "#deeafb" : "#152948"}"/>
-    <stop offset=".86" stop-color="${light ? "#ffedda" : "#554760"}"/>
-    <stop offset="1" stop-color="${light ? "#f5dbce" : "#bb7367"}"/>
+    <stop offset=".86" stop-color="${light ? "#ffedda" : "#4c5459"}"/>
+    <stop offset="1" stop-color="${light ? "#f5dbce" : "#b9785a"}"/>
     </linearGradient><rect width="1200" height="840" fill="url(#dusk)"/>`;
-  art += wash("dawn", light ? "#fac49d" : "#f59375", .42, sun, 722, 447, 267);
+  art += wash("dawn", light ? "#fac49d" : "#f5a262", .42, sun, 722, 447, 267);
   art += `<circle cx="${sun}" cy="663" r="54" fill="${light ? "#ffbd8f" : "#ffdfa9"}" opacity=".88"/>
     <path d="M76 544h92M24 550h96M${sun - 153} 650h103m-37 4h133M876 568h66M909 563h50M509 625h75" stroke="white" opacity="${light ? .65 : .19}" stroke-width="1.5"/>`;
   for (let i = 0; i < 93; i++) {
