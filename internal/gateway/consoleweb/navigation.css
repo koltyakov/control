@@ -434,6 +434,30 @@ nav a.active {
     color: white;
     background: #ffffff24;
   }
+  [data-theme="light"] .console-header {
+    border-color: #2f3e53;
+  }
+  [data-theme="light"] .console-header :is(nav, .brand-row, .profile, .sidebar-gateway) {
+    --focus: #c6e3ff;
+    --soft: #253449;
+    --border: #ffffff30;
+    --muted: #d5e0f0;
+    --subtle: var(--muted);
+  }
+  [data-theme="light"] .nav-group {
+    color: var(--muted);
+  }
+  [data-theme="light"] nav a.active {
+    color: #153e83;
+    box-shadow: 0 1px 3px #17213030;
+  }
+  [data-theme="light"] nav a.active .icon {
+    color: #225fc7;
+  }
+  [data-theme="light"] nav a.active .nav-count {
+    color: inherit;
+    background: #cddffa;
+  }
   .collapsed .console-header {
     flex-basis: 72px;
     border-right: 0;

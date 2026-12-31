@@ -2319,16 +2319,29 @@ async function assertOverviewSummary(page, snapshot) {
     await page.locator('.brand[href="#overview"]').click();
     await page.locator(".gateway-card").waitFor();
     const summary = page.locator(".fleet-summary");
-    for (const width of [1440, 390, 320]) {
+    for (const width of [1440, 390, 375, 320]) {
       await page.setViewportSize({ width, height: 844 });
-      const before = await summary.boundingBox();
+      const before = await page.evaluate(() => document.querySelector(".fleet-summary").getBoundingClientRect().height);
       nodes[2].status = "update";
       await refreshPage(page);
-      const heading = summary.locator(".availability .summary-title");
-      const updating = heading.getByRole("link", { name: "1 updating" });
-      const title = await heading.boundingBox(), link = await updating.boundingBox();
-      assert.equal(link.x + link.width, title.x + title.width, `Updating must align right at ${width}px`);
-      assert.equal((await summary.boundingBox()).height, before.height, `Updating must not resize the summary at ${width}px`);
+      await summary.locator(".availability .summary-title").getByRole("link", { name: "1 updating" }).waitFor();
+      // Read one render. Polling can replace the summary between locator calls.
+      const { title, link, activity, height } = await page.evaluate(() => {
+        const fleet = document.querySelector(".fleet-summary");
+        const rect = (selector) => fleet.querySelector(selector).getBoundingClientRect().toJSON();
+        return {
+          title: rect(".availability .summary-title"),
+          link: rect('[data-filter="updating"]'),
+          activity: rect(".workload .summary-title"),
+          height: fleet.getBoundingClientRect().height,
+        };
+      });
+      assert.equal(link.right, title.right, `Updating must align right at ${width}px`);
+      if (width > 360) {
+        assert.equal(activity.y, title.y, `Fleet headings must start together at ${width}px`);
+        assert.equal(activity.height, title.height, `Wrapped headings must share one row at ${width}px`);
+      }
+      assert.equal(height, before, `Updating must not resize the summary at ${width}px`);
       assert.ok(await page.evaluate(() => document.querySelector(".content-scroll").scrollWidth <= document.querySelector(".content-scroll").clientWidth), `Overview overflows at ${width}px`);
       nodes[2].status = "stale";
       await refreshPage(page);

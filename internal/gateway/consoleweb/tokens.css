@@ -8,6 +8,11 @@
   --rail-hover: #202733;
   --rail-selected: #203455;
   --panel: #1a202a;
+  --summary-heading: #283d60;
+  --summary-border: #425a80;
+  --summary-title: #f5f8ff;
+  --summary-icon: #aed4ff;
+  --summary-detail: #c4d5f1;
   --raised: #242c39;
   --input: #121720;
   --text: #eff2f8;
@@ -38,10 +43,14 @@
   --elevated: 0 24px 60px -16px #000000aa, 0 4px 10px #00000033, inset 0 1px #ffffff0c;
   --overlay: #03070c91;
   --nav-text: #c1cde2;
-  --platform: #2c3543;
-  --platform-mark: #dfe5f0;
-  --key-edge: #424d60;
-  --key-light: #ffffff10;
+  --platform: #3a4351;
+  --platform-mark: #faf7ee;
+  --key-edge: #525f71;
+  --key-face: linear-gradient(155deg, #4a5462, #353d4b 86%);
+  --key-shadow:
+    inset 0 1px #ffffff36, inset 0 -3px #222a36, inset 0 -4px #2f3744,
+    inset 1px 0 #ffffff0d, inset -1px 0 #21293761, 0 1px 2px #050a1355;
+  --key-engraving: #080c1466;
   --primary: linear-gradient(#326fe0, #2459bf);
   --panel-gutter: 22px;
 }
@@ -50,11 +59,16 @@
   --bg: #f4f5f8;
   --login-bg: #f4f6fa;
   --sidebar: #ffffff;
-  --rail: #151c29;
-  --rail-icon: #cdd4e0;
-  --rail-hover: #252f40;
-  --rail-selected: #243c62;
+  --rail: #354459;
+  --rail-icon: #f0f5fc;
+  --rail-hover: #45566c;
+  --rail-selected: #e4efff;
   --panel: #ffffff;
+  --summary-heading: #dce8fb;
+  --summary-border: #bdcfea;
+  --summary-title: #152b50;
+  --summary-icon: #194da8;
+  --summary-detail: #384d70;
   --raised: #ffffff;
   --input: #ffffff;
   --text: #141b29;
@@ -85,10 +99,14 @@
   --elevated: 0 26px 64px -20px #17243942, 0 4px 10px -4px #17243919;
   --overlay: #10192b55;
   --nav-text: #36496a;
-  --platform: #f3f5f8;
-  --platform-mark: #38465b;
-  --key-edge: #d6dbe3;
-  --key-light: #ffffff;
+  --platform: #f3efe4;
+  --platform-mark: #292e36;
+  --key-edge: #aba798;
+  --key-face: linear-gradient(160deg, #fffdf5, #f4f1e7 54%, #eae6db);
+  --key-shadow:
+    inset 0 1px #fff, inset 0 -3px #c6c1b4, inset 0 -4px #ded9cb,
+    inset 1px 0 #ffffffb3, inset -1px 0 #d6d1c6, 0 1px 1px #12172038, 0 3px 5px -3px #10162342;
+  --key-engraving: #fffc;
   --primary: linear-gradient(#316ee6, #2056ce);
 }
 @media (max-width: 1330px) {
