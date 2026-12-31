@@ -113,6 +113,18 @@ func (f *submissionFixture) waitGate(t *testing.T) {
 	eventually(t, f.ctx, func() bool { f.mu.Lock(); defer f.mu.Unlock(); return f.gateReads >= 2 })
 }
 
+// loseGateway stops the gateway and waits until both nodes noticed. Until then a
+// request can still be written to a relay session that is already dead, which
+// leaves its outcome unknown, so the workflow rightly does not repeat it. A node
+// closes its relay sessions before it tries to reconnect.
+func (f *submissionFixture) loseGateway(t *testing.T) {
+	t.Helper()
+	failures := func(n *Node) int64 { return n.Peer.Stats().GatewayConnectFailures }
+	first, second := failures(f.first), failures(f.second)
+	f.gateway.stop()
+	eventually(t, f.ctx, func() bool { return failures(f.first) > first && failures(f.second) > second })
+}
+
 func (f *submissionFixture) workflowLog() string {
 	b, _ := os.ReadFile(f.first.logPath("submission"))
 	return string(b)
@@ -205,7 +217,7 @@ func TestWorkflowStepWaitsOutGatewayRestart(t *testing.T) {
 			}
 			f.start(t, 1, append(steps, submissionStep("b", tc.target, false, "gate"), submissionCleanup("after", tc.target, "b"))...)
 			f.waitGate(t)
-			f.gateway.stop()
+			f.loseGateway(t)
 			f.release()
 			eventually(t, f.ctx, func() bool { return f.retries() >= 2 })
 			if parent := f.parent(); parent.Terminal() || f.ran("child-b") != 0 || f.ran("child-after") != 0 {
@@ -496,7 +508,7 @@ func TestWorkflowInputGrantWaitsOutGatewayRestart(t *testing.T) {
 			f.start(t, 1, withOutput(submissionStep("a", "second", false), false), submissionStep("gate", "first", true, "a"),
 				withInput(submissionStep("b", "second", false, "gate"), "a"))
 			f.waitGate(t)
-			f.gateway.stop()
+			f.loseGateway(t)
 			f.release()
 			eventually(t, f.ctx, func() bool { return f.retries() >= 2 })
 			f.gateway.restore()

@@ -529,9 +529,8 @@ async function assertNotificationFixtures(browser) {
     await settled();
     await page.getByText("Behind a slow failure", { exact: true }).waitFor();
 
-    // The longest toolbar has a loaded-and-unread count beside a vertical
-    // scrollbar. At 768px it used to overflow by 2px. It must fit at the
-    // widths around the 760px and 650px breakpoints too, wrapped or not.
+    // The loaded-and-unread count used to overflow by 2px at 768px.
+    // Keep the full width even while the event list scrolls.
     assert.match(await page.locator(".notice-tools .result-count").textContent(), /^\d+ loaded · \d+\+? unread$/);
     for (const width of [1280, 1024, 900, 820, 800, 780, 768, 761, 760, 700, 651, 650, 600, 390, 320]) {
       await page.setViewportSize({ width, height: 844 });
@@ -540,9 +539,10 @@ async function assertNotificationFixtures(browser) {
           tools = /** @type {HTMLElement} */ (document.querySelector(".notice-tools")),
           count = /** @type {HTMLElement} */ (document.querySelector(".notice-tools .result-count")),
           edge = tools.getBoundingClientRect().right - parseFloat(getComputedStyle(tools).paddingRight);
-        return { scrollbar: scroll.offsetWidth - scroll.clientWidth, scroll: scroll.scrollWidth - scroll.clientWidth, tools: tools.scrollWidth - tools.clientWidth, count: count.getBoundingClientRect().right - edge, clipped: count.scrollWidth - count.clientWidth };
+        return { vertical: scroll.scrollHeight > scroll.clientHeight, gutter: scroll.offsetWidth - scroll.clientWidth, scroll: scroll.scrollWidth - scroll.clientWidth, tools: tools.scrollWidth - tools.clientWidth, count: count.getBoundingClientRect().right - edge, clipped: count.scrollWidth - count.clientWidth };
       });
-      assert.ok(fit.scrollbar > 0, `The check needs a vertical scrollbar at ${width}px`);
+      assert.ok(fit.vertical, `The check needs a scrolling list at ${width}px`);
+      assert.equal(fit.gutter, 0, `The scrollbar took space at ${width}px`);
       assert.deepEqual([fit.scroll <= 0, fit.tools <= 0, fit.count <= 0.5, fit.clipped <= 0], [true, true, true, true], `The notification toolbar overflows at ${width}px: ${JSON.stringify(fit)}`);
     }
 
@@ -1773,7 +1773,7 @@ async function assertOperatorLockFixtures(browser) {
 // navigation, page heading, and content edges match across Overview, Access
 // keys, and Accounts whatever each page's height. A key's first use replaces
 // "No record" in Last used, and revoking it, without moving any cell.
-// Scrollbars stay visible so a gutter change would show as a width change.
+// Enable native scrollbars so a gutter change would show as a width change.
 async function assertPageBoundsAndLastUsed() {
   const scrolling = await chromium.launch({
     headless: true,
@@ -1873,6 +1873,24 @@ async function assertPageBoundsAndLastUsed() {
     await visit("keys", "Access keys");
     const table = page.locator(".keys-table");
     await table.locator("tbody tr").first().waitFor();
+    const scroller = page.locator(".content-scroll");
+    const thumb = scroller.locator(".scroll-thumb");
+    await thumb.waitFor({ state: "hidden" });
+    const fullWidth = await scroller.evaluate((el) => el.clientWidth);
+    await page.setViewportSize({ width: 1440, height: 300 });
+    await thumb.waitFor();
+    assert.equal(await scroller.evaluate((el) => el.clientWidth), fullWidth, "Showing the thumb must preserve page width");
+    const handle = await thumb.boundingBox();
+    assert.ok(handle && handle.x + handle.width === 1440 && handle.width <= 16,
+      "The thumb should fit in the right page margin");
+    await page.mouse.move(handle.x + handle.width / 2, handle.y + 10);
+    await page.mouse.down();
+    await page.mouse.move(handle.x - 40, 298, { steps: 4 });
+    await page.mouse.up();
+    assert.ok(await scroller.evaluate((el) => el.scrollTop > 0 && el.scrollTop + el.clientHeight >= el.scrollHeight - 1),
+      "Dragging outside the track should reach the end of the page");
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await thumb.waitFor({ state: "hidden" });
     assert.deepEqual((await table.locator("th").allInnerTexts()).slice(0, 6), ["Name", "Permissions", "Status", "Last used", "Created", "Key ID"]);
     const firstUse = table.locator("tr").filter({ hasText: "First use fixture" });
     const lastUsed = firstUse.locator('td[data-label="Last used"]');
@@ -2142,31 +2160,49 @@ async function assertProfilePicture(page) {
   const animals = page.getByRole("button", { name: "Animals", exact: true });
   const shuffle = page.getByRole("button", { name: "Shuffle", exact: true });
   const initial = page.getByRole("button", { name: "Initial", exact: true });
-  const checkRow = async (pattern) => {
-    assert.equal(await choices.locator("svg").count(), 7);
+  const checkGrid = async (pattern) => {
+    assert.equal(await choices.locator("svg").count(), 28);
     const buttons = await choices.locator("button").evaluateAll((items) =>
-      items.map((button) => [button.getAttribute("aria-label"), button.dataset.id]));
-    const names = buttons.map(([name]) => name);
-    assert.equal(new Set(names).size, 8, `The picker repeats a character: ${names}`);
-    assert.ok(names.every((name) => /^[A-Z][a-z]+( [a-z]+)*$/.test(name)), `Choices need readable names: ${names}`);
-    assert.deepEqual(buttons[0], ["Initial", ""]);
-    for (const [, seed] of buttons.slice(1)) assert.match(seed, pattern);
-    return names;
+      items.map(button => ({
+        name: button.getAttribute("aria-label"), seed: button.dataset.id,
+        top: button.offsetTop, image: button.innerHTML,
+      })));
+    const rows = new Set(buttons.map(button => button.top));
+    assert.equal(rows.size, 4);
+    for (const top of rows) assert.equal(buttons.filter(button => button.top === top).length, 7);
+    assert.equal(new Set(buttons.map(button => button.name)).size, 28);
+    assert.equal(new Set(buttons.map(button => button.image)).size, 28);
+    for (const {name, seed} of buttons) {
+      assert.match(name, /^[A-Z][a-z]+( [a-z]+)*( 2)?$/);
+      assert.match(seed, pattern);
+    }
+    return buttons;
   };
   await typed.fill("typed before choosing");
   assert.equal(await profile.textContent(), "B");
   assert.equal(await people.getAttribute("aria-pressed"), "true");
-  assert.equal(await chosen.getAttribute("aria-label"), "Initial");
-  const offered = await choices.innerHTML();
+  assert.equal(await initial.getAttribute("aria-pressed"), "true");
+  const portrait = /^p2:[0-9a-f]{16}$/;
+  const originalPeople = await checkGrid(portrait);
+  assert.ok(originalPeople.some(button => button.name === "Bald with beard"));
   await shuffle.click();
-  assert.notEqual(await choices.innerHTML(), offered);
-  const names = await checkRow(/^p1:[0-9a-f]{16}$/);
+  const shuffled = await checkGrid(portrait);
+  for (const button of shuffled) {
+    const previous = originalPeople.find(item => item.name === button.name);
+    assert.notEqual(button.image, previous.image, `Shuffle repeated ${button.name}`);
+    assert.notEqual(button.top, previous.top, `Shuffle left ${button.name} in the same row`);
+  }
+  const viewport = page.viewportSize();
+  await page.setViewportSize({width: 320, height: 700});
+  await checkGrid(portrait);
+  assert.ok(await choices.evaluate(el => el.scrollWidth <= el.clientWidth));
+  await page.setViewportSize(viewport);
   assert.equal(await profile.textContent(), "B", "Shuffling must not change the picture");
 
-  const choice = page.getByRole("button", { name: names[3], exact: true });
+  const choice = page.getByRole("button", { name: "Bald", exact: true });
   const picture = await choice.innerHTML();
   await choice.click();
-  await until(async () => (await chosen.getAttribute("aria-label")) === names[3], "The chosen picture was not saved");
+  await until(async () => (await chosen.getAttribute("aria-label")) === "Bald", "The chosen picture was not saved");
   assert.equal(await profile.innerHTML(), picture);
   assert.equal(await current.innerHTML(), picture);
   await animals.click();
@@ -2174,7 +2210,7 @@ async function assertProfilePicture(page) {
   const original = await choices.innerHTML();
   await shuffle.click();
   assert.notEqual(await choices.innerHTML(), original);
-  await checkRow(/^[0-9a-f]{16}$/);
+  await checkGrid(/^[0-9a-f]{16}$/);
   assert.equal(await chosen.count(), 0);
   await people.click();
   assert.equal(await chosen.innerHTML(), picture, "Switching back should keep the previous choices");

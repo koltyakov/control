@@ -18,6 +18,7 @@ import { secretActions } from "./secrets.js";
 import { proxyActions } from "./proxy.js";
 import { invitationActions, updateInvitation, updateInstallationProxies, invitationPageActions, renderInvitations } from "./invitations.js";
 import { desktopNotices, leaveEventsPage, noticePageActions, renderEventsPage, resetNotices, startNotices, syncNotices } from "./events.js";
+import { setupScrollbar } from "./scrollbar.js";
 
 /** @type {Record<string, string>} */
 const pages = {
@@ -85,6 +86,7 @@ function layoutNavigation() {
   );
 }
 layoutNavigation();
+setupScrollbar($(".content-scroll"), $("#content"));
 narrowScreen.addEventListener("change", layoutNavigation);
 /** @param {boolean} collapsed @returns {void} */
 function applySidebar(collapsed) {

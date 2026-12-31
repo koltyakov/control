@@ -31,7 +31,7 @@
 .gateway-card .summary-title {
   padding-inline: var(--panel-gutter);
 }
-.summary-title .icon {
+.summary-title > .icon {
   width: 18px;
   height: 18px;
   stroke-width: 1.8;
@@ -43,6 +43,9 @@
   color: var(--summary-detail);
   text-align: right;
   overflow-wrap: anywhere;
+}
+.summary-title .warn-text {
+  color: light-dark(#774000, #ffdc99);
 }
 .gateway-card {
   container: gateway / inline-size;
@@ -144,9 +147,6 @@
   container: summary / inline-size;
   flex-wrap: wrap;
 }
-.availability .warn-text {
-  margin-left: auto;
-}
 .stat {
   font-weight: 500;
 }
@@ -176,12 +176,36 @@
   white-space: nowrap;
   font-size: 13px;
 }
-@container summary (max-width: 200px) {
-  .summary-title .icon {
+.availability .badge.held {
+  margin-left: auto;
+  padding: 0 7px;
+  gap: 5px;
+  background: var(--panel);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 18px;
+}
+.availability .badge:hover {
+  border-color: currentColor;
+}
+/* Leave room for the count before dropping the section icons. */
+@container summary (max-width: 228px) {
+  .availability .badge .icon {
     display: none;
   }
-  .availability .warn-text {
-    font-size: 12px;
+  .availability .badge.held {
+    padding-inline: 4px;
+  }
+}
+@container summary (max-width: 200px) {
+  .summary-title > .icon {
+    display: none;
+  }
+}
+@container summary (max-width: 175px) {
+  .availability .badge.held {
+    padding-inline: 3px;
+    font-size: 11px;
   }
 }
 .availability-links [data-filter="offline"] {

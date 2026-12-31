@@ -30,10 +30,61 @@
   min-width: 0;
   min-height: 0;
   overflow-y: auto;
-  scrollbar-gutter: stable;
   background-repeat: no-repeat;
   background-position: center bottom;
   background-size: 100% auto;
+}
+/* The track stays inside the native scroller so wheel and touch gestures
+   work over it. Its zero net width leaves the page centered at every size. */
+@media (forced-colors: none) {
+  .content-scroll {
+    scrollbar-width: none;
+  }
+  .content-scroll::-webkit-scrollbar {
+    display: none;
+  }
+  .scroll-track {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    float: right;
+    width: 14px;
+    margin-left: -14px;
+    height: 100%;
+    overflow: clip;
+    user-select: none;
+    overflow-anchor: none;
+  }
+  .scroll-thumb {
+    border: 4px solid transparent;
+    background: color-mix(in srgb, var(--muted) 68%, transparent) padding-box;
+    transition: background-color 120ms, border-width 120ms;
+  }
+  @media (max-width: 650px), (pointer: coarse) {
+    .scroll-thumb {
+      border-inline-width: 7px 3px;
+    }
+  }
+  @media (pointer: fine) {
+    .scroll-track:hover .scroll-thumb,
+    .scroll-thumb:active {
+      border-inline-width: 3px;
+      background-color: var(--subtle);
+    }
+    .scroll-thumb:active {
+      background-color: var(--action);
+    }
+  }
+  @media (pointer: coarse) {
+    .scroll-track {
+      pointer-events: none;
+    }
+  }
+}
+@media (forced-colors: active) {
+  .scroll-track {
+    display: none;
+  }
 }
 .topbar {
   height: 100%;

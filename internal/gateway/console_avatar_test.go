@@ -9,6 +9,7 @@ import (
 func TestConsoleAvatar(t *testing.T) {
 	const path, seed = "/console/api/session/avatar", "00ff17a2b3c4d5e6"
 	const portrait = "p1:" + seed
+	const bald = "p2:08123456789abcde"
 	dir := t.TempDir()
 	open := func() (*Gateway, *httptest.Server) {
 		t.Helper()
@@ -58,6 +59,8 @@ func TestConsoleAvatar(t *testing.T) {
 	shows(alice, seed)
 	shows(bob, "")
 	shows(operator, portrait)
+	bob.request(t, "PUT", path, map[string]string{"avatar": bald}, 204)
+	shows(bob, bald)
 	// Another browser receives it with the sign-in reply.
 	var session struct{ Avatar string }
 	data, _ := testBrowser{URL: s.URL}.request(t, "POST", "/console/api/login", map[string]string{"username": "alice", "password": browserPassword}, 200)
@@ -73,7 +76,8 @@ func TestConsoleAvatar(t *testing.T) {
 		map[string]string{"avatar": seed + "\n"},
 		map[string]string{"avatar": "p1:"},
 		map[string]string{"avatar": "p1:00FF17A2B3C4D5E6"},
-		map[string]string{"avatar": "p2:" + seed},
+		map[string]string{"avatar": "p2:" + seed[1:]},
+		map[string]string{"avatar": "p3:" + seed},
 		map[string]string{"avatar": portrait + "0"},
 		map[string]string{"avatar": "<svg onload=x>..."},
 		map[string]string{"avatar": seed, "username": "bob"},
@@ -104,7 +108,9 @@ func TestConsoleAvatar(t *testing.T) {
 	}
 	g, s = open()
 	alice.URL = s.URL
+	bob.URL = s.URL
 	operator.URL = s.URL
+	shows(bob, bald)
 	shows(operator, portrait)
 	setAdmin(t, s.URL, superKey, userID(t, s, "alice"), true, 200)
 	shows(alice, seed)

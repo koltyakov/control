@@ -907,6 +907,19 @@ textarea:focus {
   padding: 7px 12px;
   font-size: 13px;
 }
+.avatar-preview {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 20px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.avatar-preview > div {
+  display: grid;
+  justify-items: center;
+  gap: 7px;
+}
 .avatar-picker .avatar-current {
   width: 72px;
   height: 72px;
@@ -914,24 +927,30 @@ textarea:focus {
 }
 .avatar-choices {
   display: grid;
-  grid-template-columns: repeat(8, 44px);
-  gap: 8px;
+  flex: 1;
+  grid-template-columns: repeat(7, minmax(0, 48px));
+  gap: 12px;
+  justify-content: space-between;
 }
-.avatar-choices .avatar {
-  width: 44px;
-  height: 44px;
+.avatar-picker button.avatar {
+  width: 100%;
+  height: auto;
+  aspect-ratio: 1;
   padding: 0;
   font-size: 17px;
 }
-.avatar-choices .avatar:hover {
+.avatar-preview button.avatar {
+  width: 44px;
+}
+.avatar-picker button.avatar:hover {
   box-shadow: 0 0 0 2px var(--panel), 0 0 0 4px var(--border);
 }
-.avatar-choices .avatar[aria-pressed="true"] {
+.avatar-picker button.avatar[aria-pressed="true"] {
   box-shadow: 0 0 0 2px var(--panel), 0 0 0 4px var(--action);
   outline-offset: 4px;
 }
 /* The usual blue focus ring would look like a second chosen picture. */
-.avatar-choices .avatar:focus-visible {
+.avatar-picker button.avatar:focus-visible {
   outline-color: var(--text);
 }
 
@@ -1026,10 +1045,20 @@ textarea:focus {
     padding: 20px;
   }
   .avatar-picker {
-    column-gap: 16px;
+    flex-direction: column;
+  }
+  .avatar-preview {
+    flex-direction: row;
+    align-items: end;
+  }
+  .avatar-picker .avatar-current {
+    width: 58px;
+    height: 58px;
+    font-size: 23px;
   }
   .avatar-choices {
-    grid-template-columns: repeat(4, 44px);
+    width: 100%;
+    gap: 8px;
   }
 }
 
@@ -1037,9 +1066,8 @@ textarea:focus {
   .avatar-controls .segmented button {
     padding-inline: 8px;
   }
-  .avatar-picker {
-    justify-content: center;
-    column-gap: 12px;
+  .avatar-choices {
+    column-gap: 6px;
   }
   .page-heading h1 {
     font-size: 21px;

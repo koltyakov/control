@@ -18,17 +18,17 @@
   --rail-hover: light-dark(#1e4d78, #17344d);
   --rail-icon: light-dark(#e2efff, #c0d5ee);
   --rail-selected: linear-gradient(115deg, #f5fbff, #bbdefd 84%, #d3f5ff);
-  --summary-title: #fff;
-  --summary-detail: #f5fcff;
-  --summary-icon: #bceaff;
-  --summary-border: light-dark(#255f96, #326890);
+  --summary-title: light-dark(#14365b, #f4faff);
+  --summary-detail: light-dark(#314f6c, #d7ebfb);
+  --summary-icon: light-dark(#155a99, #afe1ff);
+  --summary-border: light-dark(#b1cfea, #406786);
   --prism-band: linear-gradient(
-    108deg, light-dark(#10396d, #143662), light-dark(#10599f, #114d87) 54%, light-dark(#075985, #0c4664)
+    108deg, light-dark(#d1e6fd, #284769), light-dark(#dcedff, #28547d) 54%, light-dark(#c2e5f8, #214f69)
   );
   --summary-heading:
-    linear-gradient(128deg, transparent 45%, #80dbff25 64%, #bfefff4a 64.2%, transparent 64.6%),
-    linear-gradient(139deg, transparent 59%, #021d4e38 59.3%, transparent 72%),
-    linear-gradient(128deg, transparent 68%, #5cc8ff2b 72%, transparent 72.2%),
+    linear-gradient(128deg, transparent 45%, light-dark(#ffffff61, #80dbff1a) 64%, transparent 64.4%),
+    linear-gradient(139deg, transparent 59%, #16589118 59.3%, transparent 72%),
+    linear-gradient(128deg, transparent 68%, #5cc8ff21 72%, transparent 72.2%),
     var(--prism-band);
   --prism-sheen: light-dark(#8ecaff32, #449def22);
   --prism-edge: light-dark(#ffffffde, #93caff22);
@@ -69,10 +69,10 @@
   }
   & .fleet-summary::before,
   & .gateway-card .summary-title {
-    box-shadow: inset 0 1px #bde7ff45, inset 0 -1px #001b4230;
+    box-shadow: inset 0 1px var(--prism-edge), inset 0 -1px var(--summary-border);
   }
   & .fleet-summary::before {
-    background: linear-gradient(128deg, transparent 77%, #81d9ff23 92%, transparent 92.5%), var(--prism-band);
+    background: linear-gradient(128deg, transparent 77%, light-dark(#ffffff61, #81d9ff23) 92%, transparent 92.5%), var(--prism-band);
   }
   & :is(.panel-heading, .table-tools) {
     background: var(--prism-surface);

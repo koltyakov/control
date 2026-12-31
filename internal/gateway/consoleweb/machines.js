@@ -563,7 +563,7 @@ export function renderOverview() {
       <div class="availability">
         <div class="summary-title">
           ${icon("machine")}Availability
-          ${updating ? `<a class="stat warn-text" href="#machines" data-action="filter-machines" data-filter="updating"><span class="stat-value">${updating}</span> updating</a>` : ""}
+          ${updating ? `<a class="stat badge held" href="#machines" data-action="filter-machines" data-filter="updating">${icon("refresh")}<span><span class="stat-value">${updating}</span> updating</span></a>` : ""}
         </div>
         <div class="availability-links">
           <a class="stat online" href="#machines" data-action="filter-machines" data-filter="online"><span class="stat-value">${online}</span> online</a>

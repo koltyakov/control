@@ -3,7 +3,7 @@
 /** @import { ConsoleActions } from "./state.js" */
 import { api } from "./api.js";
 import { avatarCharacter, avatarImage } from "./avatar-art.js";
-import { personImage, personPrefix, randomPeople } from "./avatar-people.js";
+import { isPerson, personImage, randomPeople } from "./avatar-people.js";
 import { state } from "./state.js";
 import { $, find, esc, icon } from "./ui.js";
 
@@ -12,14 +12,23 @@ function randomSeed() {
   return [...crypto.getRandomValues(new Uint8Array(8))].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
-// Seven different characters. Plain random picks would usually repeat one.
+// The original set has 15 characters. Offer 14 different ones in each
+// half of the grid, with different artwork when a character appears twice.
 /** @returns {Map<string, string>} Seeds by character name. */
 function randomAnimals() {
   /** @type {Map<string, string>} */
   const cast = new Map();
-  while (cast.size < 7) {
-    const seed = randomSeed();
-    cast.set(avatarCharacter(seed), seed);
+  for (let half = 0; half < 2; half++) {
+    /** @type {Set<string>} */
+    const seen = new Set();
+    while (seen.size < 14) {
+      const seed = randomSeed(), name = avatarCharacter(seed);
+      if (seen.has(name)) continue;
+      const first = cast.get(name);
+      if (first && avatarImage(first) === avatarImage(seed)) continue;
+      seen.add(name);
+      cast.set(first ? `${name} 2` : name, seed);
+    }
   }
   return cast;
 }
@@ -27,7 +36,7 @@ function randomAnimals() {
 // An account without a picture shows the first letter of its name.
 /** @param {string} name @param {string | undefined} seed @returns {string} */
 function picture(name, seed) {
-  if (seed?.startsWith(personPrefix)) return personImage(seed);
+  if (seed && isPerson(seed)) return personImage(seed);
   return seed ? avatarImage(seed) : `<span>${esc(name.replace("@", "").slice(0, 1).toUpperCase())}</span>`;
 }
 
@@ -54,12 +63,15 @@ export function showAvatar() {
     button.setAttribute("aria-pressed", String(button.getAttribute("data-id") === seed));
 }
 
-/** @param {string} group @returns {string} */
-function renderChoices(group) {
-  const cast = group === "people" ? randomPeople(randomSeed) : randomAnimals();
-  return [["initial", ""], ...cast]
-    .map(([name, seed]) => `<button type="button" class="avatar" data-action="use-avatar" data-id="${seed}" aria-label="${name[0].toUpperCase() + name.slice(1)}" aria-pressed="${seed === (state.session?.avatar || "")}">${ownPicture(seed)}</button>`)
-    .join("");
+/** @param {string} name @param {string} seed @returns {string} */
+function choice(name, seed) {
+  return `<button type="button" class="avatar" data-action="use-avatar" data-id="${seed}" aria-label="${name[0].toUpperCase() + name.slice(1)}" aria-pressed="${seed === (state.session?.avatar || "")}">${ownPicture(seed)}</button>`;
+}
+
+/** @param {string} group @param {string[]} [previous] @returns {string} */
+function renderChoices(group, previous) {
+  const cast = group === "people" ? randomPeople(randomSeed, previous) : randomAnimals();
+  return [...cast].map(([name, seed]) => choice(name, seed)).join("");
 }
 
 /** @returns {string} */
@@ -75,7 +87,10 @@ export function renderAvatarSettings() {
       <button type="button" class="secondary" data-action="shuffle-avatars">${icon("refresh")}Shuffle</button>
     </div>
     <div class="avatar-picker">
-      <span class="avatar avatar-current" aria-hidden="true">${ownPicture(state.session?.avatar)}</span>
+      <div class="avatar-preview">
+        <div><span class="avatar avatar-current" aria-hidden="true">${ownPicture(state.session?.avatar)}</span>Current</div>
+        <div>${choice("initial", "")}Initial</div>
+      </div>
       <div class="avatar-choices" data-group="people" role="group" aria-label="People">${renderChoices("people")}</div>
       <div class="avatar-choices" data-group="animals" role="group" aria-label="Animals" hidden></div>
     </div>
@@ -89,15 +104,16 @@ export const avatarActions = {
     if (button.getAttribute("aria-pressed") === "true") return;
     for (const option of document.querySelectorAll("[data-action=avatar-group]"))
       option.setAttribute("aria-pressed", String(option === button));
-    // Keep both rows until Shuffle so browsing never loses a suggestion.
-    for (const row of document.querySelectorAll("#avatar-settings .avatar-choices")) {
-      row.toggleAttribute("hidden", row.getAttribute("data-group") !== id);
-      if (!row.hasAttribute("hidden") && !row.childElementCount) row.innerHTML = renderChoices(id);
+    // Keep both grids until Shuffle so browsing never loses a suggestion.
+    for (const grid of document.querySelectorAll("#avatar-settings .avatar-choices")) {
+      grid.toggleAttribute("hidden", grid.getAttribute("data-group") !== id);
+      if (!grid.hasAttribute("hidden") && !grid.childElementCount) grid.innerHTML = renderChoices(id);
     }
   },
   "shuffle-avatars"() {
-    const row = $("#avatar-settings .avatar-choices:not([hidden])");
-    row.innerHTML = renderChoices(row.dataset.group || "people");
+    const grid = $("#avatar-settings .avatar-choices:not([hidden])");
+    const previous = [...grid.querySelectorAll("button")].map(button => button.dataset.id || "");
+    grid.innerHTML = renderChoices(grid.dataset.group || "people", previous);
   },
   async "use-avatar"({ id, session }) {
     // One save at a time, so the last reply is also the last picture stored.
