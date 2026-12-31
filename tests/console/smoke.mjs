@@ -219,6 +219,9 @@ const noticesSettled = async () => {
   const { noticeReads, noticeQueue } = await import("/console/static/events.js");
   return noticeReads === 0 && noticeQueue.size === 0;
 };
+// Rendering replaces rows. Check the focused element in one step, because a
+// locator can find a row that is replaced before its evaluation runs.
+const focusMatches = (page, selector) => page.evaluate((selector) => !!document.activeElement?.matches(selector), selector);
 const desktopEnabled = async () => (await import("/console/static/events.js")).desktopNotices();
 const unreadCount = (page) => page.locator("#bell-count").evaluate((badge) => (badge.hidden ? "" : badge.textContent));
 async function untilUnread(page, count) {
@@ -273,7 +276,7 @@ async function assertNotificationsFromWorker(browser, config) {
     const open = page.locator(".notice-item.open");
     await open.waitFor();
     assert.equal(await page.locator("#page-title").textContent(), "Events");
-    assert.equal(await open.locator(".notice-row").evaluate((element) => element === document.activeElement), true);
+    assert.equal(await focusMatches(page, ".notice-item.open .notice-row"), true);
     assert.equal(await unreadCount(page), "1");
     assert.deepEqual(await page.locator(".notice-head").innerText().then((text) => text.split(/\s+/)), ["Notification", "Machine", "Type", "Time"]);
     const json = JSON.parse(await open.locator("pre").textContent());
@@ -282,8 +285,10 @@ async function assertNotificationsFromWorker(browser, config) {
     assert.match(await open.locator("pre").textContent(), /\\u202egnp/, "JSON must show invisible characters");
     await open.getByRole("button", { name: "Copy JSON", exact: true }).focus();
     await refreshPage(page);
+    // The refresh starts an event read that renders once more when it ends.
+    await waitForModule(page, noticesSettled);
     assert.equal(await open.locator("pre").count(), 1, "Polling must keep open details");
-    assert.equal(await open.getByRole("button", { name: "Copy JSON", exact: true }).evaluate((element) => element === document.activeElement), true, "Polling must keep focus");
+    assert.equal(await focusMatches(page, '.notice-item.open [data-action="event-copy"]'), true, "Polling must keep focus");
     assert.equal(await page.locator(".notice-item").count(), 2);
     assert.equal(await page.getByText("Not shared").count(), 0);
     if (process.env.CONTROL_CONSOLE_SCREENSHOTS) {
@@ -1650,8 +1655,9 @@ async function assertAccessLockFixtures(browser) {
           document.documentElement.scrollWidth <= innerWidth + 1), `Access keys overflow at ${width}px`);
         const trigger = longKey.getByRole("button", {name: /^Actions for /});
         // Opening is a separate interaction after resize and focus scroll.
-        // Both events intentionally dismiss an already-open row menu.
-        await trigger.scrollIntoViewIfNeeded();
+        // Both events intentionally dismiss an already-open row menu. Focus
+        // scrolls by itself and, unlike an explicit scroll, retries when polling
+        // replaces the row.
         await trigger.focus();
         await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
         await trigger.press("ArrowDown");
@@ -1661,7 +1667,7 @@ async function assertAccessLockFixtures(browser) {
         const rect = await menu.boundingBox();
         assert.ok(rect && rect.x >= 0 && rect.x + rect.width <= width, `Key menu outside ${width}px viewport`);
         await page.keyboard.press("Escape");
-        assert.ok(await trigger.evaluate((el) => el === document.activeElement));
+        assert.ok(await focusMatches(page, '.keys-table [aria-label^="Actions for K"]'));
       }
       await page.setViewportSize({width: 1440, height: 1000});
       await orchestratorRow.getByRole("button", {name: "Actions for Orchestrator fixture"}).click();
@@ -2258,7 +2264,8 @@ async function assertOverviewFullFleet(page, snapshot) {
 // Details always open over the page, which keeps its layout behind them.
 async function assertDetailsDrawer(page, worker) {
   const drawer = page.locator("dialog.machine-drawer"),
-    table = () => page.locator(".machine-table").evaluate((element) => JSON.stringify(element.getBoundingClientRect()));
+    // One step, so that polling cannot replace the table before it is measured.
+    table = () => page.evaluate(() => JSON.stringify(document.querySelector(".machine-table").getBoundingClientRect()));
   try {
     for (const width of [1920, 1440, 1024]) {
       await page.setViewportSize({ width, height: 1000 });
