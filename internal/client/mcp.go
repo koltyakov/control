@@ -228,7 +228,7 @@ func (c Client) mcpServer(push *eventPush) *mcp.Server {
 		_, info, err := c.StartBrowserView(ctx, spec)
 		return info, err
 	})
-	local("control_screen_view", "Show the user a worker's live screen, with full input, at a loopback URL on this MCP server host. Requires a running BloodDesk or TailRemote host and never starts one. Lasts until control_forward_stop or MCP exit. Load control_guide topic screen first.", map[string]any{"node": text, "listen": text}, []string{"node"}, func(ctx context.Context, raw json.RawMessage) (any, error) {
+	local("control_screen_view", "Show the user a worker's live desktop with full input via a loopback URL on this MCP server. Requires a running screen host. Ends on control_forward_stop or MCP exit. Load control_guide topic screen first.", map[string]any{"node": text, "listen": text}, []string{"node"}, func(ctx context.Context, raw json.RawMessage) (any, error) {
 		var spec ScreenViewSpec
 		if err := toolInput(raw, &spec); err != nil {
 			return nil, err
