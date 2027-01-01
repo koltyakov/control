@@ -172,6 +172,7 @@ func TestLeasedStreamOutcomes(t *testing.T) {
 // about that task and cleanup must not run behind it. The step is refused
 // before its ID is compared.
 func TestWorkflowReusedChildIDBlocksCleanup(t *testing.T) {
+	t.Parallel()
 	t.Run("invalid", func(t *testing.T) {
 		t.Parallel()
 		f := newSubmissionFixture(t, true)
@@ -249,6 +250,7 @@ func TestWorkflowOutcomeCoversEveryStep(t *testing.T) {
 // A delivery makes a grant first. If the recipient certainly did not take part,
 // the grant must not stay and keep the artifact.
 func TestRefusedDeliveryWithdrawsItsGrant(t *testing.T) {
+	t.Parallel()
 	source, worker, consumer := cluster(t, true, nil)
 	if err := os.WriteFile(filepath.Join(worker.Config.WorkDir, "file"), []byte("content"), 0o600); err != nil {
 		t.Fatal(err)
@@ -277,6 +279,7 @@ func TestRefusedDeliveryWithdrawsItsGrant(t *testing.T) {
 // An older recipient answers with the outcome of its failed download, although
 // it changed its partial. The delivery must not pass that on.
 func TestOlderRecipientsPausedDeliveryIsUncertain(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		outcome string
 		grant   func(*delegationState) // What the source knows instead of the request.

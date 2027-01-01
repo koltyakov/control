@@ -62,6 +62,7 @@ func statusReply(r *model.Response, id string) bool {
 // A dropped status reply over a real peer stream is an observation failure,
 // not a child failure. The workflow repeats only the read, never the start.
 func TestWorkflowRetriesDroppedStatusReadWithoutReplay(t *testing.T) {
+	t.Parallel()
 	for _, relay := range []bool{false, true} {
 		t.Run(fmt.Sprintf("relay=%v", relay), func(t *testing.T) {
 			t.Parallel()
@@ -93,6 +94,7 @@ func TestWorkflowRetriesDroppedStatusReadWithoutReplay(t *testing.T) {
 // workflow reports it as unresolved, keeps its identity, stops scheduling, and
 // does not cancel healthy work.
 func TestWorkflowPermanentObservationErrorLeavesChildUnresolved(t *testing.T) {
+	t.Parallel()
 	for _, relay := range []bool{false, true} {
 		t.Run(fmt.Sprintf("relay=%v", relay), func(t *testing.T) {
 			t.Parallel()
@@ -151,6 +153,7 @@ func TestWorkflowPermanentObservationErrorLeavesChildUnresolved(t *testing.T) {
 // repeats only its status read and completes without resubmitting or
 // cancelling the accepted child.
 func TestWorkflowStatusReadSurvivesGatewayReconnect(t *testing.T) {
+	t.Parallel()
 	for _, relay := range []bool{false, true} {
 		t.Run(fmt.Sprintf("relay=%v", relay), func(t *testing.T) {
 			t.Parallel()
@@ -210,6 +213,7 @@ func TestWorkflowStatusReadSurvivesGatewayReconnect(t *testing.T) {
 // Cancelling a workflow while a child's acceptance reply is in flight still
 // cancels that child by its stable ID, without resubmitting it.
 func TestWorkflowCancelDuringChildSubmissionCancelsChild(t *testing.T) {
+	t.Parallel()
 	for _, relay := range []bool{false, true} {
 		t.Run(fmt.Sprintf("relay=%v", relay), func(t *testing.T) {
 			t.Parallel()

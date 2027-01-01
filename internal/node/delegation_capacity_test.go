@@ -55,6 +55,7 @@ func TestDelegationCapacityOwnerIsolationAndExpiry(t *testing.T) {
 }
 
 func TestDelegationCapacityConcurrentAdmissionAndGlobalLimit(t *testing.T) {
+	t.Parallel()
 	n := &Node{Config: Config{MaxDelegationsPerOwner: 8}, delegations: map[string]*delegationState{}}
 	var wg sync.WaitGroup
 	for i := range 32 {

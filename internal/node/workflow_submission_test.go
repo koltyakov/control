@@ -195,6 +195,7 @@ func withOutput(step model.WorkflowStep, block bool) model.WorkflowStep {
 // machine cannot ask the gateway to admit it, and neither can the coordinator
 // for a step of its own.
 func TestWorkflowStepWaitsOutGatewayRestart(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		relay    bool
@@ -252,6 +253,7 @@ func TestWorkflowStepWaitsOutGatewayRestart(t *testing.T) {
 // Only the target cannot reach the gateway. It refuses before admission, so the
 // same submission may arrive again.
 func TestWorkflowStepWaitsForTargetsDecision(t *testing.T) {
+	t.Parallel()
 	for _, relay := range []bool{false, true} {
 		t.Run(fmt.Sprintf("relay=%v", relay), func(t *testing.T) {
 			t.Parallel()
@@ -273,6 +275,7 @@ func TestWorkflowStepWaitsForTargetsDecision(t *testing.T) {
 // The gateway stops after the worker accepted the child and before its reply
 // arrives. The worker may have the task, so nothing is submitted again.
 func TestWorkflowUncertainSubmissionIsNotRepeated(t *testing.T) {
+	t.Parallel()
 	for _, relay := range []bool{false, true} {
 		t.Run(fmt.Sprintf("relay=%v", relay), func(t *testing.T) {
 			t.Parallel()
@@ -308,6 +311,7 @@ func TestWorkflowUncertainSubmissionIsNotRepeated(t *testing.T) {
 }
 
 func TestWorkflowPermanentRefusalIsNotRepeated(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		refuse func(*testing.T, *submissionFixture)
@@ -365,6 +369,7 @@ func (f *submissionFixture) revoke(t *testing.T, id string) {
 // due. Only the worker knows of a revoked grant, so that ends the wait with the
 // next attempt, even while the worker still cannot reach the gateway.
 func TestWorkflowStopsWaitingToSubmit(t *testing.T) {
+	t.Parallel()
 	for _, how := range []string{"cancel", "shutdown", "sibling", "revocation"} {
 		t.Run(how, func(t *testing.T) {
 			t.Parallel()
@@ -501,6 +506,7 @@ func TestWorkflowCleanupWaitsToSubmitAfterFailure(t *testing.T) {
 
 // The grant for an input meets the same outage before the task does.
 func TestWorkflowInputGrantWaitsOutGatewayRestart(t *testing.T) {
+	t.Parallel()
 	for _, relay := range []bool{false, true} {
 		t.Run(fmt.Sprintf("relay=%v", relay), func(t *testing.T) {
 			t.Parallel()

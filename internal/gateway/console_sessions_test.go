@@ -43,6 +43,7 @@ func TestConsoleSessionExpiryBoundaries(t *testing.T) {
 }
 
 func TestConsoleSessionsSurviveRestarts(t *testing.T) {
+	t.Parallel()
 	for _, scenario := range []string{"active", "logout", "replacement", "password", "disabled", "idle", "absolute", "operator", "operator-disabled"} {
 		t.Run(scenario, func(t *testing.T) {
 			dir := t.TempDir()
@@ -164,6 +165,7 @@ func TestConsoleSessionsSurviveRestarts(t *testing.T) {
 }
 
 func TestConsoleSessionPersistenceFailure(t *testing.T) {
+	t.Parallel()
 	g, server := installationFixture(t)
 	_, admin := createTestUser(t, server, "alice")
 	provisionBrowser(t, admin, "")

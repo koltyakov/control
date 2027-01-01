@@ -304,6 +304,7 @@ func lifetimeWorkflow() model.TaskSpec {
 }
 
 func TestDelegationSynchronousCleanup(t *testing.T) {
+	t.Parallel()
 	for _, relay := range []bool{false, true} {
 		for _, outcome := range []string{"success", "error", "cancel"} {
 			t.Run(fmt.Sprintf("relay=%v/%s", relay, outcome), func(t *testing.T) {
@@ -344,6 +345,7 @@ func TestDelegationSynchronousCleanup(t *testing.T) {
 }
 
 func TestDelegationDuplicateWorkflowCleanup(t *testing.T) {
+	t.Parallel()
 	for _, relay := range []bool{false, true} {
 		t.Run(fmt.Sprintf("relay=%v", relay), func(t *testing.T) {
 			t.Parallel()
@@ -388,6 +390,7 @@ func TestDelegationDuplicateWorkflowCleanup(t *testing.T) {
 }
 
 func TestDelegationConcurrentDuplicateCleanupPreservesWinner(t *testing.T) {
+	t.Parallel()
 	for _, relay := range []bool{false, true} {
 		t.Run(fmt.Sprintf("relay=%v", relay), func(t *testing.T) {
 			t.Parallel()
@@ -424,6 +427,7 @@ func TestDelegationConcurrentDuplicateCleanupPreservesWinner(t *testing.T) {
 }
 
 func TestDelegationDurableParentPreservesSynchronousGrant(t *testing.T) {
+	t.Parallel()
 	for _, relay := range []bool{false, true} {
 		t.Run(fmt.Sprintf("relay=%v", relay), func(t *testing.T) {
 			t.Parallel()
@@ -456,6 +460,7 @@ func TestDelegationDurableParentPreservesSynchronousGrant(t *testing.T) {
 }
 
 func TestDelegationSubmissionReceiptFallback(t *testing.T) {
+	t.Parallel()
 	for _, relay := range []bool{false, true} {
 		for _, fault := range []string{"lost-acceptance", "lost-duplicate", "legacy", "wrong-receipt", "wrong-task", "unknown-status"} {
 			t.Run(fmt.Sprintf("relay=%v/%s", relay, fault), func(t *testing.T) {
@@ -524,6 +529,7 @@ func TestDelegationSubmissionReceiptFallback(t *testing.T) {
 }
 
 func TestDelegationHybridDuplicateCleanup(t *testing.T) {
+	t.Parallel()
 	for _, relay := range []bool{false, true} {
 		t.Run(fmt.Sprintf("relay=%v", relay), func(t *testing.T) {
 			t.Parallel()
@@ -548,6 +554,7 @@ func TestDelegationHybridDuplicateCleanup(t *testing.T) {
 }
 
 func TestDelegationForwardedChildSurvivesReturn(t *testing.T) {
+	t.Parallel()
 	for _, relay := range []bool{false, true} {
 		t.Run(fmt.Sprintf("relay=%v", relay), func(t *testing.T) {
 			t.Parallel()
@@ -577,6 +584,7 @@ func TestDelegationForwardedChildSurvivesReturn(t *testing.T) {
 }
 
 func TestDelegationLostForwardedAcceptancePreservesChild(t *testing.T) {
+	t.Parallel()
 	for _, relay := range []bool{false, true} {
 		t.Run(fmt.Sprintf("relay=%v", relay), func(t *testing.T) {
 			t.Parallel()
@@ -606,6 +614,7 @@ func TestDelegationLostForwardedAcceptancePreservesChild(t *testing.T) {
 }
 
 func TestDelegationLostAcceptancePreservesWorkflowOutputs(t *testing.T) {
+	t.Parallel()
 	for _, relay := range []bool{false, true} {
 		t.Run(fmt.Sprintf("relay=%v", relay), func(t *testing.T) {
 			t.Parallel()

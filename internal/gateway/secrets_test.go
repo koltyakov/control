@@ -17,6 +17,7 @@ import (
 )
 
 func TestConsoleEncryptedSecretManagement(t *testing.T) {
+	t.Parallel()
 	g, server := installationFixture(t)
 	id, _ := identity.Load(t.TempDir())
 	ws := rawPeer(t, server.URL, commonKey, "secret-worker", legacyUser, id)

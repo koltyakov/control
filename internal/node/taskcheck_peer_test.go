@@ -69,6 +69,7 @@ func TestTaskCheckAuthorizationParity(t *testing.T) {
 // replaces the grant of an accepted task, and coordination checks are refused
 // at grant issuance exactly as their submissions are.
 func TestTaskCheckInstructionOnlyDestination(t *testing.T) {
+	t.Parallel()
 	for _, relay := range []bool{false, true} {
 		t.Run(fmt.Sprintf("relay=%v", relay), func(t *testing.T) {
 			t.Parallel()

@@ -21,6 +21,7 @@ import (
 // Exercise both MCP adapters, destination-owned delegation, durable records,
 // account-owner recovery and logs over actual authenticated peer connections.
 func TestMCPWorkflowRecoveryEndToEnd(t *testing.T) {
+	t.Parallel()
 	for _, relay := range []bool{false, true} {
 		t.Run(fmt.Sprintf("relay=%t", relay), func(t *testing.T) {
 			t.Parallel()

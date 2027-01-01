@@ -13,6 +13,7 @@ import (
 )
 
 func TestAccountKeyRecoveryAndRemoval(t *testing.T) {
+	t.Parallel()
 	g, s := installationFixture(t)
 	alice, a := createTestUser(t, s, "alice")
 	_, b := createTestUser(t, s, "bob")

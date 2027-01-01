@@ -33,6 +33,7 @@ func (p namedFeedProvider) Run(ctx context.Context, args json.RawMessage, e node
 // first one passes to the second. Every reader stays with the first machine, also
 // when it has to connect again.
 func TestObservingATaskSurvivesARename(t *testing.T) {
+	t.Parallel()
 	const token, account = "pin-test-token-1234567890123", "pin-test-account-key-12345678901234567890"
 	g, err := gateway.New(t.TempDir(), token, gateway.Options{SuperuserKey: account})
 	if err != nil {

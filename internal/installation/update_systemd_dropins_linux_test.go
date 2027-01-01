@@ -87,12 +87,12 @@ func TestLegacySystemdDropInReadsAreBoundedAndNoFollow(t *testing.T) {
 		t.Fatal(err)
 	}
 	data, err := readLegacySystemdDropIn(path)
-	if os.Getuid() == 0 {
-		if err != nil || !bytes.Equal(data, content) {
-			t.Fatalf("root-owned file rejected: %v", err)
+	if os.Getuid() != 0 {
+		if err == nil {
+			t.Fatal("non-root-owned file accepted")
 		}
-	} else if err == nil {
-		t.Fatal("non-root-owned file accepted")
+	} else if err != nil || !bytes.Equal(data, content) {
+		t.Fatalf("root-owned file rejected: %v", err)
 	}
 	link := filepath.Join(dir, "link.conf")
 	if err := os.Symlink(path, link); err != nil {

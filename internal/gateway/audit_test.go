@@ -33,6 +33,7 @@ func auditActions(page auditPage) []string {
 }
 
 func TestAuditLogAttributesScopesAndSurvivesRestart(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	g, s := gatewayAt(t, dir)
 	ctx := context.Background()
@@ -263,6 +264,7 @@ func TestClearAuditLeavesARecordInEachFleet(t *testing.T) {
 }
 
 func TestAuditRetentionIsPerFleet(t *testing.T) {
+	t.Parallel()
 	g, _ := installationFixture(t)
 	commit := func(events []AuditEvent) {
 		t.Helper()

@@ -12,6 +12,7 @@ import (
 )
 
 func TestGlobalVaultOperatorBoundaryAndDurability(t *testing.T) {
+	t.Parallel()
 	const path = "/console/api/admin/vault"
 	dir := t.TempDir()
 	open := func() (*Gateway, *httptest.Server) {
@@ -90,6 +91,7 @@ func TestGlobalVaultOperatorBoundaryAndDurability(t *testing.T) {
 }
 
 func TestOperatorAndFleetVaultCompose(t *testing.T) {
+	t.Parallel()
 	g, srv := installationFixture(t)
 	root := testAdmin{URL: srv.URL, Key: superKey}
 	user, key := createTestUser(t, srv, "build-fleet")

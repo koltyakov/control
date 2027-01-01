@@ -13,6 +13,7 @@ import (
 // sessions still work. A refusal then must say that nothing was accepted, or a
 // caller takes a short outage for a permanent error or an uncertain effect.
 func TestReconnectingCallerIsNotAccepted(t *testing.T) {
+	t.Parallel()
 	f := newLifetimeFixture(t, false, false, nil)
 	if err := f.client.Call(f.ctx, "second", "tasks.start", lifetimeTask("before", false), nil); err != nil {
 		t.Fatal(err)

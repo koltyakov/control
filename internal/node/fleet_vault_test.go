@@ -191,6 +191,7 @@ func rpcCode(err error) string {
 }
 
 func TestFleetVaultDirectAdmission(t *testing.T) {
+	t.Parallel()
 	for _, relay := range []bool{false, true} {
 		t.Run(map[bool]string{false: "webrtc", true: "relay"}[relay], func(t *testing.T) {
 			t.Parallel()

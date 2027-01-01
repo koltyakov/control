@@ -6,6 +6,7 @@ import (
 )
 
 func TestIdentityCacheEvictionPreservesLedgerAndNames(t *testing.T) {
+	t.Parallel()
 	g, err := New(t.TempDir(), commonKey, Options{SuperuserKey: superKey})
 	if err != nil {
 		t.Fatal(err)

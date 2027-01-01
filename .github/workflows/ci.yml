@@ -20,14 +20,22 @@ env:
   GOLANGCI_LINT_VERSION: "v2.14.0"
   GOVULNCHECK_VERSION: "v1.8.0"
 
+# Jobs with the same Go cache key share one cache, saved by the first to finish.
+# Jobs that compile differently add a file of their own to the key.
 jobs:
   test:
     if: github.event_name != 'schedule'
     strategy:
       fail-fast: false
       matrix:
-        # Use Intel macOS runners to avoid ARM64 capacity queues.
-        os: [ubuntu-24.04, macos-15-intel, windows-2025]
+        # Use Intel macOS runners to avoid ARM64 capacity queues. The slower
+        # systems split the suite; see scripts/test-flaky.sh.
+        include:
+          - os: ubuntu-24.04
+          - {os: macos-15-intel, shard: node}
+          - {os: macos-15-intel, shard: rest}
+          - {os: windows-2025, shard: node}
+          - {os: windows-2025, shard: rest}
     runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ startsWith(matrix.os, 'ubuntu') && 15 || 30 }}
     steps:
@@ -40,9 +48,42 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
-          cache-dependency-path: go.sum
+          # The node shard compiles fewer packages than the other one. Adding
+          # go.mod gives it a cache of its own.
+          cache-dependency-path: |
+            go.sum
+            scripts/test-flaky.sh
+            ${{ matrix.shard == 'node' && 'go.mod' || '' }}
       - name: Verify dependencies
         run: go mod verify
+      - name: Put temporary test files on a RAM disk
+        # The suites sync state constantly, and every sync on macOS flushes the
+        # whole drive. The disk takes at most 4 GB of memory and only saves time:
+        # without it, the tests use the normal temporary directory.
+        if: startsWith(matrix.os, 'macos')
+        shell: bash
+        run: |
+          volume=/Volumes/control-tests
+          device=
+          create_disk() {
+            if [ -e "$volume" ]; then
+              echo "$volume already exists" >&2
+              return 1
+            fi
+            # Vault tests check the permissions of every parent directory.
+            device=$(hdiutil attach -nomount ram://8388608 | awk '{print $1}') &&
+              diskutil erasevolume APFS control-tests "$device" &&
+              chmod go-w "$volume" &&
+              mkdir -m 700 "$volume/tmp"
+          }
+          if create_disk; then
+            echo "TMPDIR=$volume/tmp" >> "$GITHUB_ENV"
+          else
+            echo "::warning title=No RAM disk::Setup failed; see this step's log. The tests use the normal temporary directory and take longer."
+            if [ -n "$device" ] && ! hdiutil detach -force "$device"; then
+              echo "::warning title=No RAM disk::Could not detach $device; it keeps its memory until the job ends."
+            fi
+          fi
       - name: Run tests with race detector
         shell: bash
         # The package-wide budget includes serial fixtures and queued parallel
@@ -51,8 +92,10 @@ jobs:
         env:
           GOFLAGS: ${{ startsWith(matrix.os, 'macos') && '-p=2' || '' }}
           TEST_TIMEOUT: ${{ startsWith(matrix.os, 'ubuntu') && '300s' || '900s' }}
+          TEST_SHARD: ${{ matrix.shard }}
         run: bash scripts/test-flaky.sh
       - name: Build native binary
+        if: matrix.shard != 'node' # Once for each system.
         shell: bash
         run: |
           binary=bin/control
@@ -72,7 +115,9 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
-          cache-dependency-path: go.sum
+          cache-dependency-path: |
+            go.sum
+            .github/workflows/ci.yml
       - name: Check formatting
         run: |
           files=$(gofmt -s -l .)
@@ -102,7 +147,9 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
-          cache-dependency-path: go.sum
+          cache-dependency-path: |
+            go.sum
+            cmd/control-bundle/main.go
       - name: Build all release platforms
         run: make bundle
       - name: Verify bundle checksums
@@ -116,6 +163,9 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
       - name: Test WebRTC and relay deployments
+        # The test job covers the core suite, except for what needs root.
+        env:
+          CONTROL_TEST_SUITE: root
         run: make test-compose
       - name: Test Hybrid installation under systemd
         run: make test-compose-hybrid
@@ -132,7 +182,9 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
-          cache-dependency-path: go.sum
+          cache-dependency-path: |
+            go.sum
+            tests/console/package-lock.json
       - name: Set up Node.js
         uses: actions/setup-node@v7
         with:

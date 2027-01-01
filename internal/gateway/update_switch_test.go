@@ -16,7 +16,9 @@ import (
 	"github.com/koltyakov/control/internal/update"
 )
 
-func TestGatewayDoesNotRepeatAFailedSwitchAtOnce(t *testing.T) {
+// switchFixture selects an executable that replaces this gateway through apply.
+func switchFixture(t *testing.T, apply func(string) error) *Gateway {
+	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("uses a shell script as the next gateway")
 	}
@@ -26,24 +28,29 @@ echo "{\"version\":\"v2\",\"os\":\"` + runtime.GOOS + `\",\"arch\":\"` + runtime
 `)
 	sum := sha256.Sum256(data)
 	asset := update.Asset{OS: runtime.GOOS, Arch: runtime.GOARCH, File: update.AssetName(runtime.GOOS, runtime.GOARCH), Size: int64(len(data)), SHA256: hex.EncodeToString(sum[:])}
-	var switches atomic.Int32
-	first := make(chan struct{})
-	g, err := New(t.TempDir(), commonKey, Options{SuperuserKey: superKey, Software: buildinfo.Info{Version: "v1", OS: asset.OS, Arch: asset.Arch, SHA256: strings.Repeat("a", 64)}, Apply: func(string) error {
-		if switches.Add(1) == 1 {
-			close(first)
-		}
-		return errors.New("fixture failure")
-	}})
+	g, err := New(t.TempDir(), commonKey, Options{SuperuserKey: superKey, Software: buildinfo.Info{Version: "v1", OS: asset.OS, Arch: asset.Arch, SHA256: strings.Repeat("a", 64)}, Apply: apply})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = g.Close() }()
+	t.Cleanup(func() { _ = g.Close() })
 	if err = g.updates.Upload(bytes.NewReader(data), asset); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = g.updates.Publish(update.Manifest{Version: "v2", Assets: []update.Asset{asset}}, "development"); err != nil {
 		t.Fatal(err)
 	}
+	return g
+}
+
+func TestGatewayDoesNotRepeatAFailedSwitchAtOnce(t *testing.T) {
+	var switches atomic.Int32
+	first := make(chan struct{})
+	g := switchFixture(t, func(string) error {
+		if switches.Add(1) == 1 {
+			close(first)
+		}
+		return errors.New("fixture failure")
+	})
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
 	go func() { defer close(done); g.rolloutLoop(ctx) }()

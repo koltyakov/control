@@ -14,6 +14,7 @@ func setAdmin(t *testing.T, base, key, id string, admin bool, want int) {
 }
 
 func TestAdministratorAccount(t *testing.T) {
+	t.Parallel()
 	g, s := installationFixture(t)
 	aliceUser, a := createTestUser(t, s, "alice")
 	bobUser, b := createTestUser(t, s, "bob")
@@ -88,6 +89,7 @@ func TestAdministratorAccount(t *testing.T) {
 
 // A bearer key must not obtain a browser login that can turn off a lock.
 func TestAdministratorAccountFollowsLocks(t *testing.T) {
+	t.Parallel()
 	_, s := installationFixture(t)
 	aliceUser, a := createTestUser(t, s, "alice")
 	bobUser, b := createTestUser(t, s, "bob")

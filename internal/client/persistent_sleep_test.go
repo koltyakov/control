@@ -17,6 +17,7 @@ import (
 // Timers stand still while the host sleeps. A tunnel whose time passed meanwhile
 // accepts nothing after the host wakes, and is soon gone with its sockets.
 func TestTunnelExpiresWhileTheHostSleeps(t *testing.T) {
+	t.Parallel()
 	for _, use := range []string{"new connection", "open connection", "failing state write"} {
 		t.Run(use, func(t *testing.T) {
 			t.Parallel()

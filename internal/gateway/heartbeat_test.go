@@ -41,13 +41,15 @@ func TestHeartbeatNegotiationIsSignedAndLegacyProofIsUnchanged(t *testing.T) {
 }
 
 func TestApplicationHeartbeatRetiresEndpointDespiteWebSocketPongs(t *testing.T) {
+	t.Parallel()
 	g, server := installationFixture(t)
 	user, admin := createTestUser(t, server, "heartbeat-user")
 	id, err := identity.Generate()
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	// Expiry takes 15 seconds. The rest is room for a busy runner.
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 	ws, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http")+"/v1/connect", &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer " + admin.Key}}})
 	if err != nil {
@@ -120,7 +122,7 @@ func TestApplicationHeartbeatRetiresEndpointDespiteWebSocketPongs(t *testing.T) 
 	}
 	select {
 	case <-relayed:
-	case <-time.After(time.Second):
+	case <-time.After(gatewayHeartbeatTimeout / 2): // Well before the pong is overdue.
 		t.Fatal("waiting for an application pong blocked relay traffic")
 	}
 	select {

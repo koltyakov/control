@@ -140,6 +140,7 @@ func newPeerEventRoute(t *testing.T) *eventRoute {
 // The bytes around a result are as much part of the reply as the result. Any
 // flow that meets a response that is not exactly one envelope ends there.
 func TestEventFlowsRequireOneCompleteEnvelope(t *testing.T) {
+	t.Parallel()
 	fill := func(size int) func([]byte) []byte {
 		return func(b []byte) []byte {
 			return append(slices.Clone(b[:len(b)-1]), []byte(`,"new":"`+strings.Repeat("x", size)+`"}`)...)

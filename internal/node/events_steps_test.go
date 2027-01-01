@@ -441,6 +441,7 @@ func TestExpiredPendingRemovalIsNotRemovedAgain(t *testing.T) {
 // A source can show other events, or another log, with every read. A rule that had
 // to ask again once waits then, however the event is called.
 func TestChangingSourceDoesNotRenewRetries(t *testing.T) {
+	t.Parallel()
 	for _, epochs := range []int{1, 2} {
 		t.Run(fmt.Sprint("epochs ", epochs), func(t *testing.T) {
 			f := newConsumer(t)

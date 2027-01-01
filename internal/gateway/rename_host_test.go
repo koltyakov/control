@@ -93,6 +93,7 @@ func TestConsoleHybridHostRename(t *testing.T) {
 }
 
 func TestConsoleHybridHostRenameConflicts(t *testing.T) {
+	t.Parallel()
 	for _, conflict := range []string{"user-invitation", "system-invitation", "registered", "redeemed", "client", "too-long", "ambiguous"} {
 		t.Run(conflict, func(t *testing.T) {
 			g, _, browser, _, nodes := hostRenameFixture(t)
@@ -143,6 +144,7 @@ func TestConsoleHybridHostRenameConflicts(t *testing.T) {
 }
 
 func TestConsoleHybridHostRenameForceAndRollback(t *testing.T) {
+	t.Parallel()
 	for _, fail := range []bool{false, true} {
 		t.Run(map[bool]string{false: "commit", true: "rollback"}[fail], func(t *testing.T) {
 			g, _, browser, _, nodes := hostRenameFixture(t)
@@ -204,6 +206,7 @@ func TestConsoleHybridHostRenameForceAndRollback(t *testing.T) {
 }
 
 func TestHybridRenameUsesOnlySameFleetPairing(t *testing.T) {
+	t.Parallel()
 	for _, scenario := range []string{"unpaired", "foreign", "missing", "bearer"} {
 		t.Run(scenario, func(t *testing.T) {
 			g, server, browser, admin, nodes := hostRenameFixture(t)

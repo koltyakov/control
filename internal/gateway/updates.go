@@ -763,16 +763,19 @@ func (g *Gateway) rolloutLoop(ctx context.Context) {
 				_ = g.updates.SetGatewayState(d.ID, "waiting-downloads")
 				return
 			}
-			if !g.drainGateway(time.Now()) {
+			if g.drainGateway(time.Now()) {
+				if err := g.updates.SetGatewayState(d.ID, "draining"); err != nil {
+					g.cancelGatewayDrain()
+					return
+				}
+			} else {
 				// Relayed traffic outlasted a drain attempt and may persist
 				// indefinitely; it must not also postpone node updates.
 				gatewayBlocked = d.ID
 				_ = g.updates.SetGatewayState(d.ID, "waiting-relays")
-				return
-			}
-			if err := g.updates.SetGatewayState(d.ID, "draining"); err != nil {
-				g.cancelGatewayDrain()
-				return
+				// The pause before the next attempt keeps relay admission open.
+				// Still try the fence: it passes once no traffic is left, and
+				// otherwise changes nothing.
 			}
 			if !g.reserveRestart(stagedInfo.GatewayProtocol) {
 				return

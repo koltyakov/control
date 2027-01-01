@@ -62,6 +62,7 @@ func TestUnusedOperatorFleetIsNotListed(t *testing.T) {
 
 // Databases, scripts and saved passwords from earlier gateways use @operator.
 func TestAdminLoginAcceptsItsEarlierName(t *testing.T) {
+	t.Parallel()
 	_, s := installationFixture(t)
 	super := testAdmin{URL: s.URL, Key: superKey}
 	var auth struct{ Username string }
@@ -86,6 +87,7 @@ func TestAdminLoginAcceptsItsEarlierName(t *testing.T) {
 // An account called admin from before the name was reserved keeps it, so its
 // owner and the superuser login never swap sessions or passwords.
 func TestExistingAdminAccountKeepsItsName(t *testing.T) {
+	t.Parallel()
 	g, s := installationFixture(t)
 	super := testAdmin{URL: s.URL, Key: superKey}
 	if err := super.JSON(t.Context(), "POST", "/v1/admin/users", map[string]string{"name": "admin"}, nil); err == nil {

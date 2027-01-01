@@ -1030,6 +1030,8 @@ Replace install-self's executable version probe with read-only checksum and Go b
 
 ## D114: Independent node rollouts and relay-safe gateway restarts
 
+The rule that the gateway waits out the whole 30-second backoff after a timed-out drain attempt is superseded by [D274](#d274-try-the-gateway-restart-during-the-drain-pause). The 30-second attempt, open relay admission during the backoff, and the restart fence still apply.
+
 Replace D096's fleet-wide idle barrier with independently reserved node updates and at most two live commit intents. Busy, stale, downloading, and offline nodes do not prevent eligible peers from progressing. Persist each commit intent before dispatch; require fresh applied/resumed or explicit error/resumed confirmation to clear it. An unresolved intent prevents another selection and the gateway switch even after offline deferral. [D221](#d221-bound-the-publication-block-for-an-offline-node) supersedes that indefinite offline block. Superseding a merely pending deployment is allowed; legacy persisted installation records retain their conservative publication barrier. Preserve same-version skips, node-local admission, identities, supervisors, and task durability.
 
 Gateway-first becomes a compatibility requirement. Read node gateway-epoch ranges from the exact verified executable and report them as staged software. Bind them to the selected manifest asset before allowing a node to update ahead of the coordinator. Current executables implement gateway epoch 1 and declare node support for legacy epoch 0 through epoch 1. Undeclared target builds wait for the gateway; undeclared running nodes cannot authorize a gateway epoch above 1. Nodes check the authenticated gateway epoch before registration. Compatibility declarations inherit the executable's existing authenticated checksum rather than changing manifest serialization, signatures, or IDs. A breaking epoch needs bridge nodes that support both sides.
@@ -2369,3 +2371,13 @@ The check reads only `stat` and `status` of a process. Files such as `cmdline` w
 BloodDesk carries video and input over one WebSocket and supports X11. It is the default for new screen configurations. Existing TailRemote executable names still select TailRemote. A worker can set `screen.backend` explicitly for wrappers. The client asks for status before starting the chosen host. Viewing never starts one.
 
 The stock BloodDesk 3.5.1 host listens on all interfaces and serves pairing information in its page. We require a separate loopback build that omits pairing data and uses WebSocket video. This adds a build step and ties the worker adapter to that protocol version. The worker manages the process and signs in with a fresh PIN. It exposes only the viewer and filtered screen messages through the existing authorized HTTP stream. TailRemote retains its separate media channel and independent lifecycle.
+
+## D274: Try the gateway restart during the drain pause
+
+After a drain attempt timed out, the gateway waited 30 seconds before it looked at its traffic again. In the relay Compose update test, the last relay closed 6 seconds into that pause and the gateway sat idle for another 23. The rollout now tries the final restart fence on each one-second check during the pause. This supersedes only that part of [D114](#d114-independent-node-rollouts-and-relay-safe-gateway-restarts).
+
+The fence is unchanged. In one step it requires no live relay carriers, protected HTTP requests or packet writes, and checks that connected nodes support the new gateway. Node commits, proxy maintenance and node downloads still hold the restart before that. A failed switch still waits five minutes. The first attempt also keeps its 30 seconds, because a relay that is open then is in use, and its timeout is what releases the nodes to update.
+
+We did not end the pause and drain again as soon as the last relay closes. A drain refuses new relays, so a long download would keep refusing them without bringing the restart closer. A failed try at the fence refuses nothing.
+
+Two limits remain. An idle relay session still counts as live and waits for the next attempt, because only a drain asks its owner to close it. In a long rollout, the gateway can restart between two node commits sooner than before. It could already do that at every retry.

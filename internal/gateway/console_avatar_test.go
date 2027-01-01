@@ -7,6 +7,7 @@ import (
 )
 
 func TestConsoleAvatar(t *testing.T) {
+	t.Parallel()
 	const path, seed = "/console/api/session/avatar", "00ff17a2b3c4d5e6"
 	const portrait = "p1:" + seed
 	const bald = "p2:08123456789abcde"

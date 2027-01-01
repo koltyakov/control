@@ -165,6 +165,7 @@ func TestSettledRolloutOnlyReconcilesExistingDeferrals(t *testing.T) {
 }
 
 func TestRolloutCompletesWithDeferredNodesAndUpdatesThemOnReturn(t *testing.T) {
+	t.Parallel()
 	g, d, info := deferralFixture(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})

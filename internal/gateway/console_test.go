@@ -84,6 +84,7 @@ func provisionBrowser(t *testing.T, a testAdmin, username string) {
 }
 
 func TestConsoleFleetIsolationAndManagement(t *testing.T) {
+	t.Parallel()
 	g, s := installationFixture(t)
 	alice, a := createTestUser(t, s, "alice")
 	bob, b := createTestUser(t, s, "bob")
@@ -153,6 +154,7 @@ func TestConsoleFleetIsolationAndManagement(t *testing.T) {
 }
 
 func TestConsoleHybridUserReplacement(t *testing.T) {
+	t.Parallel()
 	g, server := installationFixture(t)
 	owner, admin := createTestUser(t, server, "startup-owner")
 	provisionBrowser(t, admin, "")
@@ -197,6 +199,7 @@ func TestConsoleHybridUserReplacement(t *testing.T) {
 }
 
 func TestConsoleSessionBoundariesAndRevocation(t *testing.T) {
+	t.Parallel()
 	g, s := installationFixture(t)
 	alice, a := createTestUser(t, s, "alice")
 	provisionBrowser(t, a, "")
@@ -234,6 +237,7 @@ func TestConsoleSessionBoundariesAndRevocation(t *testing.T) {
 }
 
 func TestConsoleExpiryThrottlingAndHeaders(t *testing.T) {
+	t.Parallel()
 	g, s := installationFixture(t)
 	_, a := createTestUser(t, s, "alice")
 	provisionBrowser(t, a, "")
@@ -278,6 +282,7 @@ func TestConsoleExpiryThrottlingAndHeaders(t *testing.T) {
 }
 
 func TestConsoleHTTPSAndOriginPolicy(t *testing.T) {
+	t.Parallel()
 	g, s := installationFixture(t)
 	_, a := createTestUser(t, s, "alice")
 	provisionBrowser(t, a, "")
@@ -331,6 +336,7 @@ func TestConsoleHTTPSAndOriginPolicy(t *testing.T) {
 }
 
 func TestConsolePasswordPersistenceAndRollback(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	g, err := New(dir, commonKey, Options{SuperuserKey: superKey})
 	if err != nil {
@@ -369,6 +375,7 @@ func TestConsolePasswordPersistenceAndRollback(t *testing.T) {
 }
 
 func TestConsoleLoginLimitsCountFailuresAndProtectCleanUsers(t *testing.T) {
+	t.Parallel()
 	g, s := installationFixture(t)
 	_, a := createTestUser(t, s, "alice")
 	provisionBrowser(t, a, "")
@@ -401,6 +408,7 @@ func TestConsoleLoginLimitsCountFailuresAndProtectCleanUsers(t *testing.T) {
 // An account without failures still signs in, without extra password work for
 // invented names and without showing which names are accounts.
 func TestConsoleLoginWithFullFailureTable(t *testing.T) {
+	t.Parallel()
 	g, s := installationFixture(t)
 	for _, name := range []string{"alice", "bob"} {
 		_, a := createTestUser(t, s, name)
@@ -457,6 +465,7 @@ func TestConsoleLoginWithFullFailureTable(t *testing.T) {
 }
 
 func TestConsoleSessionsPerUserEvictOldest(t *testing.T) {
+	t.Parallel()
 	g, s := installationFixture(t)
 	_, a := createTestUser(t, s, "alice")
 	provisionBrowser(t, a, "")

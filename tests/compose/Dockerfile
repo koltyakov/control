@@ -9,6 +9,9 @@ RUN go run ./cmd/control-bundle --binary /out/control
 # downloaded during the build so the test network can stay internal.
 FROM build AS tests
 RUN install -m 0755 /out/control /usr/local/bin/control
+# Containers start without a race-enabled build cache. Compile the
+# cross-container suite once here instead of in every test container.
+RUN go test -race -tags=compose -c -o /out/compose.test ./tests/compose
 CMD ["/bin/sh", "/workspace/tests/compose/run-tests.sh"]
 
 # FFmpeg and curl are test fixtures and health-check tools, respectively.

@@ -299,6 +299,7 @@ func TestFleetVaultConsolePolicy(t *testing.T) {
 }
 
 func TestFleetVaultAllowanceValidation(t *testing.T) {
+	t.Parallel()
 	g, s := installationFixture(t)
 	alice, a := createTestUser(t, s, "alice")
 	_, b := createTestUser(t, s, "bob")
@@ -517,6 +518,7 @@ func TestFleetVaultCheckDecisions(t *testing.T) {
 // Bearer credentials cannot take over the console of a configured lock or
 // operate machines around an enforced one; console sessions still can.
 func TestFleetVaultBearerGuards(t *testing.T) {
+	t.Parallel()
 	g, s := installationFixture(t)
 	alice, a := createTestUser(t, s, "alice")
 	provisionBrowser(t, a, "")
