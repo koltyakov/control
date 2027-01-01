@@ -1,5 +1,6 @@
 {
   "screen": {
+    "backend": "tailremote",
     "cli": "/absolute/path/to/tailremote"
   }
 }

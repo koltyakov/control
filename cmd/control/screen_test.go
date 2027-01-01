@@ -86,6 +86,16 @@ func TestScreenCommands(t *testing.T) {
 	if err := front.command(t.Context(), host); err != nil || len(ran) != 2 {
 		t.Errorf("host without a listener: %v after %q", err, ran)
 	}
+	ran = nil
+	status = `{"backend":"blooddesk","running":false,"port":21118,"ok":true}`
+	if err := front.command(t.Context(), host); err != nil || !reflect.DeepEqual(ran, [][]string{{"start"}}) {
+		t.Errorf("BloodDesk startup: %v after %q", err, ran)
+	}
+	ran = nil
+	status = `{"backend":"blooddesk","running":true,"port":21118,"ok":true}`
+	if err := front.command(t.Context(), host); err != nil || len(ran) != 0 {
+		t.Errorf("BloodDesk already sharing: %v after %q", err, ran)
+	}
 	ran, statusErr = nil, errors.New("node worker is offline")
 	if err := front.command(t.Context(), host); !errors.Is(err, statusErr) || len(ran) != 0 {
 		t.Errorf("unreachable worker: %v after %q", err, ran)

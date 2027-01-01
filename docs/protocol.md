@@ -129,7 +129,7 @@ Run a handwritten configuration with `control node --config /absolute/path/to/co
 | `providers`, `agents`, `mcp` | Named command/server maps; see [provider configuration](#subprocess-providers) and [AI CLI and MCP configuration](#ai-cli-and-mcp-configuration) |
 | `desktop` | Absent by default; absolute `cli` enables the full installed agent-desktop command surface through structured args. Absolute `library` enables private-pipe native credential input with ABI 6 or 7 and a 96-byte `AdAction`; both may coexist. No C++, Python, or CGO required. Legacy external native-helper `command`/`args`/`env`/`dir` remain supported but cannot be combined with `library`. See [desktop contracts and setup](desktop.md) |
 | `browser` | Absent by default; absolute `cli` opts into `browser.run` for agent-browser. Optional absolute `config` selects trusted upstream JSON settings. Private default home/runtime/namespace per profile and stable caller owner; no automatic CLI/Chrome installation. See [remote browser setup](browser.md) |
-| `screen` | Absent by default; absolute `cli` opts into `screen.run` and `screen.open` for an installed TailRemote. Optional `port`, 1024..65535, is TailRemote's Direct listener, default 7444. See [live screen](screen.md) |
+| `screen` | Absent by default. Absolute `cli` opts into `screen.run` and `screen.open`. Optional `backend` selects `blooddesk` (default) or `tailremote` (also inferred for standard TailRemote names). Optional `port`, 1024..65535, defaults to 21118 or 7444 respectively. See [live screen](screen.md) |
 | `shellEnabled` | `false`; set to `true` on a worker to accept [interactive shells](#interactive-shells) |
 
 The removed top-level `rpa` setting is rejected whenever present, including `null`. Remove it and migrate explicitly to `desktop.library` and `desktop.run`/`control_desktop`. There is no automatic conversion or feature parity for batches, screenshot artifacts, or physical input. See [migration differences](desktop.md#migrate-from-rpa).
@@ -284,17 +284,20 @@ Pause AI mutations during manual login/2FA and refresh observations after hand-b
 
 ## Live screen
 
-Opt-in `screen.run` accepts `{args:[COMMAND,...]}` with 1..64 strings of at most 64 KiB together, and runs absolute `screen.cli` without a shell. It refuses calls without a command, `up`, `panel` and `direct token`, and on Windows also commands that TailRemote does not know. The result is `{ok,data:{stdout},process:{exitCode,stderr}}`, or `error` in place of `data` after a nonzero exit, which fails execution. Direct access codes and configured worker secrets are masked. Commands share `maxTasks`. There are no raw task logs.
+Opt-in `screen.run` accepts `{args:[COMMAND,...]}` with 1..64 strings of at most 64 KiB together. Commands share `maxTasks`. There are no raw task logs.
+
+- BloodDesk requires the [loopback build](../examples/blooddesk/README.md). `status`, `start` and `stop` take no arguments and return `{ok,backend:"blooddesk",running,port}`. The node owns the process. The port is the native listener, not the proxy port. A stopped host stays stopped across node restarts.
+- TailRemote runs absolute `screen.cli` without a shell. It refuses calls without a command, `up`, `panel` and `direct token`, and on Windows also commands that TailRemote does not know. The result is `{ok,data:{stdout},process:{exitCode,stderr}}`, or `error` in place of `data` after a nonzero exit, which fails execution. Direct access codes and configured worker secrets are masked.
 
 `screen.open` is a streaming peer method for viewers with `{protocol:1,channel,port?}`. It needs its own permission and `screen.cli`. The caller cannot name a host:
 
-- `session` reads the access code from the local CLI, signs in to TailRemote and returns `{port,cookie}`. The code itself stays on the worker. One sign-in runs at a time, outside of `maxTasks`, and ends with its stream.
-- `http` connects to the Direct listener at `127.0.0.1` on the configured port, then carries duplex records as `tcp.open` does.
-- `media` exchanges UDP datagrams with `port`, 1024..65535, on the worker itself. Each frame is a flow ID below 16 in one byte, a big-endian length in two bytes, and a payload of 1..2048 bytes. Every flow has its own UDP socket. The worker drops payloads that do not start like STUN, DTLS or SRTP. Senders drop datagrams instead of waiting for a slow stream. The stream ends after one minute without datagrams from the viewer.
+- `session` returns `{port,cookie}` for the worker's BloodDesk proxy or the TailRemote Direct listener. The worker signs in locally. TailRemote allows one sign-in at a time, outside of `maxTasks`, ending with its stream. BloodDesk signs in when upgrading `/ws` and keeps its native token on the worker.
+- `http` connects to that listener at `127.0.0.1`, then carries duplex records as `tcp.open` does. BloodDesk serves only `GET /` and `GET /ws`. Its WebSocket carries both media and input.
+- `media` is available only for TailRemote. It exchanges UDP datagrams with `port`, 1024..65535, on the worker itself. Each frame is a flow ID below 16 in one byte, a big-endian length in two bytes, and a payload of 1..2048 bytes. Every flow has its own UDP socket. The worker drops payloads that do not start like STUN, DTLS or SRTP. Senders drop datagrams instead of waiting for a slow stream. The stream ends after one minute without datagrams from the viewer.
 
 These streams count as active work for maintenance. Like `tcp.open`, they also open while the node is leased. JSON calls to `screen.open` are refused, and providers cannot use its name.
 
-CLI `control screen view NODE [--listen 127.0.0.1:0]` and MCP `control_screen_view` with `node` and optional `listen` start a forward with `screen: true` and a `url`. The client signs in before it returns, so a stopped TailRemote fails the call. The listener accepts loopback addresses only and requires the secret from `url`. Views need account routing and cannot be retained tunnels. `control screen run NODE -- COMMAND [ARG...]` routes `screen.run`; over MCP use `control_call`. `control screen host NODE` runs `direct on` and `start`, unless `status` shows that the host already shares, on the machine that NODE named when it began. See [security and limits](screen.md).
+CLI `control screen view NODE [--listen 127.0.0.1:0]` and MCP `control_screen_view` with `node` and optional `listen` start a forward with `screen: true` and a `url`. A stopped host fails the call. The listener accepts loopback addresses only and requires the secret from `url`. Views need account routing and cannot be retained tunnels. `control screen run NODE -- COMMAND [ARG...]` routes `screen.run`; over MCP use `control_call`. `control screen host NODE` checks `status` and runs `start` if needed, preceded by `direct on` for TailRemote only. It pins the machine named at startup. See [security and limits](screen.md).
 
 ## Operations
 

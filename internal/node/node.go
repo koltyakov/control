@@ -96,6 +96,7 @@ type Node struct {
 	// browserVersion remembers a compatible agent-browser executable.
 	browserVersion browserVersionCache
 	screenSignIn   chan struct{} // One TailRemote sign-in at a time.
+	bloodDesk      *screen.BloodDesk
 	// artifactMetadata caches decoded metadata for artifacts.list.
 	artifactMetadata    artifactMetadataCache
 	artifactUsed        int64
@@ -417,6 +418,9 @@ func (n *Node) Close() error {
 		n.mu.Unlock()
 		if n.cancel != nil {
 			n.cancel()
+		}
+		if n.bloodDesk != nil {
+			n.bloodDesk.Stop()
 		}
 		n.events.close()
 		_ = n.Peer.Close()

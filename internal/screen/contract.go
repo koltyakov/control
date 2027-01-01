@@ -1,5 +1,5 @@
-// Package screen defines the opt-in TailRemote integration: the CLI request, the
-// stream that reaches a worker's TailRemote host, and its datagram framing.
+// Package screen defines the opt-in screen protocol, the BloodDesk host
+// adapter and TailRemote media framing.
 package screen
 
 import (
@@ -21,7 +21,7 @@ const (
 	// DefaultPort is TailRemote's Direct Network port.
 	DefaultPort = 7444
 
-	// SessionCookie authenticates a viewer to TailRemote's Direct listener.
+	// SessionCookie authenticates the client to the worker's HTTP listener.
 	SessionCookie = "tr_sess"
 
 	maxArgs  = 64
@@ -32,7 +32,7 @@ const (
 const (
 	// ChannelSession signs in on the worker and returns a Session.
 	ChannelSession = "session"
-	// ChannelHTTP is one TCP connection to the Direct listener.
+	// ChannelHTTP is one TCP connection to the screen listener.
 	ChannelHTTP = "http"
 	// ChannelMedia carries framed UDP datagrams to one port of the worker.
 	ChannelMedia = "media"
@@ -64,14 +64,14 @@ func (r OpenRequest) Validate() error {
 	return nil
 }
 
-// Session is what a viewer needs to use the Direct listener. The access code
+// Session is what a viewer needs to use the screen listener. The access code
 // that produced it stays on the worker.
 type Session struct {
 	Port   int    `json:"port"`
 	Cookie string `json:"cookie"`
 }
 
-// Request runs the installed TailRemote CLI without a shell.
+// Request operates the installed screen host without a shell.
 type Request struct {
 	Args []string `json:"args"`
 }

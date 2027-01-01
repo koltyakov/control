@@ -82,6 +82,19 @@ func (s screenFront) command(ctx context.Context, args []string) error {
 		if err != nil && !strings.Contains(err.Error(), screen.ExitedPrefix) {
 			return err
 		}
+		var host struct {
+			Backend string `json:"backend"`
+			Running bool   `json:"running"`
+		}
+		if err == nil && json.Unmarshal(status, &host) == nil && host.Backend == "blooddesk" {
+			if !host.Running {
+				if err := s.run(ctx, node, screen.Request{Args: []string{"start"}}); err != nil {
+					return err
+				}
+			}
+			_, _ = fmt.Fprintf(s.stderr, "BloodDesk shares the desktop on %s over loopback.\nOpen: control screen view %s\nStop: control screen run %s -- stop\n", node, node, node)
+			return nil
+		}
 		if err != nil || !screen.Sharing(string(status)) {
 			// While TailRemote runs on Windows, changing its listener asks for an
 			// administrator on the worker's own screen. A stopped one saves the

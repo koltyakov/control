@@ -68,7 +68,7 @@ func validateScreenForward(spec ForwardSpec) error {
 	return validateProxyLoopback(spec.Listen, errScreenNonLoopback)
 }
 
-// screenView serves the worker's TailRemote page on a loopback listener and
+// screenView serves the worker's screen page on a loopback listener and
 // relays the page's WebRTC media, which would otherwise need a direct route.
 // The worker's session stays here: the browser holds only a local cookie.
 type screenView struct {

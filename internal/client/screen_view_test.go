@@ -195,7 +195,7 @@ func screenWorker(t *testing.T, relay bool, port int, configure ...func(*node.Co
 	}
 	cfg := node.Config{
 		Name: "screen", Gateway: admin.URL, Token: "delegation-worker-key-1234567890", DataDir: t.TempDir(), WorkDir: t.TempDir(), RelayOnly: relay,
-		Screen: &node.ScreenConfig{CLI: cli, Port: port},
+		Screen: &node.ScreenConfig{CLI: cli, Port: port, Backend: "tailremote"},
 	}
 	for _, change := range configure {
 		change(&cfg)

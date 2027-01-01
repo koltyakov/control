@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -36,18 +37,41 @@ const (
 	screenSocketBuffer = 4 << 20
 )
 
+func (cfg ScreenConfig) backend() string {
+	if cfg.Backend != "" {
+		return cfg.Backend
+	}
+	// Existing profiles used the upstream executable names on all three OSes.
+	switch strings.ToLower(filepath.Base(cfg.CLI)) {
+	case "tailremote", "tailremote.exe", "tailremote.com":
+		return "tailremote"
+	}
+	return "blooddesk"
+}
+
 func (n *Node) registerScreen() error {
 	cfg := n.Config.Screen
 	if cfg == nil {
 		return nil
 	}
 	if !filepath.IsAbs(cfg.CLI) {
-		return errors.New("screen.cli must be an absolute TailRemote executable path")
+		return errors.New("screen.cli must be an absolute executable path")
 	}
 	if cfg.Port != 0 && (cfg.Port < 1024 || cfg.Port > 65535) {
 		return errors.New("screen.port must be 1024..65535")
 	}
-	n.screenSignIn = make(chan struct{}, 1)
+	switch cfg.backend() {
+	case "blooddesk":
+		n.bloodDesk = new(screen.BloodDesk)
+		return n.Register(provider{cap: model.Capability{
+			Name: "screen.run", InputSchema: model.JSON(screen.Schema()),
+			Description: "Control the loopback-only BloodDesk host. Pass args [status], [start] or [stop]. Start shares the real desktop with keyboard and mouse; requires the user's request. Never replay uncertain effects.",
+		}, run: n.screenRun})
+	case "tailremote":
+		n.screenSignIn = make(chan struct{}, 1)
+	default:
+		return errors.New("screen.backend must be blooddesk or tailremote")
+	}
 	return n.Register(provider{cap: model.Capability{
 		Name: "screen.run", InputSchema: model.JSON(screen.Schema()),
 		Description: "Run the installed TailRemote CLI, which hosts this worker's live screen, with structured args: start, status, stop, direct on|off, display add|remove, update, wake. Access codes and configured secrets are masked in output. Hosting shares the real desktop with full input; direct on also opens a listener on the worker's own network. Both need the user's request. Never replay uncertain effects.",
@@ -65,6 +89,9 @@ func (n *Node) screenRun(ctx context.Context, raw json.RawMessage, e Execution) 
 	r, err := screen.Decode(raw)
 	if err != nil {
 		return nil, err
+	}
+	if n.bloodDesk != nil {
+		return n.runBloodDesk(ctx, r)
 	}
 	if err := r.CheckPlatform(runtime.GOOS); err != nil {
 		return nil, err
@@ -92,6 +119,32 @@ func (n *Node) screenRun(ctx context.Context, raw json.RawMessage, e Execution) 
 		return json.RawMessage(clean), fmt.Errorf(screen.ExitedPrefix+"%d; never replay automatically; sanitized result: %s", exit, clipDiagnostic(string(clean)))
 	}
 	return json.RawMessage(clean), nil
+}
+
+func (n *Node) runBloodDesk(ctx context.Context, r screen.Request) (any, error) {
+	if len(r.Args) != 1 || !slices.Contains([]string{"status", "start", "stop"}, r.Args[0]) {
+		return nil, errors.New("BloodDesk supports only status, start and stop")
+	}
+	port := n.Config.Screen.Port
+	if port == 0 {
+		port = screen.BloodDeskPort
+	}
+	switch r.Args[0] {
+	case "start":
+		if n.ctx == nil || n.ctx.Err() != nil {
+			return nil, errors.New("the worker is shutting down")
+		}
+		err := n.bloodDesk.Start(ctx, n.ctx, port, func(lifetime context.Context, args []string) *exec.Cmd {
+			return command(lifetime, Command{Command: n.Config.Screen.CLI, Args: args}, n.Config.WorkDir)
+		})
+		if err != nil {
+			return nil, err
+		}
+	case "stop":
+		n.bloodDesk.Stop()
+	}
+	_, err := n.bloodDesk.Session()
+	return map[string]any{"ok": true, "backend": "blooddesk", "running": err == nil, "port": port}, nil
 }
 
 // clipDiagnostic bounds sanitized output that a synchronous error carries.
@@ -134,6 +187,9 @@ func (n *Node) screenCLI(ctx context.Context, args []string, dir string) (stdout
 // every device on the worker's network the same access, so only the resulting
 // session leaves the worker.
 func (n *Node) screenSession(ctx context.Context) (screen.Session, error) {
+	if n.bloodDesk != nil {
+		return n.bloodDesk.Session()
+	}
 	ctx, cancel := context.WithTimeout(ctx, screenSignInTimeout)
 	defer cancel()
 	// A view must open while tasks use every execution slot, so its CLI process
@@ -193,7 +249,7 @@ func (n *Node) screenSession(ctx context.Context) (screen.Session, error) {
 	return screen.Session{}, fmt.Errorf("TailRemote refused the sign-in with HTTP %d", response.StatusCode)
 }
 
-// serveScreen connects an authorized viewer to TailRemote on this worker.
+// serveScreen connects an authorized viewer to the configured screen host.
 // Callers choose neither the host nor the HTTP port.
 func (n *Node) serveScreen(ctx context.Context, caller string, stream net.Conn, args json.RawMessage) {
 	var q screen.OpenRequest
@@ -206,6 +262,9 @@ func (n *Node) serveScreen(ctx context.Context, caller string, stream net.Conn, 
 	}
 	if err == nil {
 		err = q.Validate()
+	}
+	if err == nil && n.bloodDesk != nil && q.Channel == screen.ChannelMedia {
+		err = errors.New("BloodDesk carries video over WebSocket")
 	}
 	if err != nil {
 		_ = writeFrame(stream, model.ErrorResponse(model.OperationError(err, "not_sent")))
@@ -238,9 +297,18 @@ func (n *Node) serveScreen(ctx context.Context, caller string, stream net.Conn, 
 	case screen.ChannelHTTP:
 		activity.phase("connecting")
 		var conn net.Conn
-		conn, err = (&net.Dialer{Timeout: 10 * time.Second}).DialContext(ctx, "tcp4", net.JoinHostPort("127.0.0.1", n.screenPort()))
+		port := n.screenPort()
+		if n.bloodDesk != nil {
+			var session screen.Session
+			if session, err = n.bloodDesk.Session(); err != nil {
+				_ = writeFrame(stream, model.ErrorResponse(err))
+				return
+			}
+			port = strconv.Itoa(session.Port)
+		}
+		conn, err = (&net.Dialer{Timeout: 10 * time.Second}).DialContext(ctx, "tcp4", net.JoinHostPort("127.0.0.1", port))
 		if err != nil {
-			_ = writeFrame(stream, model.ErrorResponse(errors.New("TailRemote's Direct listener does not accept connections on this worker")))
+			_ = writeFrame(stream, model.ErrorResponse(errors.New("screen listener does not accept connections on this worker")))
 			return
 		}
 		defer func() { _ = conn.Close() }()

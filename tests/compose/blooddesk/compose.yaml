@@ -1,0 +1,35 @@
+services:
+  desktop:
+    image: control-test-blooddesk
+    build: tests/compose/blooddesk
+    init: true
+    network_mode: service:worker
+    depends_on:
+      worker:
+        condition: service_healthy
+
+  viewer:
+    image: control-test-node
+    init: true
+    depends_on: [desktop]
+    networks: [pool, browser]
+    environment:
+      CONTROL_GATEWAY: http://gateway:7330
+      CONTROL_SUPERUSER_KEY: control-compose-superuser-only-test-key-0001
+      CONTROL_HOME: /client
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        mkdir -p /client
+        echo '{"relayOnly":${CONTROL_RELAY_ONLY:-false}}' > /client/node.json
+        exec control tunnel worker 127.0.0.1:21118 --listen 0.0.0.0:18080
+    # Only the client end of the Control tunnel is reachable from the test browser.
+    ports: ["127.0.0.1::18080"]
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:18080/"]
+      interval: 5s
+      timeout: 4s
+      retries: 6
+
+networks:
+  browser: {}

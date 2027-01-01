@@ -2322,6 +2322,8 @@ The later refill of the sender's buffer from D264 stays. In the same comparison,
 
 ## D269: Live screens come from TailRemote and their media from Control streams
 
+[D273](#d273-workers-select-the-screen-host) supersedes the choice of a single host. The following still applies to TailRemote.
+
 People asked to see and operate a worker's real desktop. Control does not capture or encode screens itself. It uses TailRemote, as it uses agent-desktop for automation and agent-browser for websites. TailRemote is licensed under AGPL-3.0, so it stays a separate program that the owner installs. Control does not include or download it.
 
 A TCP forward opens TailRemote's page but not its video, which is WebRTC over UDP to an address that the viewer often cannot reach. A general UDP forward would have solved this, but would also let a caller reach any UDP service. `screen.open` is therefore limited to TailRemote's configured listener and to WebRTC packets, on the worker itself. The client puts the addresses of its own UDP sockets into TailRemote's answer, and removes the browser's addresses from the offer so that no media goes around Control.
@@ -2361,3 +2363,9 @@ It is an option, not part of every `diagnostics.get` or of the resource sample. 
 Seeing a thread twice in state `D` does not show that it is stuck, because a busy disk thread looks the same. The context switch counters do show whether it ran in between. The kernel's counter of hung tasks supports the reading, but it repeats tasks: it was 36060 for those 16 threads. So the report keeps readings apart from `hints`, whose names end in `-unconfirmed`, as for direct connections. What could not be read is `unknown`, `unsupported` or `partial`, never zero.
 
 The check reads only `stat` and `status` of a process. Files such as `cmdline` wait for a lock that a stuck process can hold. It reports no process names. A pending restart is read from the marker of Debian and Ubuntu, and other systems report `unsupported` instead of a guess from kernel versions. Control does not act on any of this. When to restart a machine is its owner's decision.
+
+## D273: Workers select the screen host
+
+BloodDesk carries video and input over one WebSocket and supports X11. It is the default for new screen configurations. Existing TailRemote executable names still select TailRemote. A worker can set `screen.backend` explicitly for wrappers. The client asks for status before starting the chosen host. Viewing never starts one.
+
+The stock BloodDesk 3.5.1 host listens on all interfaces and serves pairing information in its page. We require a separate loopback build that omits pairing data and uses WebSocket video. This adds a build step and ties the worker adapter to that protocol version. The worker manages the process and signs in with a fresh PIN. It exposes only the viewer and filtered screen messages through the existing authorized HTTP stream. TailRemote retains its separate media channel and independent lifecycle.

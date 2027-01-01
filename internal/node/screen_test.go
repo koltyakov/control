@@ -34,11 +34,29 @@ func TestScreenOptInAndValidation(t *testing.T) {
 	if !advertised(localNode(t, func(c *Config) { c.Screen = &ScreenConfig{CLI: exe} })) {
 		t.Error("configured screen is not advertised")
 	}
-	for _, invalid := range []ScreenConfig{{}, {CLI: "tailremote"}, {CLI: exe, Port: 80}, {CLI: exe, Port: 65536}} {
+	for _, invalid := range []ScreenConfig{{}, {CLI: "tailremote"}, {CLI: exe, Port: 80}, {CLI: exe, Port: 65536}, {CLI: exe, Backend: "unknown"}} {
 		n, err := New(Config{Name: "invalid", Gateway: "http://127.0.0.1:1", Token: testToken, DataDir: t.TempDir(), WorkDir: t.TempDir(), Screen: &invalid})
 		if err == nil {
 			_ = n.Close()
 			t.Errorf("accepted %+v", invalid)
+		}
+	}
+}
+
+func TestScreenBackendSelection(t *testing.T) {
+	for _, name := range []string{"tailremote", "TailRemote", "tailremote.com", "TailRemote.exe"} {
+		if (ScreenConfig{CLI: filepath.Join(t.TempDir(), name)}).backend() != "tailremote" {
+			t.Errorf("lost compatibility with %s", name)
+		}
+	}
+	n := localNode(t, func(c *Config) { c.Screen = &ScreenConfig{CLI: filepath.Join(t.TempDir(), "blooddesk-control")} })
+	status, err := n.screenRun(t.Context(), json.RawMessage(`{"args":["status"]}`), Execution{})
+	if err != nil || string(model.JSON(status)) != `{"backend":"blooddesk","ok":true,"port":21118,"running":false}` {
+		t.Fatalf("default status = %v: %v", status, err)
+	}
+	for _, args := range [][]string{{"direct", "on"}, {"start", "--public"}, {"shell"}, {"host"}} {
+		if _, err := n.screenRun(t.Context(), model.JSON(screen.Request{Args: args}), Execution{}); err == nil {
+			t.Errorf("accepted %v", args)
 		}
 	}
 }
@@ -77,7 +95,7 @@ func TestScreenOpenRequiresPermissionAndConfiguration(t *testing.T) {
 
 func TestScreenRunMasksCodesAndReportsFailure(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "absent")
-	n := localNode(t, func(c *Config) { c.Screen = &ScreenConfig{CLI: missing} })
+	n := localNode(t, func(c *Config) { c.Screen = &ScreenConfig{CLI: missing, Backend: "tailremote"} })
 	if _, err := n.screenRun(t.Context(), model.JSON(screen.Request{Args: []string{"status"}}), Execution{Dir: t.TempDir()}); err == nil || !strings.Contains(err.Error(), "screen.cli") {
 		t.Errorf("missing executable: %v", err)
 	}
@@ -90,7 +108,7 @@ func TestScreenRunMasksCodesAndReportsFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv(screenFailVariable, "1")
-	n = localNode(t, func(c *Config) { c.Screen = &ScreenConfig{CLI: exe} })
+	n = localNode(t, func(c *Config) { c.Screen = &ScreenConfig{CLI: exe, Backend: "tailremote"} })
 	result, err := n.screenRun(t.Context(), model.JSON(screen.Request{Args: []string{"start"}}), Execution{Dir: t.TempDir()})
 	if err == nil || !strings.Contains(err.Error(), "exited with code 3") || !strings.Contains(err.Error(), "no desktop session") {
 		t.Errorf("failed command: %v", err)
@@ -133,7 +151,7 @@ func TestScreenSignInIsSerializedAndEndsWithItsCaller(t *testing.T) {
 	}
 	started := filepath.Join(t.TempDir(), "started")
 	t.Setenv(screenHangFile, started)
-	n := localNode(t, func(c *Config) { c.Screen = &ScreenConfig{CLI: exe} })
+	n := localNode(t, func(c *Config) { c.Screen = &ScreenConfig{CLI: exe, Backend: "tailremote"} })
 	processes := func() int { data, _ := os.ReadFile(started); return len(data) }
 	open := func() (net.Conn, chan struct{}) {
 		caller, stream := net.Pipe()

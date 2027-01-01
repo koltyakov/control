@@ -752,10 +752,10 @@ Environment: CONTROL_API, CONTROL_TOKEN
                                        Operate an opt-in worker agent-browser CLI
   browser view NODE [--port 4848] [--listen 127.0.0.1:0]
                                        Forward a worker browser dashboard to a local URL
-  screen host NODE                     Share a worker's live screen through its opt-in TailRemote
+  screen host NODE                     Share a worker's live screen with BloodDesk or TailRemote
   screen view NODE [--listen 127.0.0.1:0]
                                        Open that screen on a local URL, with its media over Control
-  screen run NODE -- COMMAND [ARG...]  Operate the worker's TailRemote CLI
+  screen run NODE -- COMMAND [ARG...]  Operate the worker's configured screen host
   exec NODE [--detach | --raw | --follow] [--stdin] [--id ID] [--timeout DURATION] [--] COMMAND [ARG...]
                                        Run a command as a task and print its record; --raw prints only
                                        its stdout and stderr, --follow prints both live on stdout, and
