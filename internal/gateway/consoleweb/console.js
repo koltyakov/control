@@ -84,6 +84,8 @@ function layoutNavigation() {
   $(mobile ? "#account-button" : "#page-actions").before(
     $("[data-action=refresh]"), $("#bell"),
   );
+  if (mobile) $(".page-name").append($("#freshness"));
+  else $(".heading-actions").prepend($("#freshness"));
 }
 layoutNavigation();
 setupScrollbar($(".content-scroll"), $("#content"));
@@ -308,7 +310,7 @@ function banner(message) {
 function updateFreshness() {
   const indicator = $("#freshness"),
     elapsed = state.updatedAt ? Date.now() - Date.parse(state.updatedAt) : 0;
-  indicator.hidden = !Number.isFinite(elapsed) || elapsed < 10000 || state.page === "account";
+  indicator.hidden = !state.updatedAt || !Number.isFinite(elapsed) || state.page === "account";
   if (indicator.hidden) return;
   indicator.textContent = `Updated ${age(state.updatedAt)} ago`;
   indicator.classList.toggle("delayed", elapsed > 30000);

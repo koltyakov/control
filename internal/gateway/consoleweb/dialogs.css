@@ -49,7 +49,8 @@
   font-size: 13px;
 }
 .machine-drawer .metadata .resource span {
-  width: 42px;
+  width: 56px;
+  justify-content: end;
   text-align: right;
 }
 .machine-drawer .metadata .resource ~ small {

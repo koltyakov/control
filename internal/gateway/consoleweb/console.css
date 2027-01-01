@@ -137,7 +137,7 @@ textarea:focus-visible {
 main {
   max-width: 1580px;
   margin-inline: auto;
-  padding: 32px 36px 48px;
+  padding: 28px 36px 36px;
 }
 main:focus-visible {
   outline: none;
@@ -147,18 +147,44 @@ main:focus-visible {
   align-items: center;
   justify-content: space-between;
   gap: 24px;
-  min-height: 38px;
-  margin-bottom: 20px;
+  min-height: 40px;
+  margin-bottom: 26px;
+}
+.page-heading h1 {
+  font-size: 29px;
+  letter-spacing: -0.035em;
 }
 .heading-actions {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   flex-shrink: 0;
+}
+.heading-actions .primary {
+  border-radius: 9px;
+  padding: 8px 16px;
+  margin-left: 6px;
+  gap: 7px;
+  font-size: 14px;
+}
+.heading-actions .primary .icon {
+  stroke-width: 2;
+}
+.heading-actions :is(.square, .bell) .icon {
+  width: 18px;
+  height: 18px;
+  stroke-width: 1.7;
+}
+.heading-actions :is(.secondary.square, .bell):not(:hover, [aria-expanded="true"]) {
+  color: var(--nav-text);
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
 }
 #freshness {
   color: var(--muted);
-  font-size: 12px;
+  font-size: 13px;
+  font-weight: 480;
   font-variant-numeric: tabular-nums;
   margin-right: 6px;
 }
@@ -169,7 +195,7 @@ main:focus-visible {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
-  gap: 0 10px;
+  gap: 0 18px;
   min-width: 0;
 }
 #page-scope {
@@ -181,7 +207,7 @@ main:focus-visible {
 #page-content {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 20px;
+  gap: 24px;
 }
 .banner {
   padding: 10px 14px;
@@ -323,8 +349,8 @@ main:focus-visible {
   border-color: color-mix(in srgb, var(--action) 12%, transparent);
   color: var(--action);
 }
-.badge.work .status-dot {
-  background: currentColor;
+.badge.idle .status-dot {
+  background: var(--online);
 }
 .badge.held {
   border-color: color-mix(in srgb, var(--action) 40%, var(--panel));
@@ -369,52 +395,53 @@ main:focus-visible {
   min-width: 34px;
   font-weight: 510;
 }
+.resource.warning span,
+.resource.full span {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--yellow);
+}
 .resource.full span {
   color: var(--red);
-  font-weight: 600;
+}
+.resource .icon {
+  width: 14px;
+  height: 14px;
+  stroke-width: 2;
 }
 meter {
   display: block;
   width: 72px;
-  height: 5px;
+  height: var(--meter-height, 5px);
   border: 0;
-  border-radius: 1.5px;
+  border-radius: 4px;
   overflow: hidden;
   background: var(--track);
   appearance: none;
-  /* Divide the scale into tenths without rounding the native fill value. */
-  mask-image: repeating-linear-gradient(90deg, #000 0 calc(10% - 1px), #0005 calc(10% - 1px) 10%);
 }
 meter::-webkit-meter-bar {
   border: 0;
   border-radius: inherit;
-  box-shadow: inset 0 1px 1.5px #0e15252b;
   background: var(--track);
-  height: 5px;
+  height: var(--meter-height, 5px);
 }
+/* Use the same thresholds as the warning icon, including exactly 85% and 95%. */
+.resource.warning {
+  --bar: var(--bar-warn);
+}
+.resource.full {
+  --bar: var(--bar-bad);
+}
+meter::-webkit-meter-even-less-good-value,
+meter::-webkit-meter-suboptimum-value,
 meter::-webkit-meter-optimum-value {
   background: var(--bar);
-  border-radius: 1.5px;
-  box-shadow: inset 0 1px #fff3, inset 0 -1px #081d441c;
-}
-meter::-webkit-meter-suboptimum-value {
-  background: var(--bar-warn);
-  border-radius: 3px;
-}
-meter::-webkit-meter-even-less-good-value {
-  background: var(--bar-bad);
-  border-radius: 3px;
+  border-radius: 4px;
 }
 meter::-moz-meter-bar {
   background: var(--bar);
   border-radius: inherit;
-  box-shadow: inset 0 1px #fff3, inset 0 -1px #081d441c;
-}
-meter:-moz-meter-sub-optimum::-moz-meter-bar {
-  background: var(--bar-warn);
-}
-meter:-moz-meter-sub-sub-optimum::-moz-meter-bar {
-  background: var(--bar-bad);
 }
 .unknown {
   color: var(--subtle);
@@ -422,10 +449,9 @@ meter:-moz-meter-sub-sub-optimum::-moz-meter-bar {
 
 /* Panels */
 .panel,
-.gateway-card,
-.fleet-summary {
+.overview-summary {
   border: 1px solid var(--border);
-  border-radius: 12px;
+  border-radius: 14px;
   background: var(--panel);
   box-shadow: var(--shadow);
   min-width: 0;
@@ -566,24 +592,6 @@ tbody tr:hover {
 }
 td strong {
   font-weight: 550;
-}
-.counters {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 4px;
-}
-.counter {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  font-size: 13px;
-  font-weight: 550;
-  font-variant-numeric: tabular-nums;
-}
-.counter.zero {
-  color: var(--subtle);
-  font-weight: 400;
 }
 .when {
   font-variant-numeric: tabular-nums;
@@ -988,28 +996,39 @@ textarea:focus {
 
 @media (max-width: 650px) {
   main {
-    padding-inline: 16px;
-    padding-block: 20px 32px;
+    padding: 14px 14px 24px;
   }
-  h1 {
-    font-size: 24px;
+  .page-heading h1 {
+    font-size: 23px;
+  }
+  .page-name {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0;
+    /* Reserve the snapshot age line while a page is loading. */
+    min-height: 46px;
   }
   #freshness {
-    display: none;
+    font-size: 12px;
+    line-height: 16px;
+    margin: 0;
   }
   .heading-actions {
     gap: 6px;
   }
   .heading-actions :is(.primary, .secondary:not(.square)) {
-    padding-inline: 10px;
+    padding-inline: 11px;
+    font-size: 13px;
+    margin: 0;
+    min-height: 44px;
   }
   .page-heading {
     flex-wrap: wrap;
-    gap: 12px 16px;
-    margin-bottom: 16px;
+    gap: 8px;
+    margin: 0 2px 14px;
   }
   #page-content {
-    gap: 12px;
+    gap: 14px;
   }
   .panel-heading {
     min-height: 44px;

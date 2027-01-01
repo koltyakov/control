@@ -1,83 +1,76 @@
-/* The color scheme still follows System / Light / Dark. Simple uses tokens.css
-   unchanged. Apply Prism at the root so dialogs and popovers share its palette. */
+/* Prism shares the layout and color mode with Simple. Menus and dialogs
+   inherit the palette, while the navy navigation has its own foregrounds. */
 :root[data-appearance="prism"] {
-  --bg: light-dark(#ebf5fc, #0b1726);
-  --panel: light-dark(#fff, #142235);
-  --text: light-dark(#10233b, #f0f7ff);
-  --muted: light-dark(#465e77, #afc4dc);
-  --subtle: light-dark(#566c83, #96afca);
-  --border: light-dark(#bed4e9, #324b68);
-  --row-border: light-dark(#e3edf6, #293c52);
-  --table-head: light-dark(#edf5fc, #1b3046);
-  --track: light-dark(#dce9f5, #354b63);
-  --action: light-dark(#045aaf, #97d1ff);
-  --action-soft: light-dark(#e1effe, #173e65);
-  --bar: linear-gradient(100deg, #125cc6, #0082bd);
-  --primary: linear-gradient(170deg, #1477db, #0852b3 77%, #044a99);
-  --shadow: 0 1px 2px #12325610, 0 5px 12px -7px #1f518844, 0 20px 40px -26px #285c9847;
-  --rail-hover: light-dark(#1e4d78, #17344d);
-  --rail-icon: light-dark(#e2efff, #c0d5ee);
-  --rail-selected: linear-gradient(115deg, #f5fbff, #bbdefd 84%, #d3f5ff);
-  --summary-title: light-dark(#14365b, #f4faff);
-  --summary-detail: light-dark(#314f6c, #d7ebfb);
-  --summary-icon: light-dark(#155a99, #afe1ff);
-  --summary-border: light-dark(#b1cfea, #406786);
-  --prism-band: linear-gradient(
-    108deg, light-dark(#d1e6fd, #284769), light-dark(#dcedff, #28547d) 54%, light-dark(#c2e5f8, #214f69)
-  );
-  --summary-heading:
-    linear-gradient(128deg, transparent 45%, light-dark(#ffffff61, #80dbff1a) 64%, transparent 64.4%),
-    linear-gradient(139deg, transparent 59%, #16589118 59.3%, transparent 72%),
-    linear-gradient(128deg, transparent 68%, #5cc8ff21 72%, transparent 72.2%),
-    var(--prism-band);
-  --prism-sheen: light-dark(#8ecaff32, #449def22);
-  --prism-edge: light-dark(#ffffffde, #93caff22);
-  --prism-surface: linear-gradient(110deg, transparent 30%, var(--prism-sheen) 105%), var(--panel);
+  --bg: light-dark(#e9f2ff, #091525);
+  --panel: light-dark(#fff, #111f32);
+  --text: light-dark(#102541, #f2f7ff);
+  --muted: light-dark(#495f7b, #afc3dc);
+  --subtle: light-dark(#586e8b, #95aecb);
+  --border: light-dark(#bfd3eb, #304765);
+  --row-border: light-dark(#dfebf7, #253b54);
+  --table-head: light-dark(#f2f7fe, #192b43);
+  --summary-icon: light-dark(#1a61bc, #8ddaff);
+  --summary-border: light-dark(#b5ceec, #3c587c);
+  --offline: light-dark(#becee3, #496582);
+  --action: light-dark(#115bc1, #86d3ff);
+  --action-soft: light-dark(#e0efff, #1e3c61);
+  --track: light-dark(#e1ecf8, #2a405b);
+  --bar: linear-gradient(100deg, light-dark(#255fe1, #648eff), light-dark(#0488c9, #54d8f6));
+  --bar-warn: light-dark(#c7750b, #ffba5c);
+  --yellow: light-dark(#995107, #ffc371);
+  --accent: light-dark(#06765d, #47d6b1);
+  --online: light-dark(#059676, #47d6b1);
+  --primary: linear-gradient(111deg, #2758db, #006dce);
+  --shadow:
+    inset 0 1px light-dark(#fffe, #badcff10), 0 2px 4px -2px light-dark(#173f7d1a, #01081066),
+    0 14px 32px -20px light-dark(#3464a644, #020813ad);
+  --platform-mark: light-dark(#293e59, #ebf6ff);
+  --key-face: linear-gradient(155deg, light-dark(white, #425b7a), light-dark(#f1f6fd, #2a3f59));
+  --key-edge: light-dark(#becde0, #536b85);
+  --key-shadow: inset 0 1px #ffffff38, inset 0 -3px light-dark(#cbd9eb, #1b2c42), 0 2px 3px -1px #08172c23;
+  --glint: light-dark(#ffffffc7, #88eaff69);
+  --shine:
+    linear-gradient(131deg, transparent 43%, #bdf6ff26 61.8%, var(--glint) 61.92%, #1359dd20 62.03%, transparent 71%),
+    linear-gradient(148deg, transparent 43%, #a4c4ff34 60%, #96eeff7d 60.12%, #145fcf22 60.25%, transparent 75%),
+    linear-gradient(119deg, transparent 55%, #47dfff3d 71.8%, var(--glint) 71.9%, #2445bb21 72.08%, transparent 80%),
+    linear-gradient(136deg, transparent 55%, #a48aff30 74.8%, #c5d9ff87 74.92%, #2b5ce424 75%, transparent 90%);
 
   &[data-theme="dark"] {
-    --bar: linear-gradient(105deg, #61a4ff, #51d7f5);
-    --rail-selected: linear-gradient(112deg, #164c89, #0e5a91 81%, #146999);
-    --shadow: 0 1px 3px #0003, 0 12px 28px -14px #020b17b3, inset 0 1px #aad9ff12;
     --input: #0b192a;
     --field-border: #3b5876;
   }
 
-  /* The first layers fade the diagonal reflections behind the page controls.
-     Optional artwork is on .content-scroll, above this default background. */
+  /* Optional artwork is on .content-scroll, above this default background. */
   & .app,
   & .background-choices [data-id="plain"] span:first-child {
-    --sky: light-dark(#d1e7fc, #0e2949);
-    --horizon: light-dark(#f4f9ff, #081627);
-    --glint: light-dark(#ffffffcf, #92e2ff9e);
     background:
-      radial-gradient(ellipse 36% 45% at 101% -8%, light-dark(#6acaff40, #0f70ac48), transparent),
-      linear-gradient(172deg, var(--sky) -12%, transparent 48%),
-      linear-gradient(180deg, var(--horizon), transparent 69%),
-      linear-gradient(128deg, transparent 50%, #b9e9ff32 57.85%, var(--glint) 57.94%, transparent 58.07%),
-      linear-gradient(128deg, transparent 57.97%, #0156b32b 58%, transparent 64%),
-      linear-gradient(138deg, transparent 58%, #4dbbff22 66.3%, #d1faff91 66.39%, #005eb02b 66.48%, transparent 72%),
-      linear-gradient(121deg, transparent 62%, #baf8ff35 70.9%, var(--glint) 71%, #008cd13b 71.13%, transparent 81%),
-      linear-gradient(148deg, transparent 65%, #117ed122 79.9%, light-dark(#ddffff61, #a6f3ff31) 80%, transparent 92%),
-      radial-gradient(ellipse 45% 45% at 81% 105%, light-dark(#d4fbff, #259ed4), transparent 82%),
-      linear-gradient(120deg, var(--sky), var(--horizon) 40%, light-dark(#b6ddff, #0b3768) 73%, light-dark(#87c7fa, #034780));
+      linear-gradient(175deg, transparent 5%, var(--bg) 40%, transparent 66%),
+      linear-gradient(126deg, transparent 37%, light-dark(#ffffff69, #8ecfff21) 48.8%, light-dark(#ffffffce, #67acff3d) 48.87%, #386ac118 48.96%, transparent 64%),
+      linear-gradient(141deg, transparent 25%, light-dark(#e0f8ff96, #6bc4fe26) 40%, light-dark(#fbfdffcf, #8aefff4f) 40.08%, #4c76f719 40.17%, transparent 55%),
+      linear-gradient(110deg, var(--bg) 17%, transparent 65%),
+      linear-gradient(174deg, transparent 0%, var(--bg) 41%, var(--bg) 58%, transparent 105%),
+      var(--shine),
+      radial-gradient(ellipse 37% 80% at 95% 110%, light-dark(#95e9ff, #0d719c), transparent),
+      linear-gradient(126deg, var(--bg) 30%, light-dark(#d1dafe, #243667) 50%, light-dark(#a2d2ff, #164d88) 70%, light-dark(#b8f3fc, #0d5978));
   }
-  & :is(.gateway-card, .fleet-summary) {
-    background: linear-gradient(175deg, var(--prism-sheen), transparent 85%), var(--panel);
+  & .overview-summary {
+    position: relative;
+    isolation: isolate;
+    border-color: light-dark(#ffffffd6, #7aade453);
+    background: linear-gradient(115deg, light-dark(#f8fcff, #142941) 6%, light-dark(#ecf4ff, #193356) 58%, light-dark(#dff4ff, #144567));
   }
-  & .workload {
-    border-left-color: light-dark(#bcd3e7, #36597a);
+  & .overview-summary::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    border-radius: inherit;
+    background: var(--shine);
+    opacity: 0.64;
+    mask-image: linear-gradient(168deg, black 12%, transparent 81%);
   }
-  & .fleet-summary::before,
-  & .gateway-card .summary-title {
-    box-shadow: inset 0 1px var(--prism-edge), inset 0 -1px var(--summary-border);
-  }
-  & .fleet-summary::before {
-    background: linear-gradient(128deg, transparent 77%, light-dark(#ffffff61, #81d9ff23) 92%, transparent 92.5%), var(--prism-band);
-  }
-  & :is(.panel-heading, .table-tools) {
-    background: var(--prism-surface);
-    border-radius: 11px 11px 0 0;
-    box-shadow: inset 0 1px var(--prism-edge);
+  & .gateway-metrics {
+    --track: light-dark(#cddff4, #354f70);
   }
   & .machine-count {
     background: var(--action-soft);
@@ -90,42 +83,81 @@
   & .state-filter [aria-pressed="true"] {
     background: light-dark(#fff, #205082);
     color: light-dark(#0b519d, #f2f9ff);
-    box-shadow: 0 1px 4px #061c3c22, inset 0 0 0 1px var(--prism-edge);
+    box-shadow: 0 1px 4px #061c3c22, inset 0 0 0 1px light-dark(#ffffffde, #93caff22);
   }
   & .primary {
     border-color: #0a4fa77d;
     box-shadow: inset 0 1px #ffffff52, inset 0 -1px #00255d4d, 0 2px 4px #042f651c, 0 5px 11px -4px #085bb255;
   }
-  & .heading-actions .secondary.square:not(:hover) {
-    background: linear-gradient(165deg, var(--panel), var(--table-head));
-    box-shadow: inset 0 1px var(--prism-edge), 0 2px 4px -2px #022f6433;
+  & #freshness:not(.delayed) {
+    color: light-dark(#234467, #deefff);
+  }
+  & .heading-actions :is(.secondary.square, .bell):not(:hover, [aria-expanded="true"]) {
+    color: var(--text);
+    background: light-dark(#f7fcffdb, #142e50d9);
+    border-color: light-dark(#fff9, #a4dfff3b);
+    box-shadow: 0 1px 3px #06182a1c;
   }
   @media (min-width: 961px) {
     & .console-header {
+      border: 0;
       background:
-        linear-gradient(180deg, transparent 59%, light-dark(#0b284a, #071526) 88%),
-        linear-gradient(139deg, transparent 65%, #248fec45 77.7%, #85dbff75 77.8%, transparent 78%),
-        linear-gradient(128deg, transparent 70%, #3caaff38 78%, #00153440 78.1%, transparent 86%),
-        radial-gradient(ellipse 150% 23% at 110% 78%, #0496da8c, transparent),
-        linear-gradient(158deg, light-dark(#124a81, #0f345a), light-dark(#0b2544, #061423) 52%, #093a6b);
-      border-color: #ffffff0e;
+        linear-gradient(var(--rail-shade, transparent), var(--rail-shade, transparent)),
+        linear-gradient(180deg, #0c2857 0%, #0d2143 41%, #0b21429e 60%, transparent 69%, #081936 87%),
+        linear-gradient(140deg, transparent 50%, #6df3ff88 63%, #b3faffbb 63.05%, #13219c4f 63.2%, transparent 76%),
+        linear-gradient(122deg, transparent 43%, #527dff60 58%, #8bccffcf 58.08%, #56abff33 58.22%, transparent 65%),
+        linear-gradient(154deg, transparent 50%, #b3acff29 70%, #b3e7ff90 70.1%, #09317188 70.2%, transparent 80%),
+        radial-gradient(ellipse 85% 28% at 120% 72%, #03b3da, transparent),
+        linear-gradient(140deg, #133565 48%, #10468d 66%, #1d348c);
       box-shadow: inset -1px 0 #b1dbff12;
     }
+    & :is(nav, .brand-row, .profile, .sidebar-gateway) {
+      --focus: #a6c6ff;
+      --hover: #1b4070;
+      --soft: #b7ddff21;
+      --border: #9ed5ff30;
+      --text: white;
+      --muted: #c1d4ee;
+      --subtle: #aac2e5;
+      --nav-text: #e3edfc;
+      --sidebar: #0d2143;
+      color: var(--text);
+    }
     & nav a.active {
-      background: linear-gradient(128deg, transparent 59%, #aff0ff2e 75%, transparent 75.7%), var(--rail-selected);
-      box-shadow: inset 0 1px #ffffff4a, inset 0 0 0 1px #bcecff33, 0 3px 8px -2px #00142742;
+      color: white;
+      background: linear-gradient(125deg, transparent 57%, #bceaff24 78%, transparent 78.5%),
+        linear-gradient(120deg, #224fc9 5%, #086fce 82%, #1189d9);
+      box-shadow: inset 0 1px #b1e7ff54, 0 2px 4px #08122517;
     }
-    & nav a.active .icon {
-      color: light-dark(#064f9c, #bdedff);
+    & nav a.active .nav-count {
+      background: #10275766;
+      color: white;
     }
-    & .sidebar-gateway {
-      border-color: #9ed5ff30;
+    /* More links can fall over the brightest part of the rail. */
+    & .console-header:has(#operator-nav:not([hidden])) {
+      --rail-shade: #08193666;
+    }
+    @media (max-height: 860px) {
+      & .console-header {
+        --rail-shade: #08193666;
+      }
     }
   }
   @media (max-width: 960px) {
-    --summary-heading: linear-gradient(128deg, transparent 38%, #87dfff1f 55%, transparent 55.5%), var(--prism-band);
+    & .app {
+      background: linear-gradient(115deg, var(--bg) 45%, light-dark(#c2e0ff, #173762));
+    }
     & .console-header {
-      background: linear-gradient(128deg, transparent 34%, var(--prism-sheen) 49%, transparent 49.5%), var(--prism-surface);
+      border: 0;
+      background: linear-gradient(110deg, #0d2147 23%, transparent 56%, #0a1c38 68%), var(--shine), #144889;
+    }
+    & .topbar > :is(.brand-row, [data-action="refresh"], .bell, .profile) {
+      --text: white;
+      --muted: white;
+      --soft: #244774;
+      --hover: #244774;
+      --focus: #a6c6ff;
+      color: white;
     }
   }
 }

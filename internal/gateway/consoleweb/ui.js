@@ -106,6 +106,7 @@ export const icons = {
   minus: '<path d="M5 12h14"/>',
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
   arrow: '<path d="M4 12h16m-6-6 6 6-6 6"/>',
+  next: '<path d="m9 6 6 6-6 6"/>',
   copy: '<rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/>',
   more: '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
   search: '<circle cx="10" cy="10" r="6"/><path d="m15 15 6 6"/>',
@@ -228,7 +229,8 @@ export function plural(count, noun) {
 // also has its own shape, so color is never the only difference.
 /** @type {Record<string, [string, string?]>} */
 const badgeStyles = {
-  Busy: ["work"],
+  Busy: ["work", "activity"],
+  Idle: ["idle"],
   Reserved: ["held", "lock"],
   Updating: ["held", "refresh"],
   Pending: ["held", "clock"],
@@ -250,11 +252,14 @@ export function toneBadge(label, tone = "", iconName = "") {
   return `<span class="badge ${esc(tone)}">${iconName ? icon(iconName) : '<span class="status-dot"></span>'}${esc(label)}</span>`;
 }
 // Only a disk can run out for good, so only its meter warns.
-/** @param {number | null | undefined} value @param {string} label @param {boolean} [limited] @returns {string} */
-export function meter(value, label, limited = false) {
+/** @param {number | null | undefined} value @param {string} label @param {boolean} [limited] @param {string} [displayValue] @returns {string} */
+export function meter(value, label, limited = false, displayValue) {
   if (value == null || !Number.isFinite(value))
     return '<span class="unknown">—<span class="sr-only">Unknown</span></span>';
-  return `<div class="resource${limited && value >= 95 ? " full" : ""}"><meter min="0" max="100"${limited ? ' low="85" high="95" optimum="0"' : ""} value="${Math.min(100, Math.max(0, value))}" aria-label="${esc(label)}"></meter><span>${Math.round(value)}%</span></div>`;
+  const warning = limited && value >= 85,
+    tone = warning ? (value >= 95 ? " full" : " warning") : "",
+    description = warning ? `${label}, low disk space` : label;
+  return `<div class="resource${tone}"><meter min="0" max="100"${limited ? ' low="85" high="95" optimum="0"' : ""} value="${Math.min(100, Math.max(0, value))}" aria-label="${esc(description)}"></meter><span>${warning ? icon("warning") : ""}${esc(displayValue ?? Math.round(value) + "%")}</span></div>`;
 }
 /** @param {string} title @param {string} description @param {string} [action] @returns {string} */
 export function empty(title, description, action = "") {

@@ -5,10 +5,17 @@ const styles = /** @type {const} */ ([
   "high bun", "waves and beard", "bob with bangs", "short curls", "knit hat", "side sweep", "headscarf", "side part and mustache",
   "bald", "bald with beard", "silver sides", "buzz cut", "afro", "twin puffs", "braids", "long waves",
   "locs", "spikes", "mohawk", "high ponytail", "baseball cap", "bucket hat", "bandana", "turban",
-  "flat top", "pompadour", "curtain bangs", "long straight hair",
+  "flat top", "pompadour", "curtain bangs", "long straight hair", "short waves",
 ]);
 /** @typedef {typeof styles[number]} Style */
+// These two styles share one grid position, including on shuffle.
+const turban = styles.indexOf("turban"), shortWaves = styles.indexOf("short waves");
+/** @type {Set<Style>} */
+const commonEarringStyles = new Set([
+  "high bun", "bob with bangs", "twin puffs", "braids", "long waves", "high ponytail", "long straight hair",
+]);
 const skinTones = ["#ffceb4", "#ffcf9b", "#f9b37b", "#e49066", "#cb7351", "#b55c40", "#9d503b", "#844232"];
+const lighterTones = [0, 1, 2, 3, 4];
 const hairColors = ["#262039", "#32233b", "#532d32", "#733735", "#c64b28", "#d99042", "#f8d687", "#f8f2e4"];
 // Background, shirt and accent.
 const outfits = [
@@ -44,7 +51,7 @@ function draw(pool, avoid) {
 // Every style moves to a different row without needing to retry random grids.
 /** @param {string[]} previous @returns {number[][]} */
 function styleRows(previous) {
-  const pool = styles.map((_, i) => i);
+  const pool = styles.map((_, i) => i).filter(i => i !== shortWaves);
   const offsets = Array.from({ length: 7 }, () => 1 + Math.floor(Math.random() * 3));
   return Array.from({ length: 4 }, (_, row) => offsets.map((offset, column) => {
     if (!previous.length) return draw(pool);
@@ -58,15 +65,25 @@ export function randomPeople(randomSeed, previous = []) {
   /** @type {Map<string, string>} */
   const people = new Map();
   for (const cuts of styleRows(previous)) {
-    // Eight tones and outfits for seven places leave a spare even after
-    // excluding this style's previous colors.
-    const tones = skinTones.map((_, i) => i), palettes = outfits.map((_, i) => i);
+    const darkSlot = Math.floor(Math.random() * cuts.length);
+    const palettes = outfits.map((_, i) => i);
+    let tones = lighterTones.slice();
     while (cuts.length) {
-      const cut = draw(cuts), old = last.get(cut);
-      const skin = draw(tones, old ? digit(old, 2) : undefined);
-      const outfit = draw(palettes, old ? digit(old, 4) : undefined);
       const bits = randomSeed();
-      const seed = "p2:" + cut.toString(16).padStart(2, "0") + skin + bits[3] + outfit + bits.slice(5);
+      let cut = draw(cuts);
+      if (cut === turban || cut === shortWaves) cut = parseInt(bits[0], 16) < 4 ? turban : shortWaves;
+      const old = last.get(cut);
+      // Leave a spare tone so we can always exclude this style's previous one.
+      if (tones.length < 2) tones = lighterTones.slice();
+      const skin = draw(cuts.length === darkSlot ? [5, 6, 7] : tones, old ? digit(old, 2) : undefined);
+      const outfit = draw(palettes, old ? digit(old, 4) : undefined);
+      const traits = bits.split("");
+      traits[2] = String(skin);
+      traits[4] = String(outfit);
+      // Set the earring digit only on new suggestions so saved portraits stay
+      // unchanged. Seven values of the final byte give a 2.73% chance.
+      if (!commonEarringStyles.has(styles[cut])) traits[6] = parseInt(bits.slice(-2), 16) < 7 ? "0" : "f";
+      const seed = "p2:" + cut.toString(16).padStart(2, "0") + traits.slice(2).join("");
       people.set(styles[cut], seed);
     }
   }
@@ -183,11 +200,14 @@ function hairline(style, hair, accent, shirt, skin) {
     case "high bun":
       return path(hair, "M16 45C7 38 12 25 20 23C23 15 33 12 40 16C54 10 76 26 63 44Q59 43 56 32Q46 34 39 26Q32 35 22 34L18 45Z") +
         line("M25 24q3-4 8-4M44 21q7-2 11 4", 2.5, "#ffffff40");
-    case "waves and beard":
-      return path(hair, "M16 40L12 26L18 26Q12 14 30 14L31 8Q38 15 48 11Q65 10 63 27Q70 32 63 43L56 29Q40 35 25 29L18 42Z") +
-        line("M25 23Q36 25 46 19", 3, "#ffffff50") +
+    case "short waves":
+    case "waves and beard": {
+      const waves = path(hair, "M16 40L12 26L18 26Q12 14 30 14L31 8Q38 15 48 11Q65 10 63 27Q70 32 63 43L56 29Q40 35 25 29L18 42Z") +
+        line("M25 23Q36 25 46 19", 3, "#ffffff50");
+      return style === "short waves" ? waves : waves +
         path(hair, "M18 46Q24 57 30 54Q40 50 50 54Q56 57 62 46Q64 67 40 68Q16 67 18 46Z") +
         oval(skin, 40, 56, 8, 4.5, 0);
+    }
     case "bob with bangs":
       return path(hair, "M15 39Q13 12 40 12Q67 12 65 39H51L48 30L46 39H25L23 32L21 39Z") + line("M21 29l7-6", 4, shirt);
     case "short curls":
@@ -211,7 +231,9 @@ function hairline(style, hair, accent, shirt, skin) {
 /** @param {string} seed @returns {string} */
 export function personImage(seed) {
   const classic = seed.startsWith("p1:");
-  const style = classic ? styles[digit(seed, 0) % 8] : styles[parseInt(seed.slice(3, 5), 16) % styles.length];
+  const cut = classic ? digit(seed, 0) % 8 : parseInt(seed.slice(3, 5), 16);
+  // Preserve the original p2 fallback for bytes outside the picker's range.
+  const style = styles[cut] ?? styles[cut % 28];
   // The remaining traits start immediately after the style in both formats.
   /** @param {number} index @returns {number} */
   const trait = index => digit(seed, classic ? index : index + 1);

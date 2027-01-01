@@ -1,35 +1,26 @@
 /* Overview */
 .overview-summary {
+  --summary-gap: 26px;
   display: grid;
-  grid-template-columns: 1fr minmax(514px, 1.08fr);
-  gap: 20px;
+  grid-template-columns: 0.94fr 1.06fr;
+  padding-block: 22px;
 }
 .gateway-card,
 .fleet-summary {
   display: grid;
-  border-top-color: var(--summary-border);
-  overflow: clip;
-  padding: 0 var(--panel-gutter) 15px;
+  min-width: 0;
+  padding-inline: var(--summary-gap);
 }
 .summary-title {
   display: flex;
   align-items: center;
   gap: 8px;
   min-width: 0;
-  padding-block: 7px;
-  color: var(--summary-title);
-  font-size: 14px;
-  font-weight: 600;
-  letter-spacing: -0.012em;
-}
-.fleet-summary::before,
-.gateway-card .summary-title {
-  margin-inline: calc(-1 * var(--panel-gutter));
-  background: var(--summary-heading);
-  box-shadow: inset 0 -1px var(--summary-border);
-}
-.gateway-card .summary-title {
-  padding-inline: var(--panel-gutter);
+  color: var(--text);
+  font-size: 15px;
+  font-weight: 590;
+  letter-spacing: -0.013em;
+  line-height: 21px;
 }
 .summary-title > .icon {
   width: 18px;
@@ -40,7 +31,8 @@
 .summary-title small {
   margin-left: auto;
   font-weight: 400;
-  color: var(--summary-detail);
+  color: var(--muted);
+  font-size: 13px;
   text-align: right;
   overflow-wrap: anywhere;
 }
@@ -48,90 +40,63 @@
   color: light-dark(#774000, #ffdc99);
 }
 .gateway-card {
-  container: gateway / inline-size;
+  border-left: 1px solid var(--summary-border);
   align-content: space-between;
-  row-gap: 29px;
-  padding-bottom: 13px;
+  row-gap: 12px;
 }
 .gateway-metrics {
   display: grid;
-  /* Long capacities can wrap without squeezing the CPU label or shifting its meter. */
-  grid-template-columns: 0.83fr 1fr 1fr;
-  align-items: end;
-  gap: 18px;
+  grid-template-columns: 0.76fr 1fr 1fr;
+  gap: 24px;
 }
-.metric-heading {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 8px;
-  color: var(--muted);
-  font-size: 12px;
-}
-.metric-heading strong {
-  color: var(--text);
-  text-align: right;
-  text-wrap: balance;
-  font-weight: 550;
-  font-variant-numeric: tabular-nums;
-}
-@container gateway (min-width: 476px) {
-  .metric-heading {
-    line-height: 18px;
-    font-size: 13px;
-  }
-  .metric-heading strong {
-    font-weight: 610;
-  }
-}
-@container gateway (max-width: 520px) {
-  .gateway-metrics {
-    gap: 12px;
-  }
-}
-@container gateway (max-width: 475px) {
-  .gateway-metrics {
-    grid-template-columns: 1fr;
-  }
-  .metric-heading {
-    margin-bottom: 4px;
-  }
+.gateway-metric {
+  display: grid;
+  grid-template-rows: auto 1fr;
+  gap: 2px;
+  min-width: 0;
 }
 .resource-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  white-space: nowrap;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 460;
 }
-.resource-label .icon {
-  width: 14px;
-  height: 14px;
-  stroke-width: 1.75;
+.gateway-metric .resource {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: 1fr auto;
+  gap: 9px;
+  font-size: 16px;
+  line-height: 20px;
 }
 .gateway-metric .resource span {
-  display: none;
+  grid-row: 1;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
 }
-.gateway-metric meter {
+.gateway-metric,
+.machine-table {
+  --meter-height: 6px;
+}
+.gateway-metric meter,
+.metric-empty,
+.machine-table meter {
   width: 100%;
 }
 .metric-empty {
-  height: 5px;
+  height: var(--meter-height);
   background: var(--track);
   border-radius: 3px;
 }
 
 /* Fleet summary */
 .fleet-summary {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: 1.12fr 1fr;
   grid-template-rows: auto 1fr auto;
-  font-variant-numeric: tabular-nums;
+  padding-right: 0;
 }
 /* Share the heading row so both columns grow when either label wraps. */
-.fleet-summary::before {
-  content: "";
-  grid-area: 1 / 1 / 2 / -1;
-}
 .availability,
 .workload {
   display: grid;
@@ -141,7 +106,7 @@
 }
 .availability {
   grid-column: 1;
-  padding-right: 22px;
+  padding-right: var(--summary-gap);
 }
 .fleet-summary .summary-title {
   container: summary / inline-size;
@@ -163,18 +128,38 @@
 .availability-links,
 .workload > .stat-value {
   align-self: center;
-  margin-top: 17px;
+  margin-top: 11px;
 }
 .availability-links .stat-value,
 .workload .stat-value {
-  font-size: 26px;
-  letter-spacing: -0.025em;
+  font-size: 31px;
+  letter-spacing: -0.035em;
   line-height: 1.15;
-  font-weight: 640;
+  font-weight: 600;
 }
-.availability .stat {
+.availability-links .stat {
+  position: relative;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
   white-space: nowrap;
-  font-size: 13px;
+  font-size: 14px;
+}
+.availability-links .icon,
+.workload small .icon {
+  display: inline-block;
+  color: var(--action);
+  width: 14px;
+  height: 14px;
+  stroke-width: 2;
+}
+.availability-links .icon {
+  align-self: center;
+  margin: 11px 0 0 -4px;
+}
+.workload small .icon {
+  vertical-align: -3px;
+  margin-left: 3px;
 }
 .availability .badge.held {
   margin-left: auto;
@@ -183,7 +168,7 @@
   background: var(--panel);
   font-size: 12px;
   font-weight: 600;
-  line-height: 18px;
+  line-height: 17px;
 }
 .availability .badge:hover {
   border-color: currentColor;
@@ -198,20 +183,24 @@
   }
 }
 @container summary (max-width: 200px) {
-  .summary-title > .icon {
+  .availability .summary-title > .icon {
     display: none;
   }
 }
 @container summary (max-width: 175px) {
+  .workload .summary-title > .icon {
+    display: none;
+  }
   .availability .badge.held {
     padding-inline: 3px;
     font-size: 11px;
   }
 }
-.availability-links [data-filter="offline"] {
+.availability-links [data-filter="offline"]:not(:hover) {
   color: var(--muted);
 }
-.availability a:hover {
+.availability a:hover,
+.workload:hover small {
   text-decoration: underline;
   text-underline-offset: 3px;
 }
@@ -225,6 +214,13 @@
   border-radius: 4px;
   background: var(--track);
 }
+.availability .availability-bar {
+  gap: 4px;
+}
+.availability-bar span {
+  flex: 1;
+  border-radius: 2px;
+}
 .availability-bar svg {
   /* Keep a single outage visible even in a fleet of hundreds. */
   min-width: 6px;
@@ -232,7 +228,7 @@
   border-radius: 4px;
 }
 .availability-bar .online {
-  background: var(--accent);
+  background: var(--online);
 }
 .availability-bar .restarting {
   background: var(--bar-warn);
@@ -244,36 +240,12 @@
   background: var(--bar-bad);
 }
 .availability-bar .offline {
-  background: color-mix(in srgb, var(--muted) 50%, var(--track));
-}
-/* Align headings and meters when the summary panels sit side by side. */
-@media (min-width: 1211px) {
-  .gateway-card {
-    row-gap: 15px;
-    padding-bottom: 15px;
-  }
-  @container gateway (min-width: 476px) {
-    .metric-heading {
-      display: grid;
-      gap: 1px;
-      margin-bottom: 6px;
-      font-size: 12px;
-    }
-    .metric-heading strong {
-      font-size: 17px;
-      text-align: left;
-      line-height: 23px;
-      letter-spacing: -0.015em;
-    }
-  }
-  .availability .availability-bar {
-    height: 5px;
-  }
+  background: var(--offline);
 }
 .workload {
   grid-column: 2;
   border-left: 1px solid var(--summary-border);
-  padding-left: 22px;
+  padding-inline: var(--summary-gap);
 }
 .workload:focus-visible {
   outline-offset: -2px;
@@ -282,15 +254,31 @@
   display: block;
   margin-top: 2px;
   font-size: 13px;
+  line-height: 18px;
   font-weight: 400;
   color: var(--muted);
 }
+.overview-summary + .panel .panel-heading {
+  min-height: 62px;
+}
+.overview-summary + .panel h2 {
+  font-size: 18px;
+}
+.overview-summary + .panel .panel-heading a {
+  font-size: 14px;
+  gap: 7px;
+}
+.overview-summary + .panel .panel-heading .icon {
+  width: 16px;
+  height: 16px;
+  stroke-width: 1.8;
+}
 .machine-count {
   display: inline-block;
-  vertical-align: 1px;
+  vertical-align: 2px;
   margin-left: 4px;
   padding: 1px 8px;
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
   letter-spacing: normal;
   border-radius: 6px;
@@ -310,13 +298,20 @@
   font-weight: inherit;
 }
 .sort-button > .icon {
-  width: 14px;
-  height: 14px;
   stroke-width: 1.75;
 }
 .sort-button > span {
   color: var(--subtle);
   opacity: 0;
+  transform: rotate(-90deg);
+}
+.sort-button > .down {
+  transform: rotate(90deg);
+}
+.sort-button span .icon {
+  width: 14px;
+  height: 14px;
+  stroke-width: 2;
 }
 .sort-button:hover,
 .sort-button.sorted {
@@ -343,39 +338,61 @@
 }
 @media (min-width: 651px) {
   .machine-table tbody :focus {
-    scroll-margin-top: 46px;
+    scroll-margin-top: 57px;
   }
-  /* Hang padded badges outside the status text column. */
-  .machine-table .badge:is(.work, .wait) {
-    margin-left: -8px;
-  }
-  .machine-table .badge.held {
-    margin-left: -10px;
-    padding-inline: 7px;
-    gap: 4px;
-  }
-  .machine-table .resource {
-    line-height: 22px;
+  .machine-table.has-gpus :is(th, td):not(:first-child, .machine-actions) {
+    padding-inline: 5px;
   }
 }
 :where(.machine-table .status-column) .badge {
   color: var(--muted);
 }
+.status-column .badge {
+  padding: 0;
+  border: 0;
+  background: none;
+  vertical-align: top;
+  gap: 7px;
+  font-size: 14px;
+  font-weight: 550;
+  line-height: 21px;
+}
+.status-column .badge.work {
+  font-weight: 600;
+}
+.status-column .badge .icon {
+  width: 16px;
+  height: 16px;
+  stroke-width: 2;
+}
+.counters {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+}
+.counter {
+  font-size: 14px;
+  font-weight: 530;
+  font-variant-numeric: tabular-nums;
+}
+.counter.zero {
+  color: var(--subtle);
+  font-weight: 420;
+}
 .counter-heads {
-  text-align: center;
-  margin-top: 1px;
-  font-size: 11px;
+  margin-top: 2px;
+  font-size: 12px;
   font-weight: 500;
 }
-/* Keep the sort arrow out of the centered connection heading. */
-.sort-button[data-sort="peers"] {
+/* Sorting should not shift the centered peer and tunnel counts. */
+.sort-button:is([data-sort="peers"], [data-sort="tunnels"]) {
   display: flex;
   position: relative;
   margin-inline: auto;
 }
-.sort-button[data-sort="peers"] > span {
+.sort-button:is([data-sort="peers"], [data-sort="tunnels"]) > span {
   position: absolute;
-  left: calc(100% + 5px);
+  left: 100%;
 }
 .machine-table tr:hover :is(.counter.zero, .unknown) {
   color: var(--muted);
@@ -383,15 +400,17 @@
 /* Leave the name the remaining space. Live text must not resize the tracks. */
 .machine-table table {
   table-layout: fixed;
-  min-width: 920px;
+  min-width: 940px;
 }
 .machine-table.has-gpus table {
-  min-width: 990px;
+  min-width: 1040px;
 }
 .machine-table :is(th, td) {
-  padding-inline: 7px;
+  padding-inline: 12px;
 }
 .machine-table th {
+  height: 53px;
+  font-size: 13px;
   font-weight: 550;
   line-height: 1.3;
   /* A collapsed border scrolls away with the table. */
@@ -399,36 +418,84 @@
   box-shadow: inset 0 -1px var(--border);
 }
 .machine-table td {
-  padding-block: 11px;
+  padding-block: 16px;
 }
 .machine-table .actions-track {
-  width: 46px;
+  width: 52px;
+}
+.machine-table .machine-actions {
+  padding-left: 0;
+}
+.machine-menu-button .icon {
+  width: 18px;
+  height: 18px;
 }
 .machine-table .status-track {
-  width: 11%;
+  width: 12%;
 }
 .machine-table .peers-track {
-  width: 13%;
+  width: 10.5%;
+}
+.machine-table .tunnels-track {
+  width: 74px;
+}
+.machine-table :is(.peers-column, .tunnels-column, th:has([data-sort="peers"], [data-sort="tunnels"])) {
+  text-align: center;
+  padding-inline: 5px;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .machine-table .cpu-track,
-.machine-table .gpu-track,
 .machine-table .memory-track,
 .machine-table .disk-track {
-  width: 13.5%;
+  width: 14%;
 }
 .machine-table.has-gpus .cpu-track {
   width: 10%;
 }
-.machine-table.has-gpus :is(.peers-track, .gpu-track, .memory-track, .disk-track) {
+.machine-table.has-gpus :is(.gpu-track, .memory-track, .disk-track) {
   width: 12%;
 }
-.machine-table .resource {
+.machine-table .reading {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 9px 4px;
+  font-size: 14px;
+  line-height: 20px;
+  letter-spacing: -0.01em;
+  font-variant-numeric: tabular-nums;
+}
+/* Share a line with capacity on desktop and the resource name on phones. */
+.reading .resource {
+  display: contents;
+  font-size: inherit;
+}
+.reading .resource span {
+  font-weight: 595;
+  min-width: 0;
+}
+.reading meter {
+  grid-row: 2;
+  grid-column: 1 / -1;
+}
+.reading .metric-label {
+  display: none;
+}
+.machine-table .reading small {
+  text-align: right;
+  font-size: 12px;
+  line-height: 16px;
+  margin: 0;
+  letter-spacing: -0.005em;
+}
+.gpu-usage .resource {
   gap: 6px;
 }
-.machine-table .resource span {
+.gpu-usage .resource span {
   text-align: right;
 }
-.machine-table meter,
+.machine-table .gpu-usage meter,
 .machine-drawer .metadata meter {
   flex: 1;
   min-width: 0;
@@ -441,7 +508,7 @@
 .machine-cell {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 14px;
 }
 .machine-text {
   flex: 1;
@@ -449,7 +516,7 @@
 }
 .machine-table .machine-platform {
   display: flex;
-  gap: 4px;
+  gap: 3px;
   white-space: nowrap;
 }
 .machine-platform > span {
@@ -636,10 +703,10 @@
   background: transparent;
   color: var(--text);
   padding: 0;
-  font-size: 15px;
+  font-size: 15.5px;
   line-height: 21px;
-  letter-spacing: -0.02em;
-  font-weight: 665;
+  letter-spacing: -0.014em;
+  font-weight: 615;
   text-align: left;
 }
 tr:hover .machine-name {
@@ -647,7 +714,9 @@ tr:hover .machine-name {
 }
 .machine-table small {
   display: block;
-  margin-top: 2px;
+  margin-top: 3px;
+  line-height: 18px;
+  font-size: 13px;
 }
 .machine-table small:not(.warn-text) {
   color: var(--muted);
@@ -678,18 +747,32 @@ tr:hover .machine-name {
 }
 
 @media (max-width: 1330px) {
-  .availability {
-    padding-right: 14px;
+  .overview-summary {
+    --summary-gap: 16px;
   }
-  .workload {
-    padding-left: 14px;
+  .gateway-metrics {
+    gap: 16px;
   }
 }
 
 @media (max-width: 1210px) {
   .overview-summary {
     grid-template-columns: 1fr;
-    gap: 12px;
+    padding: 16px var(--summary-gap);
+  }
+  .fleet-summary {
+    padding: 0;
+    grid-template-columns: 1.08fr 1fr;
+  }
+  .workload {
+    padding-right: 0;
+  }
+  .gateway-card {
+    padding: 12px 0 0;
+    margin-top: 12px;
+    border-left: 0;
+    border-top: 1px solid var(--summary-border);
+    row-gap: 9px;
   }
 }
 @media (max-width: 1200px) {
@@ -699,42 +782,88 @@ tr:hover .machine-name {
 }
 
 @media (max-width: 650px) {
-  .gateway-card,
-  .fleet-summary {
-    padding-bottom: 11px;
+  .overview-summary {
+    padding-top: 14px;
   }
-  .gateway-card {
-    row-gap: 14px;
+  .gateway-metrics {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 17px;
   }
-  .fleet-summary {
-    grid-template-columns: minmax(176px, 1fr) minmax(0, 1fr);
+  .gateway-metric {
+    gap: 1px;
+  }
+  .resource-label {
+    font-size: 12px;
+    line-height: 16px;
+  }
+  .gateway-metric .resource {
+    gap: 6px;
+    font-size: 13px;
+    line-height: 17px;
   }
   .summary-title {
-    gap: 6px;
-    min-height: 34px;
-    font-size: 13px;
+    gap: 5px;
+    font-size: 14px;
+    line-height: 19px;
+  }
+  .summary-title > .icon {
+    width: 16px;
+    height: 16px;
   }
   .availability .summary-title {
     gap: 4px;
   }
   .summary-title small {
-    font-size: 11px;
+    font-size: 12px;
   }
   .availability-links .stat-value,
   .workload .stat-value {
-    font-size: 21px;
-    line-height: 25px;
+    font-size: 24px;
+    line-height: 29px;
   }
-  .availability .stat,
+  .availability-links .stat,
   .workload small {
     font-size: 12px;
   }
+  .availability-links .stat {
+    gap: 4px;
+    min-height: 30px;
+  }
+  .availability-links .stat::before {
+    content: "";
+    position: absolute;
+    inset: -7px -3px;
+  }
+  .availability-links .icon {
+    width: 13px;
+    height: 13px;
+    margin: 9px 0 0 -3px;
+  }
   .availability-links,
   .workload > .stat-value {
-    margin-top: 11px;
+    margin-top: 4px;
   }
-  .availability-bar {
-    margin-bottom: 3px;
+  .availability .availability-bar {
+    height: 6px;
+    gap: 3px;
+    margin-bottom: 4px;
+  }
+  .overview-summary + .panel .panel-heading {
+    min-height: 48px;
+    padding-block: 0;
+  }
+  .overview-summary + .panel h2 {
+    font-size: 15px;
+  }
+  .overview-summary + .panel .panel-heading a {
+    font-size: 13px;
+    min-height: 44px;
+  }
+  .machine-count {
+    font-size: 12px;
+    padding: 0 6px;
+    margin-left: 2px;
+    vertical-align: 1px;
   }
   .table-tools:has(#machine-search) .search {
     flex: 1;
@@ -777,13 +906,15 @@ tr:hover .machine-name {
   .machine-table thead {
     display: none;
   }
-  /* Name, then state, then the readings, each on its own line. */
+  /* The name and status share the top row. Let either grow for additional
+     context icons, proxy labels, or work details before placing the meters. */
   .machine-table tr {
+    --status-width: max(124px, 35%);
     position: relative;
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 2px 14px;
-    padding: 13px 16px 14px;
+    gap: 10px 17px;
+    padding: 14px 16px 15px;
     border-top: 1px solid var(--border);
   }
   .machine-table tr:first-child {
@@ -796,79 +927,90 @@ tr:hover .machine-name {
     padding: 0;
     min-width: 0;
   }
-  .machine-table .name-column {
-    grid-column: 1 / -1;
-    width: auto;
+  .machine-table tr :is(.name-column, .status-column) {
+    grid-area: 1 / 1 / 2 / -1;
   }
   .machine-table tr td.name-column {
-    padding: 0 36px 0 46px;
+    min-height: 42px;
+    padding: 0 var(--status-width) 0 47px;
+  }
+  .machine-table .machine-name {
+    font-size: 15px;
+  }
+  .machine-title {
+    gap: 2px 5px;
   }
   .machine-table .machine-drag-handle {
     position: absolute;
     top: 16px;
     left: 16px;
   }
-  .machine-table .machine-platform {
-    display: none;
-  }
   .machine-table tr td.status-column {
-    grid-column: 1 / -1;
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 2px 8px;
-    padding-top: 2px;
-    padding-left: 46px;
+    justify-self: end;
+    max-width: var(--status-width);
+    text-align: right;
+    padding-right: 26px;
   }
-  .machine-table .status-column small {
-    margin: 0;
+  .status-column .badge {
+    gap: 5px;
     font-size: 13px;
+  }
+  .machine-table .status-column small,
+  .machine-table .machine-platform {
+    margin-top: 1px;
+    font-size: 12px;
+    line-height: 17px;
   }
   .machine-table .machine-actions {
     position: absolute;
-    top: 11px;
-    right: 6px;
+    top: 13px;
+    right: 0;
     width: auto;
   }
   .machine-table .machine-menu-button {
     min-width: 44px;
     min-height: 44px;
+    justify-content: flex-end;
+    padding-right: 12px;
   }
-  .machine-table tr td.resource-column {
-    margin-top: 9px;
+  .machine-table .reading {
+    gap: 5px 1px;
+    line-height: 17px;
+    font-size: 13px;
+    grid-template-columns: minmax(0, 1fr) auto;
   }
-  .machine-table .resource {
+  .reading .metric-label {
+    display: block;
+    color: var(--muted);
     font-size: 12px;
+    font-weight: 450;
   }
-  .machine-table .resource span {
-    min-width: 31px;
+  .machine-table,
+  .gateway-metric {
+    --meter-height: 5px;
   }
-  .machine-table .resource-column small {
+  .machine-table .gpu-usage small {
     margin-top: 0;
+    font-size: 12px;
   }
   .machine-table .gpu-column {
     grid-column: 1 / -1;
     order: 1;
   }
-  .machine-table .connection-column,
-  .machine-table .gpu-column:has(> .unknown),
-  .machine-table :is(.cpu-column, .memory-column, .disk-column) small,
-  /* Without readings there is nothing under three dashes. */
-  .machine-table tr:not(:has(meter)) .resource-column {
+  .machine-table tr td:is(.peers-column, .tunnels-column),
+  .machine-table tr td.gpu-column:has(> .unknown),
+  .machine-table .reading small,
+  /* Keep inventory-only accelerators even when all live readings are absent. */
+  .machine-table tr:not(:has(meter)) td.resource-column:not(.gpu-column) {
     display: none;
   }
-  .resource-column::before {
+  .gpu-column::before {
     content: attr(data-label);
     display: block;
     margin-bottom: 4px;
     color: var(--muted);
     font-size: 12px;
     font-weight: 500;
-  }
-  .machine-table meter {
-    width: 100%;
-    max-width: 120px;
-    mask-image: repeating-linear-gradient(90deg, #000 0 calc(10% - 0.75px), #0007 calc(10% - 0.75px) 10%);
   }
 }
 
@@ -881,7 +1023,7 @@ tr:hover .machine-name {
     gap: 10px;
     &::before {
       /* Align the meter with Memory in the three-column row above. */
-      flex: 0 0 calc((100% - 28px) / 3 + 4px);
+      flex: 0 0 calc((100% - 34px) / 3 + 7px);
       margin: 0;
     }
     & .gpu-usage {
@@ -893,12 +1035,17 @@ tr:hover .machine-name {
     & .resource {
       flex: 1;
     }
-    & meter {
-      max-width: none;
-    }
   }
 }
 
+@media (max-width: 374px) {
+  .overview-summary {
+    --summary-gap: 12px;
+  }
+  .gateway-metrics {
+    gap: 8px;
+  }
+}
 @media (max-width: 360px) {
   .fleet-summary {
     grid-template-columns: 1fr;
@@ -911,23 +1058,35 @@ tr:hover .machine-name {
   }
   .workload {
     grid-area: 4 / 1;
-    display: block;
-    margin-top: 14px;
-    padding: 12px 0 0;
+    grid-template-rows: auto auto;
+    grid-template-columns: 1fr auto;
+    margin-top: 10px;
+    padding: 10px 0 0;
     border-left: none;
     border-top: 1px solid var(--border);
   }
-  .workload .summary-title {
-    min-height: 0;
-    padding: 0 0 10px;
-    color: var(--text);
+  .workload .stat-value {
+    grid-area: 1 / 2 / 3;
+    margin: 0;
   }
-  .workload .summary-title .icon {
-    color: var(--action);
+  .overview-summary + .panel .panel-heading {
+    padding-inline: 12px;
+    gap: 6px;
+  }
+  .overview-summary + .panel .panel-heading a {
+    gap: 4px;
+    font-size: 12px;
   }
   .machine-table tr {
+    --status-width: 116px;
     column-gap: 10px;
     padding-inline: 12px;
+  }
+  .machine-table .reading {
+    font-size: 12px;
+  }
+  .reading .metric-label {
+    font-size: 11px;
   }
   .machine-table .machine-drag-handle {
     left: 12px;

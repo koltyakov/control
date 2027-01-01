@@ -77,13 +77,15 @@ function hostStatusContext(node) {
 export function workSummary(node) {
   const w = node.work;
   if (!w) return node.activeCount + " active";
+  const tunnels = tunnelCount(node);
   const parts = [
     w.tasks && plural(w.tasks, "task"),
     w.exec && plural(w.exec, "exec session"),
     w.transfers && plural(w.transfers, "transfer"),
     w.other && plural(w.other, "operation"),
+    tunnels && plural(tunnels, "tunnel"),
   ].filter(Boolean);
-  return parts.join(" · ") || (tunnelCount(node) ? "Tunnels only" : "");
+  return parts.join(", ") || node.activeCount + " active";
 }
 /** @param {Machine} node @returns {number} */
 export function tunnelCount(node) {
@@ -118,17 +120,20 @@ export function tunnelText(node) {
       .join(" · ") + (tunnelCount(node) === 1 ? " tunnel" : " tunnels")
   );
 }
-// Three fixed counters keep every row's shape stable as connections come and
-// go: direct peers, relayed peers (TURN or gateway relay), and tunnels. A peer
-// whose route is unknown is not counted as direct.
+// Peers and tunnels have independent totals. Unknown routes count toward
+// the peer sort, but never appear as direct or relayed connections.
 /** @param {Machine} node @returns {string} */
-function connectionCell(node) {
+function connectionCells(node) {
   const r = node.online ? node.connectionRoutes : null,
     t = node.online ? node.tunnels : null;
   /** @param {string} label @param {number | null} value @param {string} title @returns {string} */
   const counter = (label, value, title) =>
     `<span class="counter${value ? "" : " zero"}" title="${esc(title)}"><span class="sr-only">${label} </span>${value ?? "–"}</span>`;
-  return `<div class="counters">${counter("Direct peers", r ? r.direct : null, r ? `Direct peers: ${r.direct}` : "Direct peers: not reported")}${counter("Relayed peers", r ? r.turn + r.relay : null, r ? `Relayed peers: ${r.turn} TURN, ${r.relay} gateway relay` : "Relayed peers: not reported")}${counter("Tunnels", t ? t.forward + t.reverse : null, t ? `Tunnels: ${t.forward} forward, ${t.reverse} reverse` : "Tunnels: not reported")}</div>${r?.unknown ? `<small>${plural(r.unknown, "unknown route")}</small>` : ""}`;
+  return `<td class="peers-column"><div class="counters">
+    ${counter("Direct peers", r ? r.direct : null, r ? `Direct peers: ${r.direct}` : "Direct peers: not reported")}
+    ${counter("Relayed peers", r ? r.turn + r.relay : null, r ? `Relayed peers: ${r.turn} TURN, ${r.relay} gateway relay` : "Relayed peers: not reported")}
+    </div>${r?.unknown ? `<small>${plural(r.unknown, "unknown route")}</small>` : ""}</td>
+    <td class="tunnels-column">${counter("Tunnels", t ? tunnelCount(node) : null, t ? `Tunnels: ${t.forward} forward, ${t.reverse} reverse` : "Tunnels: not reported")}</td>`;
 }
 /** @param {Machine} node @returns {string} */
 export function platformText(node) {
@@ -202,13 +207,18 @@ export function proxyChips(node) {
 const machineColumns = [
   ["Machine", "name"],
   ["Status", "status"],
-  ["Connections", "peers"],
+  ["Peers", "peers"],
+  ["Tunnels", "tunnels"],
   ["CPU", "cpu", "cpu"],
   ["GPU/NPU", "gpu", "cpu"],
   ["Memory", "memory", "memory"],
   ["Disk", "disk", "disk"],
   ["Actions", "actions"],
 ];
+/** @param {string} key @returns {boolean} */
+function defaultDescending(key) {
+  return key !== "name" && key !== "status";
+}
 /** @param {string[]} rows @param {boolean} showGPUs @returns {string} */
 function machineTable(rows, showGPUs) {
   const columns = machineColumns.filter(([, key]) => key !== "gpu" || showGPUs),
@@ -216,8 +226,11 @@ function machineTable(rows, showGPUs) {
     head = columns
     .map(([label, key, resourceIcon]) => {
       if (key === "actions") return `<th scope="col"><span class="sr-only">${label}</span></th>`;
-      const selected = state.sort === key;
-      return `<th scope="col" aria-sort="${selected ? (state.descending ? "descending" : "ascending") : "none"}"><button class="sort-button${selected ? " sorted" : ""}" data-action="sort" data-sort="${key}">${resourceIcon ? icon(resourceIcon) : ""}${label}<span aria-hidden="true">${selected ? (state.descending ? "↓" : "↑") : "↕"}</span></button>${key === "peers" ? '<span class="counters counter-heads" aria-hidden="true"><span>Direct</span><span>Relay</span><span>Tunnel</span></span>' : ""}</th>`;
+      const selected = state.sort === key,
+        descending = selected ? state.descending : defaultDescending(key);
+      return `<th scope="col" aria-sort="${selected ? (descending ? "descending" : "ascending") : "none"}">
+        <button class="sort-button${selected ? " sorted" : ""}" data-action="sort" data-sort="${key}">${resourceIcon ? icon(resourceIcon) : ""}${label}<span class="${descending ? "down" : "up"}">${icon("arrow")}</span></button>
+        ${key === "peers" ? '<span class="counters counter-heads" aria-hidden="true"><span>Direct</span><span>Relay</span></span>' : ""}</th>`;
     })
     .join("");
   return `<div id="machine-table" class="table-wrap machine-table${showGPUs ? " has-gpus" : ""}" role="region" aria-label="Machines" tabindex="0"><table><colgroup>${tracks}</colgroup><thead><tr>${head}</tr></thead><tbody>${rows.join("")}</tbody></table></div>`;
@@ -299,6 +312,8 @@ export function sortedMachines(nodes) {
           : null;
       case "peers":
         return metrics.online ? peerCount(metrics) : null;
+      case "tunnels":
+        return metrics.online && metrics.tunnels ? tunnelCount(metrics) : null;
       case "disk": {
         const disk = metrics.online ? diskUsage(metrics.system) : null;
         return percent(disk?.usedBytes, disk?.totalBytes);
@@ -354,6 +369,13 @@ export function customSortedMachines(nodes) {
   );
 }
 
+/** @param {"CPU" | "Memory" | "Disk"} name @param {number | null | undefined} value @param {string} detail @returns {string} */
+function resourceCell(name, value, detail) {
+  return `<td class="resource-column ${name.toLowerCase()}-column"><div class="reading">
+    <span class="metric-label">${name}</span>${meter(value, name + " utilization", name === "Disk")}
+    ${detail ? `<small>${esc(detail)}</small>` : ""}
+  </div></td>`;
+}
 /** @param {MachineGroup[]} nodes @param {boolean} showGPUs @returns {string[]} */
 function machineRows(nodes, showGPUs) {
   return nodes.map((n) => {
@@ -375,11 +397,11 @@ function machineRows(nodes, showGPUs) {
           <small class="machine-platform"><span>${metrics.id === n.id ? "" : "Metrics from System · "}${esc(osName(n.os))} · ${esc(n.system?.arch || n.software?.arch || "Unknown")}</span><span class="machine-version" title="${esc(version)}"> · ${esc(version)}</span></small>
         </div></div></td>
       <td class="status-column">${badge(machineState(n))}${detail ? `<small${detail === noReport ? ' class="warn-text"' : ""}>${esc(detail)}</small>` : ""}</td>
-      <td class="resource-column connection-column" data-label="Connections">${connectionCell(metrics)}</td>
-      <td class="resource-column cpu-column" data-label="CPU">${meter(sys?.cpuUsagePercent, "CPU utilization")}${metrics.system?.logicalCPUs ? `<small>${plural(metrics.system.logicalCPUs, "core")}</small>` : ""}</td>
+      ${connectionCells(metrics)}
+      ${resourceCell("CPU", sys.cpuUsagePercent, metrics.system?.logicalCPUs ? plural(metrics.system.logicalCPUs, "core") : "")}
       ${gpuColumn}
-      <td class="resource-column memory-column" data-label="Memory">${meter(memory, "Memory utilization")}${memory == null ? "" : `<small>${capacity(sys.memoryUsedBytes, sys.memoryTotalBytes)}</small>`}</td>
-      <td class="resource-column disk-column" data-label="Disk">${meter(diskPercent, "Disk utilization", true)}${diskPercent == null ? "" : `<small>${capacity(disk.usedBytes, disk.totalBytes)}</small>`}</td>
+      ${resourceCell("Memory", memory, memory == null ? "" : capacity(sys.memoryUsedBytes, sys.memoryTotalBytes))}
+      ${resourceCell("Disk", diskPercent, diskPercent == null ? "" : capacity(disk.usedBytes, disk.totalBytes))}
       <td class="machine-actions"><button class="icon-button machine-menu-button" data-action="machine-menu" data-id="${esc(n.id)}" aria-label="Actions for ${esc(n.name)}" aria-haspopup="menu" aria-controls="machine-menu" aria-expanded="false">${icon("more")}</button></td>
     </tr>`;
   });
@@ -508,7 +530,7 @@ function machinePanel(overview) {
       );
   if (overview)
     return panel(
-      `Online <span class="machine-count">${rows.length}</span>`,
+      `Online machines <span class="machine-count">${rows.length}</span>`,
       body,
       all.length
         ? `<a href="#machines" data-action="filter-machines" data-filter="all">All ${plural(all.length, "machine")}${icon("arrow")}</a>`
@@ -535,16 +557,30 @@ function gatewayPanel() {
     uptime !== "Unknown" && "Up " + esc(uptime),
     sampleStale && `<span class="warn-text">Sampled ${esc(sampled)} ago</span>`,
   ].filter(Boolean);
-  /** @param {string} name @param {string} resourceIcon @param {number | null | undefined} value @param {string} text @returns {string} */
-  const metric = (name, resourceIcon, value, text) =>
-    `<div class="gateway-metric"><div class="metric-heading"><span class="resource-label">${icon(resourceIcon)}${esc(name)}</span><strong>${esc(text)}</strong></div>${value == null ? '<div class="metric-empty" aria-hidden="true"></div>' : meter(value, name, true)}</div>`;
+  /** @param {string} name @param {number | null | undefined} value @param {string} [text] @param {boolean} [limited] @returns {string} */
+  const metric = (name, value, text, limited) =>
+    `<div class="gateway-metric"><span class="resource-label">${esc(name)}</span>
+      ${value == null ? '<div class="resource"><span>Unknown</span><div class="metric-empty" aria-hidden="true"></div></div>' : meter(value, name, limited, text)}</div>`;
   return `<section class="gateway-card" aria-label="Gateway health">
     <div class="summary-title" title="${esc(g.url || location.host)}">${icon("gateway")}Gateway<small>${facts.join(" · ")}</small></div>
     <div class="gateway-metrics" title="${sampled === "Unknown" ? "Sample time unknown" : "Sampled " + esc(sampled) + " ago"}">
-      ${metric("CPU", "cpu", sys.cpuUsagePercent, sys.cpuUsagePercent == null ? "Unknown" : Math.round(sys.cpuUsagePercent) + "%")}
-      ${metric("Memory", "memory", percent(sys.memoryUsedBytes, sys.memoryTotalBytes), capacity(sys.memoryUsedBytes, sys.memoryTotalBytes))}
-      ${metric("State disk", "disk", percent(disk?.usedBytes, disk?.totalBytes), capacity(disk?.usedBytes, disk?.totalBytes))}
+      ${metric("CPU", sys.cpuUsagePercent)}
+      ${metric("Memory", percent(sys.memoryUsedBytes, sys.memoryTotalBytes), capacity(sys.memoryUsedBytes, sys.memoryTotalBytes))}
+      ${metric("State disk", percent(disk?.usedBytes, disk?.totalBytes), capacity(disk?.usedBytes, disk?.totalBytes), true)}
     </div></section>`;
+}
+// Individual segments are readable for small fleets. For larger ones keep
+// proportional groups so even a single outage remains visible.
+/** @param {number} online @param {number} restarting @param {number} offline @returns {string} */
+function availabilityBar(online, restarting, offline) {
+  const total = online + restarting + offline;
+  /** @param {number} count @param {string} state @returns {string} */
+  const segment = (count, state) => {
+    if (!count) return "";
+    if (total <= 16) return `<span class="${state}"></span>`.repeat(count);
+    return `<svg width="${percent(count, total)}%" class="${state}"></svg>`;
+  };
+  return `<div class="availability-bar" aria-hidden="true">${segment(online, "online")}${segment(restarting, "restarting")}${segment(offline, "offline")}</div>`;
 }
 /** @returns {string} */
 export function renderOverview() {
@@ -566,19 +602,15 @@ export function renderOverview() {
           ${updating ? `<a class="stat badge held" href="#machines" data-action="filter-machines" data-filter="updating">${icon("refresh")}<span><span class="stat-value">${updating}</span> updating</span></a>` : ""}
         </div>
         <div class="availability-links">
-          <a class="stat online" href="#machines" data-action="filter-machines" data-filter="online"><span class="stat-value">${online}</span> online</a>
-          <a class="stat" href="#machines" data-action="filter-machines" data-filter="offline"><span class="stat-value">${offline}</span> offline</a>
+          <a class="stat online" href="#machines" data-action="filter-machines" data-filter="online"><span class="stat-value">${online}</span> online${icon("next")}</a>
+          <a class="stat" href="#machines" data-action="filter-machines" data-filter="offline"><span class="stat-value">${offline}</span> offline${icon("next")}</a>
         </div>
-        <div class="availability-bar" aria-hidden="true">
-          ${online ? `<svg width="${percent(online, nodes.length)}%" class="online"></svg>` : ""}
-          ${restarting ? `<svg width="${percent(restarting, nodes.length)}%" class="restarting"></svg>` : ""}
-          ${offline ? `<svg width="${percent(offline, nodes.length)}%" class="offline"></svg>` : ""}
-        </div>
+        ${availabilityBar(online, restarting, offline)}
       </div>
       <a class="stat workload" href="#machines" data-action="filter-machines" data-filter="work">
         <span class="summary-title">${icon("activity")}Active operations</span>
         <span class="stat-value">${work}</span>
-        <small>Across ${plural(active, "machine")}</small>
+        <small>Across ${plural(active, "machine")}${icon("next")}</small>
       </a>
     </section>
     ${gatewayPanel()}
@@ -625,11 +657,9 @@ document.addEventListener("change", (event) => {
 /** @satisfies {ConsoleActions} */
 export const tableActions = {
   sort({ button }) {
-    state.descending =
-      state.sort === button.dataset.sort
-        ? !state.descending
-        : !["name", "status"].includes(button.dataset.sort || "");
-    state.sort = button.dataset.sort || "name";
+    const key = button.dataset.sort || "name";
+    state.descending = state.sort === key ? !state.descending : defaultDescending(key);
+    state.sort = key;
     requestRender();
   },
   "filter-machines"({ button }) {

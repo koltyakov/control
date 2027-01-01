@@ -1216,7 +1216,7 @@ async function assertFirstPaintTheme(browser) {
           canvas: document.querySelector("meta[name=color-scheme]").getAttribute("content"),
           background: getComputedStyle(document.body).backgroundColor,
         })),
-        { theme: want, canvas: want, background: want === "light" ? "rgb(244, 245, 248)" : "rgb(17, 21, 28)" },
+        { theme: want, canvas: want, background: want === "light" ? "rgb(246, 248, 251)" : "rgb(16, 19, 25)" },
         `Theme before console.js runs, stored ${stored || "system"} on a ${system} system`,
       );
     } finally {
@@ -2151,6 +2151,24 @@ async function assertBackgrounds(page) {
 }
 
 async function assertProfilePicture(page) {
+  // Exercise every possible byte without relying on a random sample.
+  const mix = await page.evaluate(async () => {
+    const { randomPeople, personImage } = await import("/console/static/avatar-people.js");
+    const earrings = { "waves and beard": 0, "bald": 0, "side part and mustache": 0, "high bun": 0, "headscarf": 0 };
+    let previous = [], turbans = 0;
+    for (let byte = 0; byte < 256; byte++) {
+      const grid = randomPeople(() => byte.toString(16).padStart(2, "0").repeat(8), previous);
+      previous = [...grid.values()];
+      if (grid.has("turban")) turbans++;
+      for (const name of Object.keys(earrings)) {
+        if (personImage(grid.get(name)).includes("#ffd54d")) earrings[name]++;
+      }
+    }
+    return { turbans, earrings };
+  });
+  assert.equal(mix.turbans, 64);
+  assert.deepEqual(mix.earrings, { "waves and beard": 7, "bald": 7, "side part and mustache": 7, "high bun": 96, "headscarf": 0 });
+
   const typed = page.locator("#account-form input[name=confirm]");
   const profile = page.locator("#avatar");
   const current = page.locator(".avatar-current");
@@ -2169,7 +2187,11 @@ async function assertProfilePicture(page) {
       })));
     const rows = new Set(buttons.map(button => button.top));
     assert.equal(rows.size, 4);
-    for (const top of rows) assert.equal(buttons.filter(button => button.top === top).length, 7);
+    for (const top of rows) {
+      const row = buttons.filter(button => button.top === top);
+      assert.equal(row.length, 7);
+      if (row[0].seed.startsWith("p2:")) assert.equal(row.filter(button => "567".includes(button.seed[5])).length, 1);
+    }
     assert.equal(new Set(buttons.map(button => button.name)).size, 28);
     assert.equal(new Set(buttons.map(button => button.image)).size, 28);
     for (const {name, seed} of buttons) {
@@ -2185,12 +2207,14 @@ async function assertProfilePicture(page) {
   const portrait = /^p2:[0-9a-f]{16}$/;
   const originalPeople = await checkGrid(portrait);
   assert.ok(originalPeople.some(button => button.name === "Bald with beard"));
+  const slot = name => name === "Turban" ? "Short waves" : name;
   await shuffle.click();
   const shuffled = await checkGrid(portrait);
   for (const button of shuffled) {
-    const previous = originalPeople.find(item => item.name === button.name);
+    const previous = originalPeople.find(item => slot(item.name) === slot(button.name));
     assert.notEqual(button.image, previous.image, `Shuffle repeated ${button.name}`);
     assert.notEqual(button.top, previous.top, `Shuffle left ${button.name} in the same row`);
+    if (previous.name === button.name) assert.notEqual(button.seed[5], previous.seed[5], `Shuffle kept the skin tone for ${button.name}`);
   }
   const viewport = page.viewportSize();
   await page.setViewportSize({width: 320, height: 700});
@@ -2368,12 +2392,12 @@ async function assertDetailsDrawer(page, worker) {
 async function assertOverviewSummary(page, snapshot) {
   const base = { ...snapshot.nodes[0], online: true, disabled: false, status: "summary", activeCount: 0, leased: false, lastSeen: new Date().toISOString() },
     nodes = [
-      { ...base, id: "summary-busy", name: "summary-busy", activeCount: 3, work: { tasks: 3 } },
-      { ...base, id: "summary-reserved", name: "summary-reserved", leased: true, leaseExpires: new Date(Date.now() + 3600000).toISOString() },
-      { ...base, id: "summary-silent", name: "summary-silent", status: "stale", activeCount: 7 },
+      { ...base, id: "summary-busy", name: "summary-busy", activeCount: 3, work: { tasks: 2 }, tunnels: { forward: 0, reverse: 1 } },
+      { ...base, id: "summary-reserved", name: "summary-reserved", leased: true, leaseExpires: new Date(Date.now() + 3600000).toISOString(), tunnels: { forward: 0, reverse: 0 } },
+      { ...base, id: "summary-silent", name: "summary-silent", status: "stale", activeCount: 7, tunnels: undefined },
       { ...base, id: "summary-offline", name: "summary-offline", online: false, status: "offline" },
     ];
-  const statusRoute = (route) => route.fulfill({ json: { ...snapshot, nodes } });
+  const statusRoute = (route) => route.fulfill({ json: { ...snapshot, nodes, observedAt: new Date().toISOString() } });
   await page.route("**/console/api/status", statusRoute);
   try {
     await refreshPage(page);
@@ -2386,7 +2410,20 @@ async function assertOverviewSummary(page, snapshot) {
       const { top, right, left, bottom } = element.getBoundingClientRect();
       return { top, right, left, bottom };
     }));
-    assert.ok(fleet.right < gateway.left && fleet.top === gateway.top && fleet.bottom === gateway.bottom, "Fleet and gateway are two equal cards side by side");
+    assert.ok(fleet.right === gateway.left && fleet.top === gateway.top && fleet.bottom === gateway.bottom, "Fleet and gateway share a divider in one summary");
+    assert.match(await text("#freshness"), /^Updated \d+s ago$/, "Even a fresh snapshot shows its age");
+    assert.deepEqual(await page.locator(".availability-bar > span").evaluateAll((bars) => bars.map((bar) => bar.className)),
+      ["online", "online", "online", "offline"]);
+    assert.equal(await text('tr[data-id="summary-busy"] .status-column small'), "2 tasks, 1 tunnel");
+    const tunnelSort = page.getByRole("button", { name: "Tunnels", exact: true });
+    for (const direction of ["descending", "ascending"]) {
+      await tunnelSort.click();
+      assert.equal(await tunnelSort.locator("..").getAttribute("aria-sort"), direction);
+      assert.deepEqual(await page.locator(".machine-table .machine-name").allTextContents(),
+        direction === "descending" ? ["summary-busy", "summary-reserved", "summary-silent"] : ["summary-reserved", "summary-busy", "summary-silent"],
+        "Unreported tunnel counts must sort after zero in both directions");
+    }
+    await page.locator('[data-sort="name"]').click();
 
     // The card and its filter count the same machines.
     await page.locator('.workload[data-filter="work"]').click();
@@ -2402,8 +2439,9 @@ async function assertOverviewSummary(page, snapshot) {
     await page.locator('.brand[href="#overview"]').click();
     await page.locator(".gateway-card").waitFor();
     const summary = page.locator(".fleet-summary");
-    for (const width of [1440, 390, 375, 320]) {
+    for (const width of [1440, 390, 375, 361, 320]) {
       await page.setViewportSize({ width, height: 844 });
+      assert.ok(await page.locator("#freshness").isVisible());
       const before = await page.evaluate(() => document.querySelector(".fleet-summary").getBoundingClientRect().height);
       nodes[2].status = "update";
       await refreshPage(page);
@@ -2804,12 +2842,14 @@ async function assertBrandAssets(page) {
 }
 
 async function assertResourceIcons(page, gateway = false) {
-  const hasGPU = !gateway && await page.locator('.machine-table [data-sort="gpu"]').count() > 0;
-  const labels = page.locator(
-    gateway
-      ? ".gateway-metrics .resource-label"
-      : ".machine-table .sort-button:has(svg)",
-  );
+  if (gateway) {
+    const labels = page.locator(".gateway-metrics .resource-label");
+    assert.deepEqual(await labels.allTextContents(), ["CPU", "Memory", "State disk"]);
+    assert.equal(await labels.locator("svg").count(), 0, "Gateway readings use plain labels");
+    return;
+  }
+  const hasGPU = await page.locator('.machine-table [data-sort="gpu"]').count() > 0;
+  const labels = page.locator(".machine-table .sort-button:has(> svg)");
   assert.deepEqual(
     await labels.evaluateAll((elements) => elements.map((element) => {
       const svg = element.firstElementChild;
@@ -2822,12 +2862,12 @@ async function assertResourceIcons(page, gateway = false) {
         visible: getComputedStyle(svg).opacity,
       };
     })),
-    ["CPU", ...(hasGPU ? ["GPU/NPU"] : []), "Memory", gateway ? "State disk" : "Disk"].map((label) => ({
+    ["CPU", ...(hasGPU ? ["GPU/NPU"] : []), "Memory", "Disk"].map((label) => ({
       label,
       icon: "svg",
       hidden: "true",
-      width: "14px",
-      height: "14px",
+      width: "16px",
+      height: "16px",
       visible: "1",
     })),
     "Resource labels should have leading decorative icons",
@@ -3509,6 +3549,34 @@ async function assertHybridUnregister(page, snapshot) {
   await refreshPage(page);
 }
 
+// Playwright can select the headers just before a poll replaces the table.
+// Read the whole replacement synchronously, never retry a live layout change.
+function measureMachineColumns(headers) {
+  if (headers.some(header => !header.isConnected))
+    headers = [...document.querySelectorAll(".machine-table thead th")];
+  if (!headers.length) throw new Error("Machine table headers are missing");
+  return headers.map(header => {
+    const { x, width } = header.getBoundingClientRect();
+    if (!width) throw new Error(`Machine column ${header.cellIndex} has no width`);
+    return { x, width };
+  });
+}
+
+async function assertRefreshDuringMeasurement(page, baseline) {
+  // Force the poll between selection and measurement without waiting for a timer.
+  const selected = await page.evaluateHandle(() => [...document.querySelectorAll(".machine-table thead th")]);
+  try {
+    await page.evaluate(refreshConsole);
+    await waitForModule(page, idle);
+    assert.ok(await selected.evaluate(headers => headers.length && headers.every(header => !header.isConnected)),
+      "The refresh must replace the selected headers");
+    assert.deepEqual(await selected.evaluate(measureMachineColumns), baseline,
+      "A measurement spanning a refresh must describe the live table");
+  } finally {
+    await selected.dispose();
+  }
+}
+
 async function assertMachineRefreshLayout(page, snapshot) {
   const viewport = page.viewportSize(),
     originalPage = await page.evaluate(async () => (await import("/console/static/state.js")).state.page),
@@ -3531,11 +3599,7 @@ async function assertMachineRefreshLayout(page, snapshot) {
     steady = { ...structuredClone(baseNode), id: "refresh-steady", name: "steady-host" },
     statusRoute = (route) => route.fulfill({ json: { ...snapshot, nodes: [node, steady] } }),
     table = page.locator(".machine-table"),
-    columns = () => table.locator("thead th").evaluateAll((elements) =>
-      elements.map((element) => {
-        const { x, width } = element.getBoundingClientRect();
-        return { x, width };
-      }));
+    columns = () => table.locator("thead th").evaluateAll(measureMachineColumns);
   await page.route("**/console/api/status", statusRoute);
   try {
     for (const gpus of [[], [{ name: "Refresh GPU", kind: "discrete", memoryUsedBytes: 0, memoryTotalBytes: 8 * 2 ** 30 }]]) {
@@ -3548,6 +3612,8 @@ async function assertMachineRefreshLayout(page, snapshot) {
           Object.assign(node, structuredClone(baseNode));
           await refreshPage(page);
           const baseline = await columns();
+          if (pageName === "machines" && width === 1024 && !gpus.length)
+            await assertRefreshDuringMeasurement(page, baseline);
           for (const changes of [
             { activeCount: 123, work: { tasks: 100, exec: 20, transfers: 2, other: 1 } },
             { activeCount: 0, status: "update", updateState: "waiting-idle" },
@@ -3574,9 +3640,13 @@ async function assertMachineRefreshLayout(page, snapshot) {
           });
           await refreshPage(page);
           assert.deepEqual(await columns(), baseline, "Metric text changes must not resize columns");
-          assert.ok(await table.locator("td").evaluateAll((elements) =>
-            elements.every((element) => element.scrollWidth <= element.clientWidth + 1)),
-          "Machine content must stay within its column");
+          const hot = table.locator('tr[data-id="refresh-layout"]');
+          assert.equal(await hot.locator(".disk-column .full .icon").count(), 1, "Full disks have a visible warning symbol");
+          assert.equal(await hot.locator(".cpu-column .resource .icon, .memory-column .resource .icon").count(), 0, "High utilization alone is not a disk warning");
+          assert.ok(await page.evaluate(() => {
+            const cells = document.querySelectorAll(".machine-table td");
+            return cells.length > 0 && [...cells].every(cell => cell.scrollWidth <= cell.clientWidth + 1);
+          }), "Machine content must stay within its column");
         }
       }
     }
@@ -3652,7 +3722,7 @@ async function assertHybridGrouping(page, snapshot) {
     user = { ...baseNode, id: "paired-user", name: "paired-host", hybridId: "pair-1", hybridRole: "user", runAs: "user", online: false, system: { ...resources(23, 25), gpus: [{ ...gpu, usagePercent: 11, memoryUsedBytes: 0 }] }, connectionRoutes: { direct: 1, turn: 0, relay: 0, unknown: 0 }, tunnels: { forward: 0, reverse: 1 } },
     hidden = [{ ...gpu, name: "Intel Graphics", vendor: "Intel", kind: "integrated", usagePercent: 99, memoryUsedBytes: 7 * 2 ** 30 }, { ...gpu, name: "Parsec Virtual Display Adapter", kind: "virtual" }, { name: "VMware SVGA 3D" }],
     system = { ...baseNode, id: "paired-system", name: "paired-host-system", hybridId: "pair-1", hybridRole: "system", runAs: "system", online: true, system: { ...resources(71, 75), logicalCPUs: 16, gpus: [gpu, ...hidden, { name: "Intel AI Boost", vendor: "Intel", kind: "npu" }] }, connectionRoutes: { direct: 3, turn: 2, relay: 1, unknown: 1 }, tunnels: { forward: 2, reverse: 3 } },
-    ordinary = { ...baseNode, id: "ordinary-system", name: "unpaired-system", runAs: "system", online: true, system: { ...resources(50, 50), gpus: [{ name: "Test GPU", kind: "discrete", usagePercent: 99, memoryTotalBytes: 8 * 2 ** 30, memoryUsedBytes: 2 ** 30 }] }, connectionRoutes: { direct: 2, turn: 0, relay: 0, unknown: 0 } };
+    ordinary = { ...baseNode, id: "ordinary-system", name: "unpaired-system", runAs: "system", online: true, system: { ...resources(50, 50), gpus: [{ name: "Test GPU", kind: "discrete", usagePercent: 99, memoryTotalBytes: 8 * 2 ** 30, memoryUsedBytes: 2 ** 30 }] }, connectionRoutes: { direct: 2, turn: 0, relay: 0, unknown: 0 }, tunnels: { forward: 2, reverse: 0 } };
   const statusRoute = (route) => route.fulfill({ json: { ...snapshot, nodes: [system, user, ordinary] } });
   await page.route("**/console/api/status", statusRoute);
   await refreshPage(page);
@@ -3680,7 +3750,7 @@ async function assertHybridGrouping(page, snapshot) {
     assert.equal(await row.locator(".gpu-usage small").first().textContent(), "2.0 GiB of 8.0 GiB");
     assert.equal(await row.locator(".gpu-column img").count(), 0, "GPU names must be escaped");
     assert.deepEqual(await row.locator(".counter").allTextContents(), ["Direct peers 3", "Relayed peers 3", "Tunnels 5"]);
-    assert.equal(await row.locator(".connection-column small").textContent(), "1 unknown route", "An unknown route must not count as direct");
+    assert.equal(await row.locator(".peers-column small").textContent(), "1 unknown route", "An unknown route must not count as direct");
   };
   await assertSystemMetrics();
   delete gpu.usagePercent;
@@ -3698,7 +3768,7 @@ async function assertHybridGrouping(page, snapshot) {
     const { sortedMachines, groupedMachines } = await import("/console/static/machines.js");
     const previous = { sort: state.sort, descending: state.descending };
     try {
-      return ["cpu", "gpu", "memory", "disk", "peers"].map((sort) => {
+      return ["cpu", "gpu", "memory", "disk", "peers", "tunnels"].map((sort) => {
         state.sort = sort;
         state.descending = false;
         const ascending = sortedMachines(groupedMachines(state.snapshot.nodes)).map((node) => node.id);
@@ -4577,13 +4647,12 @@ try {
     await page.locator(".machine-name").first().textContent(),
     "render-windows",
   );
-  assert.equal(
-    await page
-      .locator('.machine-table th[aria-sort="descending"]')
-      .textContent(),
-    "CPU↓",
-  );
+  const cpuHeader = page.locator('.machine-table th:has([data-sort="cpu"])');
+  assert.equal(await cpuHeader.getAttribute("aria-sort"), "descending");
+  assert.ok(await cpuHeader.locator(".sorted .down svg").isVisible());
   await page.locator('[data-action="sort"][data-sort="cpu"]').click();
+  assert.equal(await cpuHeader.getAttribute("aria-sort"), "ascending");
+  assert.ok(await cpuHeader.locator(".sorted .up svg").isVisible());
   assert.equal(
     await page.locator(".machine-name").first().textContent(),
     "test-runner-with-a-long-routing-name",
