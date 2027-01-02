@@ -1,13 +1,15 @@
 # BloodDesk setup
 
-Use the [BloodDesk 3.5.1 sources](https://github.com/Dafenxz0/blooddesk/tree/v3.5.1) and Blood 0.0.28. The upstream CLI listens on all interfaces. Control requires a build that accepts `--control-loopback`, binds the desktop host to IPv4 loopback, omits pairing data from the page and uses WebSocket video.
+Use the [BloodDesk 4.1.0 sources](https://github.com/Dafenxz0/blooddesk/tree/v4.1.0) and Blood 0.0.28. The stock CLI listens on all interfaces. The Control build accepts `--control-loopback`, binds the host's TCP and UDP sockets to IPv4 loopback and uses WebSocket video. BloodDesk v4 already omits pairing data from the public page.
+
+**Upgrading from v3:** stop sharing, rebuild the CLI in a fresh directory and update the worker node and CLI together. The v4 handshake is incompatible with v3. You can keep the same `screen.cli` path and port. Control serves the matching viewer automatically.
 
 Run these commands from the Control checkout with Python 3 and the [Blood compiler](https://github.com/anomalyco/blood/tree/v0.0.28) on your path. Use a native toolchain for the worker. For Windows, install LLVM and the Windows SDK. For Linux Wayland, install the PipeWire, SPA and systemd development headers **before building**. Missing headers cause the upstream build to omit portal capture.
 
 ```sh
-git clone --branch v3.5.1 --depth 1 https://github.com/Dafenxz0/blooddesk.git ../blooddesk-src
-python3 examples/blooddesk/prepare.py ../blooddesk-src ../blooddesk-control-src
-cd ../blooddesk-control-src
+git clone --branch v4.1.0 --depth 1 https://github.com/Dafenxz0/blooddesk.git ../blooddesk-4.1.0
+python3 examples/blooddesk/prepare.py ../blooddesk-4.1.0 ../blooddesk-control-4.1.0
+cd ../blooddesk-control-4.1.0
 blood build --release --opt z -o blooddesk-control
 ```
 

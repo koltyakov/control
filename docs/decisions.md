@@ -2368,6 +2368,8 @@ The check reads only `stat` and `status` of a process. Files such as `cmdline` w
 
 ## D273: Workers select the screen host
 
+[D275](#d275-blooddesk-v4-sessions-terminate-on-the-worker) supersedes the BloodDesk version and sign-in details below.
+
 BloodDesk carries video and input over one WebSocket and supports X11. It is the default for new screen configurations. Existing TailRemote executable names still select TailRemote. A worker can set `screen.backend` explicitly for wrappers. The client asks for status before starting the chosen host. Viewing never starts one.
 
 The stock BloodDesk 3.5.1 host listens on all interfaces and serves pairing information in its page. We require a separate loopback build that omits pairing data and uses WebSocket video. This adds a build step and ties the worker adapter to that protocol version. The worker manages the process and signs in with a fresh PIN. It exposes only the viewer and filtered screen messages through the existing authorized HTTP stream. TailRemote retains its separate media channel and independent lifecycle.
@@ -2381,3 +2383,9 @@ The fence is unchanged. In one step it requires no live relay carriers, protecte
 We did not end the pause and drain again as soon as the last relay closes. A drain refuses new relays, so a long download would keep refusing them without bringing the restart closer. A failed try at the fence refuses nothing.
 
 Two limits remain. An idle relay session still counts as live and waits for the next attempt, because only a drain asks its owner to close it. In a long rollout, the gateway can restart between two node commits sooner than before. It could already do that at every retry.
+
+## D275: BloodDesk v4 sessions terminate on the worker
+
+BloodDesk 4.1.0 requires encrypted frames after sign-in. Passing them straight through would prevent the worker from enforcing the message filters in [D273](#d273-workers-select-the-screen-host). The worker therefore runs two v4 sessions. It signs in to the native host with a fresh PIN and verifies the first encrypted monitor message. It serves the browser a separate random secret behind the proxy cookie. The browser never receives the native challenge or HTTP token.
+
+This costs one decryption and one encryption per forwarded packet on the worker. The Control stream and permissions stay the same. The [loopback build](../examples/blooddesk/README.md) and worker must be upgraded together. The worker refuses an older viewer or unencrypted session.

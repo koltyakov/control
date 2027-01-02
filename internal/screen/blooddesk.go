@@ -4,9 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"crypto/subtle"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -19,6 +17,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/koltyakov/control/internal/screen/bdk"
 )
 
 const BloodDeskPort = 21118
@@ -31,15 +30,16 @@ type BloodDesk struct {
 }
 
 type bloodHost struct {
-	ctx     context.Context
-	cancel  context.CancelFunc
-	done    chan struct{}
-	session Session
-	pin     string
-	address string
-	page    []byte
-	started chan struct{}
-	viewer  chan struct{}
+	ctx          context.Context
+	cancel       context.CancelFunc
+	done         chan struct{}
+	session      Session
+	pin          string
+	viewerSecret string
+	address      string
+	page         []byte
+	started      chan struct{}
+	viewer       chan struct{}
 }
 
 func (b *BloodDesk) Session() (Session, error) {
@@ -121,11 +121,11 @@ func (b *BloodDesk) launch(ctx, lifetime context.Context, port int, command func
 	hostCtx, cancel := context.WithCancel(lifetime)
 	h := &bloodHost{
 		ctx: hostCtx, cancel: cancel, done: make(chan struct{}), started: make(chan struct{}),
-		address: address, pin: fmt.Sprintf("%06d", number), viewer: make(chan struct{}, 1),
+		address: address, pin: fmt.Sprintf("%06d", number), viewerSecret: rand.Text(), viewer: make(chan struct{}, 1),
 		session: Session{Port: listener.Addr().(*net.TCPAddr).Port, Cookie: rand.Text()},
 	}
 	cmd := command(hostCtx, []string{"host", "--control-loopback", "--port", strconv.Itoa(port), "--no-shell", "--no-files", "--no-clipboard", "--no-takeover"})
-	cmd.Env = append(cmd.Environ(), "BDK_PIN="+h.pin)
+	cmd.Env = append(cmd.Environ(), "BDK_PIN="+h.pin, "BDK_PASSWORD=")
 	// CLI diagnostics can contain the PIN, a pairing URI and a QR code.
 	cmd.Stdout, cmd.Stderr = nil, nil
 	if err := cmd.Start(); err != nil {
@@ -186,12 +186,15 @@ func (h *bloodHost) ready(ctx context.Context) ([]byte, error) {
 		}
 		raw, err := io.ReadAll(io.LimitReader(res.Body, 1<<20))
 		_ = res.Body.Close()
-		if err != nil || res.StatusCode != 200 || !bytes.Contains(raw, []byte(`<meta name="control-blooddesk" content="1">`)) || !bytes.Contains(raw, []byte("</body>")) {
-			return nil, errors.New("expected the loopback-only BloodDesk viewer")
+		const secretSource = "const rawSec = pinInput.value;"
+		if err != nil || res.StatusCode != 200 || !bytes.Contains(raw, []byte(`<meta name="control-blooddesk" content="4">`)) ||
+			bytes.Count(raw, []byte(secretSource)) != 1 || !bytes.Contains(raw, []byte("</body>")) {
+			return nil, errors.New("expected the loopback-only BloodDesk v4 viewer; rebuild screen.cli")
 		}
-		// The worker authenticates on /ws before forwarding the first packet.
-		raw = bytes.ReplaceAll(raw, []byte("no_clipboard: false, no_files: false, takeover: true"), []byte("no_clipboard: true, no_files: true, takeover: false"))
-		return bytes.Replace(raw, []byte("</body>"), []byte(`<style>#qrTopBtn,#qrPreBtn,#pinInput,#fileBtn,#clipBtn{display:none!important}</style><script>document.getElementById('connectBtn').click()</script></body>`), 1), nil
+		// The proxy cookie gates both this page and /ws. Only the viewer
+		// secret goes into the page; it cannot sign in to the native host.
+		raw = bytes.Replace(raw, []byte(secretSource), []byte(`const rawSec = "`+h.viewerSecret+`";`), 1)
+		return bytes.Replace(raw, []byte("</body>"), []byte(`<style>#qrTopBtn,#qrPreBtn,#pinInput,label[for=pinInput],#fileBtn,#clipBtn{display:none!important}</style><script>document.getElementById('connectBtn').click()</script></body>`), 1), nil
 	}
 }
 
@@ -213,35 +216,6 @@ func (h *bloodHost) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// BloodDesk 3.5.1's browser protocol starts with a BDK1 challenge. Send
-// the same PIN proof as its web client; never forward the challenge or token.
-func (h *bloodHost) login(ctx context.Context, upstream *websocket.Conn) error {
-	kind, challenge, err := upstream.Read(ctx)
-	if err != nil || kind != websocket.MessageBinary || !bloodPacket(challenge) || challenge[4] != 3 || len(challenge) < 81 {
-		return errors.New("expected BloodDesk challenge")
-	}
-	hash := sha256.New()
-	hash.Write([]byte("BDK-AUTH-V2:"))
-	hash.Write(challenge[16:48])
-	hash.Write([]byte(":" + h.pin))
-	proof := make([]byte, 80)
-	copy(proof, "BDK1")
-	proof[4], proof[5], proof[12] = 4, 1, 64
-	copy(proof[16:], hash.Sum(nil))
-	if err := upstream.Write(ctx, websocket.MessageBinary, proof); err != nil {
-		return err
-	}
-	kind, reply, err := upstream.Read(ctx)
-	if err != nil || kind != websocket.MessageBinary || !bloodPacket(reply) || reply[4] != 5 {
-		return errors.New("BloodDesk authentication failed")
-	}
-	return nil
-}
-
-func bloodPacket(p []byte) bool {
-	return len(p) >= 16 && string(p[:4]) == "BDK1" && uint64(binary.LittleEndian.Uint32(p[12:])) == uint64(len(p)-16)
-}
-
 func (h *bloodHost) view(w http.ResponseWriter, r *http.Request) {
 	select {
 	case h.viewer <- struct{}{}:
@@ -260,8 +234,16 @@ func (h *bloodHost) view(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { _ = up.CloseNow() }()
-	if h.login(setup, up) != nil {
+	host, err := bdk.Client(setup, up, h.pin)
+	if err != nil {
 		http.Error(w, "BloodDesk sign-in failed", http.StatusBadGateway)
+		return
+	}
+	// AuthOk is unencrypted. Verify the first encrypted MonitorInfo before
+	// accepting the viewer or forwarding any input.
+	monitor, err := host.Read(setup)
+	if err != nil || len(monitor) != 18 || monitor[4] != 16 {
+		http.Error(w, "BloodDesk session failed", http.StatusBadGateway)
 		return
 	}
 	browser, err := websocket.Accept(w, r, nil)
@@ -269,24 +251,22 @@ func (h *bloodHost) view(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { _ = browser.CloseNow() }()
-	accepted := make([]byte, 16)
-	copy(accepted, "BDK1")
-	accepted[4] = 5 // AuthOk with no native session token.
-	if browser.Write(setup, websocket.MessageBinary, accepted) != nil {
+	viewer, err := bdk.Server(setup, browser, h.viewerSecret)
+	if err != nil || viewer.Write(setup, monitor) != nil {
 		return
 	}
 	stop()
 	up.SetReadLimit((16 << 20) + 16)
 	browser.SetReadLimit(64 << 10)
 	var wg sync.WaitGroup
-	copyPackets := func(dst, src *websocket.Conn) {
+	copyPackets := func(dst, src *bdk.Conn) {
 		defer cancel()
 		for {
-			kind, p, err := src.Read(ctx)
-			if err != nil || kind != websocket.MessageBinary || !bloodPacket(p) {
+			p, err := src.Read(ctx)
+			if err != nil {
 				return
 			}
-			if src == browser {
+			if src == viewer {
 				// A viewer can use screen controls, never WebRTC, shell or files.
 				switch p[4] {
 				case 13, 20, 21, 22, 23, 26, 27, 28, 29, 34, 40:
@@ -300,12 +280,12 @@ func (h *bloodHost) view(w http.ResponseWriter, r *http.Request) {
 					continue
 				}
 			}
-			if dst.Write(ctx, kind, p) != nil {
+			if dst.Write(ctx, p) != nil {
 				return
 			}
 		}
 	}
-	wg.Go(func() { copyPackets(up, browser) })
-	copyPackets(browser, up)
+	wg.Go(func() { copyPackets(host, viewer) })
+	copyPackets(viewer, host)
 	wg.Wait()
 }

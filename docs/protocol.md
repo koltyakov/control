@@ -286,13 +286,13 @@ Pause AI mutations during manual login/2FA and refresh observations after hand-b
 
 Opt-in `screen.run` accepts `{args:[COMMAND,...]}` with 1..64 strings of at most 64 KiB together. Commands share `maxTasks`. There are no raw task logs.
 
-- BloodDesk requires the [loopback build](../examples/blooddesk/README.md). `status`, `start` and `stop` take no arguments and return `{ok,backend:"blooddesk",running,port}`. The node owns the process. The port is the native listener, not the proxy port. A stopped host stays stopped across node restarts.
+- BloodDesk requires the [v4.1.0 loopback build](../examples/blooddesk/README.md). `status`, `start` and `stop` take no arguments and return `{ok,backend:"blooddesk",running,port}`. The node owns the process. The port is the native listener, not the proxy port. A stopped host stays stopped across node restarts.
 - TailRemote runs absolute `screen.cli` without a shell. It refuses calls without a command, `up`, `panel` and `direct token`, and on Windows also commands that TailRemote does not know. The result is `{ok,data:{stdout},process:{exitCode,stderr}}`, or `error` in place of `data` after a nonzero exit, which fails execution. Direct access codes and configured worker secrets are masked.
 
 `screen.open` is a streaming peer method for viewers with `{protocol:1,channel,port?}`. It needs its own permission and `screen.cli`. The caller cannot name a host:
 
 - `session` returns `{port,cookie}` for the worker's BloodDesk proxy or the TailRemote Direct listener. The worker signs in locally. TailRemote allows one sign-in at a time, outside of `maxTasks`, ending with its stream. BloodDesk signs in when upgrading `/ws` and keeps its native token on the worker.
-- `http` connects to that listener at `127.0.0.1`, then carries duplex records as `tcp.open` does. BloodDesk serves only `GET /` and `GET /ws`. Its WebSocket carries both media and input.
+- `http` connects to that listener at `127.0.0.1`, then carries duplex records as `tcp.open` does. BloodDesk serves only `GET /` and `GET /ws`. The worker filters media and input between two encrypted v4 WebSocket sessions. The page receives a separate viewer secret. There is no v3 fallback.
 - `media` is available only for TailRemote. It exchanges UDP datagrams with `port`, 1024..65535, on the worker itself. Each frame is a flow ID below 16 in one byte, a big-endian length in two bytes, and a payload of 1..2048 bytes. Every flow has its own UDP socket. The worker drops payloads that do not start like STUN, DTLS or SRTP. Senders drop datagrams instead of waiting for a slow stream. The stream ends after one minute without datagrams from the viewer.
 
 These streams count as active work for maintenance. Like `tcp.open`, they also open while the node is leased. JSON calls to `screen.open` are refused, and providers cannot use its name.

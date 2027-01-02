@@ -1,32 +1,37 @@
 services:
-  desktop:
+  worker:
     image: control-test-blooddesk
-    build: tests/compose/blooddesk
+    build:
+      context: .
+      dockerfile: tests/compose/blooddesk/Dockerfile
+      target: desktop
+      additional_contexts:
+        control-node: service:gateway
+    entrypoint: ["xvfb-run", "-s", "-screen 0 800x600x24 -nolisten tcp", "sh", "/desktop.sh"]
+
+  viewer:
+    image: control-test-blooddesk
     init: true
-    network_mode: service:worker
     depends_on:
       worker:
         condition: service_healthy
-
-  viewer:
-    image: control-test-node
-    init: true
-    depends_on: [desktop]
     networks: [pool, browser]
     environment:
       CONTROL_GATEWAY: http://gateway:7330
       CONTROL_SUPERUSER_KEY: control-compose-superuser-only-test-key-0001
-      CONTROL_HOME: /client
+      CONTROL_HOME: /home/ubuntu/client
     entrypoint: ["/bin/sh", "-ec"]
     command:
       - |
-        mkdir -p /client
-        echo '{"relayOnly":${CONTROL_RELAY_ONLY:-false}}' > /client/node.json
-        exec control tunnel worker 127.0.0.1:21118 --listen 0.0.0.0:18080
-    # Only the client end of the Control tunnel is reachable from the test browser.
+        mkdir -p "$$CONTROL_HOME"
+        echo '{"relayOnly":${CONTROL_RELAY_ONLY:-false}}' > "$$CONTROL_HOME/node.json"
+        control screen host worker
+        socat TCP-LISTEN:18080,reuseaddr,fork TCP:127.0.0.1:18081 &
+        exec control screen view worker --listen 127.0.0.1:18081 > link
+    # Publish only the client end, retaining the view's Host and Origin checks.
     ports: ["127.0.0.1::18080"]
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:18080/"]
+      test: ["CMD", "test", "-s", "link"]
       interval: 5s
       timeout: 4s
       retries: 6

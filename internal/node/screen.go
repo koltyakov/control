@@ -65,7 +65,7 @@ func (n *Node) registerScreen() error {
 		n.bloodDesk = new(screen.BloodDesk)
 		return n.Register(provider{cap: model.Capability{
 			Name: "screen.run", InputSchema: model.JSON(screen.Schema()),
-			Description: "Control the loopback-only BloodDesk host. Pass args [status], [start] or [stop]. Start shares the real desktop with keyboard and mouse; requires the user's request. Never replay uncertain effects.",
+			Description: "Control the loopback-only BloodDesk v4 host. Pass args [status], [start] or [stop]. Start shares the real desktop with keyboard and mouse; requires the user's request. Never replay uncertain effects.",
 		}, run: n.screenRun})
 	case "tailremote":
 		n.screenSignIn = make(chan struct{}, 1)

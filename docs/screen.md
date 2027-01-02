@@ -8,7 +8,7 @@ This is for people. To let an AI agent operate a desktop, use [desktop automatio
 
 ## BloodDesk setup
 
-Build and install the [loopback-only BloodDesk CLI](../examples/blooddesk/README.md) on the worker. The stock 3.5.1 release lacks a loopback flag and cannot be used directly. Control does not bundle either host. Run the node as the signed-in desktop user, add this setting and restart the idle node:
+Build and install the [loopback-only BloodDesk 4.1.0 CLI](../examples/blooddesk/README.md) on the worker. The stock release lacks a loopback flag. If you used v3, update the worker and rebuild the CLI together. Control does not bundle either host. Run the node as the signed-in desktop user, add this setting and restart the idle node:
 
 ```json
 {
@@ -74,7 +74,7 @@ Whoever holds a view has full control of that desktop, so these limits apply:
 
 - The worker opts in through its own configuration. A restricted caller needs permission for `screen.open` to view and `screen.run` to operate the CLI. `tcp.open` alone reaches the listener on port 7444 as well, but TailRemote then asks for an access code.
 - A `screen.open` caller cannot choose a host or HTTP port. BloodDesk rejects the UDP media channel. TailRemote video can use any port from 1024 of the worker itself, and only packets that look like WebRTC pass.
-- The worker sets a fresh BloodDesk PIN in the host environment, discards CLI output and signs in locally. It keeps the PIN and native session token on the worker. The Control client receives a separate proxy cookie. Only the viewer page and its `/ws` connection are available.
+- The worker sets a fresh BloodDesk PIN in the host environment, discards CLI output and signs in locally. It ignores saved and inherited BloodDesk passwords. The native PIN and session token stay on the worker. The Control client receives a separate proxy cookie. Only the viewer page and its `/ws` connection are available.
 - The view listens on loopback only. Its URL contains a random secret and admits any browser on your computer until the view ends. Requests from other websites and other local ports are refused.
 - Browsers send the cookie of a view to every port on `127.0.0.1`. On a computer that you share with other users, do not open their local servers in the same browser while a view is open.
 - The worker signs in to TailRemote by itself. TailRemote's access code never leaves the worker, and `screen.run` masks it in its output. The TailRemote session stays in the client process and is not given to the browser.
@@ -87,7 +87,7 @@ Control does not record or mask what the screen shows. TailRemote's page can als
 
 ## How it works
 
-For BloodDesk, the worker serves the prepared page on an authenticated loopback proxy. It handles the host's challenge and forwards only screen, audio and input messages on the upgraded HTTP stream. Control encrypts this stream between peers. See also the [isolated upstream browser test](../tests/compose/blooddesk/README.md).
+For BloodDesk, the worker serves the prepared page on an authenticated loopback proxy. It opens two encrypted v4 sessions, one with the host and one with the browser. The page receives a separate random secret for the browser session. The worker decrypts messages, filters them to screen, audio and input traffic, then encrypts them for the other side. Control also encrypts the stream between peers. See the [isolated browser test](../tests/compose/blooddesk/README.md).
 
 ### TailRemote media
 

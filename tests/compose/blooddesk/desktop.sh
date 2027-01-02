@@ -13,5 +13,15 @@ xterm -geometry 100x34+0+0 -bg red -fg white -e sh -c '
     sleep 120
 ' &
 
-# Public fixture PIN, valid only for this synthetic display.
-exec blooddesk-cli host --pin 482917 --fps 15 --no-shell --no-clipboard --no-files --no-takeover
+cat > config.json <<EOF
+{
+  "name": "worker",
+  "gateway": "http://gateway:7330",
+  "listen": "127.0.0.1:7331",
+  "dataDir": "/home/ubuntu/state",
+  "workDir": "/home/ubuntu/work",
+  "relayOnly": ${CONTROL_RELAY_ONLY:-false},
+  "screen": {"cli": "/usr/bin/blooddesk-control"}
+}
+EOF
+exec control node --config config.json
