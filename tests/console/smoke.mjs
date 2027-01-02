@@ -3612,6 +3612,25 @@ async function assertMachineRefreshLayout(page, snapshot) {
           Object.assign(node, structuredClone(baseNode));
           await refreshPage(page);
           const baseline = await columns();
+          const headings = table.locator('th .counters > span, th [data-sort="tunnels"]');
+          assert.deepEqual(await headings.allInnerTexts(), ["Direct", "Relays", "Tunnels"]);
+          const row = table.locator('tr[data-id="refresh-steady"]');
+          assert.ok(await row.evaluate(tr => {
+            const tunnelWidth = tr.querySelector(".tunnels-column").getBoundingClientRect().width;
+            return [...tr.querySelectorAll(".peers-column .counter, .tunnels-column")].every(cell =>
+              Math.abs(cell.getBoundingClientRect().width - tunnelWidth) < 1 && getComputedStyle(cell).textAlign === "center");
+          }), `${pageName} connection counts must be centered in equal widths at ${width}px`);
+          if (gpus.length) {
+            for (const selector of [".resource span", "meter"]) {
+              const gpu = await row.locator(`.gpu-column ${selector}`).boundingBox(),
+                memory = await row.locator(`.memory-column ${selector}`).boundingBox();
+              assert.ok(Math.abs(gpu.y - memory.y) < 1 && Math.abs(gpu.width - memory.width) < 1,
+                `${pageName} GPU and memory ${selector} must align at ${width}px`);
+              if (selector === "meter")
+                assert.ok(memory.x - (gpu.x + gpu.width) >= ((await row.boundingBox()).width >= 1200 ? 24 : 16),
+                  `${pageName} GPU and memory readings need a clear gap at ${width}px`);
+            }
+          }
           if (pageName === "machines" && width === 1024 && !gpus.length)
             await assertRefreshDuringMeasurement(page, baseline);
           for (const changes of [
@@ -3747,7 +3766,10 @@ async function assertHybridGrouping(page, snapshot) {
     assert.ok(!(await row.locator(".gpu-column").textContent()).includes("Intel AI Boost"), "NPU names must appear only in hover tooltips");
     assert.match(await row.locator(".gpu-usage").last().textContent(), /NPU detected/, "Hybrid fallback must retain an NPU without dedicated memory readings");
     assert.equal(await row.locator(".gpu-compute").textContent(), "Compute 67%");
-    assert.equal(await row.locator(".gpu-usage small").first().textContent(), "2.0 GiB of 8.0 GiB");
+    assert.equal(await row.locator(".gpu-usage small").first().textContent(), "2.0 / 8.0 GiB");
+    const gpuBar = await row.locator(".gpu-column meter").boundingBox(),
+      memoryBar = await row.locator(".memory-column meter").boundingBox();
+    assert.ok(Math.abs(gpuBar.y - memoryBar.y) < 1, "Compute and additional devices must stay below the aligned meters");
     assert.equal(await row.locator(".gpu-column img").count(), 0, "GPU names must be escaped");
     assert.deepEqual(await row.locator(".counter").allTextContents(), ["Direct peers 3", "Relayed peers 3", "Tunnels 5"]);
     assert.equal(await row.locator(".peers-column small").textContent(), "1 unknown route", "An unknown route must not count as direct");
@@ -3923,7 +3945,7 @@ async function assertHybridGrouping(page, snapshot) {
   assert.equal(await row.locator(".status-column .badge").textContent(), "Busy", "An idle User context must not hide System work");
   assert.equal(await row.locator(".cpu-column meter").getAttribute("value"), "23", "An online User must show its own metrics");
   assert.equal(await row.locator(".gpu-column meter").getAttribute("value"), "0");
-  assert.equal(await row.locator(".gpu-usage small").first().textContent(), "0 B of 8.0 GiB");
+  assert.equal(await row.locator(".gpu-usage small").first().textContent(), "0 B / 8.0 GiB");
   assert.equal(await row.locator(".memory-column meter").getAttribute("value"), "25");
   assert.equal(await row.locator(".disk-column meter").getAttribute("value"), "25");
   assert.deepEqual(await row.locator(".counter").allTextContents(), ["Direct peers 1", "Relayed peers 0", "Tunnels 1"]);

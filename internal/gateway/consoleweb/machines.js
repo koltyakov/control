@@ -207,7 +207,7 @@ export function proxyChips(node) {
 const machineColumns = [
   ["Machine", "name"],
   ["Status", "status"],
-  ["Peers", "peers"],
+  ['<span class="counters"><span>Direct</span><span>Relays</span></span>', "peers"],
   ["Tunnels", "tunnels"],
   ["CPU", "cpu", "cpu"],
   ["GPU/NPU", "gpu", "cpu"],
@@ -229,8 +229,7 @@ function machineTable(rows, showGPUs) {
       const selected = state.sort === key,
         descending = selected ? state.descending : defaultDescending(key);
       return `<th scope="col" aria-sort="${selected ? (descending ? "descending" : "ascending") : "none"}">
-        <button class="sort-button${selected ? " sorted" : ""}" data-action="sort" data-sort="${key}">${resourceIcon ? icon(resourceIcon) : ""}${label}<span class="${descending ? "down" : "up"}">${icon("arrow")}</span></button>
-        ${key === "peers" ? '<span class="counters counter-heads" aria-hidden="true"><span>Direct</span><span>Relay</span></span>' : ""}</th>`;
+        <button class="sort-button${selected ? " sorted" : ""}" data-action="sort" data-sort="${key}"${key === "peers" ? ' title="Sort by total peers"' : ""}>${resourceIcon ? icon(resourceIcon) : ""}${label}<span class="sort-arrow ${descending ? "down" : "up"}">${icon("arrow")}</span></button></th>`;
     })
     .join("");
   return `<div id="machine-table" class="table-wrap machine-table${showGPUs ? " has-gpus" : ""}" role="region" aria-label="Machines" tabindex="0"><table><colgroup>${tracks}</colgroup><thead><tr>${head}</tr></thead><tbody>${rows.join("")}</tbody></table></div>`;
@@ -286,10 +285,20 @@ export function gpuResources(gpus, online, metadata = false) {
   return gpus.map((gpu) => {
     const used = online ? gpu.memoryUsedBytes : null,
       kind = gpu.kind === "npu" ? "NPU" : "GPU",
-      memory = used == null ? null : percent(used, gpu.memoryTotalBytes),
-      memoryText = gpu.memoryTotalBytes ? used == null ? bytes(gpu.memoryTotalBytes) + " total" : bytes(used) + " of " + bytes(gpu.memoryTotalBytes) : used == null ? "" : bytes(used) + " used";
-    const reading = memory == null ? `<span class="muted">${kind} detected</span>` : meter(memory, kind + " memory usage for " + gpu.name);
-    const resource = `<div class="gpu-usage" title="${esc(gpu.name)}">${reading}<small>${memoryText || "Memory unavailable"}</small>${online && gpu.usagePercent != null ? `<small class="gpu-compute">Compute ${Math.round(gpu.usagePercent)}%</small>` : ""}</div>`;
+      memory = percent(used, gpu.memoryTotalBytes);
+    /** @type {string} */
+    let reading;
+    if (memory != null && used != null) {
+      const bar = meter(memory, kind + " memory usage for " + gpu.name);
+      reading = metadata
+        ? `${bar}<small>${bytes(used)} of ${bytes(gpu.memoryTotalBytes)}</small>`
+        : `<div class="reading">${bar}<small>${capacity(used, gpu.memoryTotalBytes)}</small></div>`;
+    } else {
+      const detail = gpu.memoryTotalBytes ? bytes(gpu.memoryTotalBytes) + " total" : used == null ? "Memory unavailable" : bytes(used) + " used";
+      reading = `<span class="muted">${kind} detected</span><small>${detail}</small>`;
+    }
+    const compute = online && gpu.usagePercent != null ? `<small class="gpu-compute">Compute ${Math.round(gpu.usagePercent)}%</small>` : "";
+    const resource = `<div class="gpu-usage" title="${esc(gpu.name)}">${reading}${compute}</div>`;
     return metadata ? `<dt>${kind} memory usage</dt><dd>${resource}</dd>` : resource;
   }).join("");
 }
